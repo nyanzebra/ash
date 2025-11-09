@@ -1,0 +1,22 @@
+[package]
+name = "auth"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+tokio = { workspace = true }
+clap = { workspace = true }
+iocraft = { workspace = true }
+rustix = { workspace = true }
+serde = { workspace = true }
+serde_toml = { workspace = true }
+tokio-rustls = { workspace = true }
+portable-pty = { workspace = true }
+termion = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+tempdir = "0"
+serde_yaml = "0"
