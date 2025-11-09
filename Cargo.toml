@@ -1,0 +1,12 @@
+[package]
+name = "ash"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+clap = { version = "4", features = ["derive"] }
+iocraft = "0.7"
+rustix = { version = "1", features = ["termios"] }
+portable-pty = "0"
+termion = "4"
