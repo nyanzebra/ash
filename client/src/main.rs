@@ -10,6 +10,7 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
     net::{TcpListener, TcpStream, ToSocketAddrs},
 };
+use tokio_rustls::rustls::RootCertStore;
 
 #[derive(Parser)]
 #[command(name = "ash")]
@@ -57,6 +58,9 @@ async fn client<A>(addr: A) -> Result<(), Box<dyn Error>>
 where
     A: ToSocketAddrs,
 {
+    let mut store = RootCertStore::empty();
+    store.extend(iter);
+
     let stream = TcpStream::connect(addr).await?;
 
     transmit(stream).await?;
@@ -68,7 +72,7 @@ async fn transmit(stream: TcpStream) -> Result<(), Box<dyn Error>> {
     let (mut sock_read, mut sock_write) = stream.into_split();
 
     let _stdout = std::io::stdout().into_raw_mode()?;
-    
+
     // Task to read from socket and write to stdout
     let socket_to_stdout = tokio::spawn(async move {
         let mut buffer = [0u8; 4096];
@@ -164,7 +168,8 @@ async fn pty(stream: TcpStream) -> Result<(), Box<dyn Error>> {
         pixel_height: 0,
     })?;
 
-    let mut cmd = CommandBuilder::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string()));
+    let mut cmd =
+        CommandBuilder::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string()));
     cmd.env("TERM", "xterm-256color");
 
     let mut child = term.slave.spawn_command(cmd)?;
@@ -204,16 +209,17 @@ where
         let res = tokio::task::spawn_blocking(move || {
             let result = reader.read(&mut buffer);
             (reader, buffer, result)
-        }).await;
-        
+        })
+        .await;
+
         let Ok((r, buf, read_result)) = res else {
             eprintln!("Task panicked");
             break;
         };
-        
+
         reader = r;
         buffer = buf;
-        
+
         let Ok(n) = read_result else {
             eprintln!("failed to read: {:?}", read_result.err().unwrap());
             break;
@@ -254,18 +260,108 @@ where
         let write_res = tokio::task::spawn_blocking(move || {
             let result = writer.write_all(&write_buffer);
             (writer, result)
-        }).await;
-        
+        })
+        .await;
+
         let Ok((w, write_result)) = write_res else {
             eprintln!("Write task panicked");
             break;
         };
-        
+
         writer = w;
-        
+
         if let Err(err) = write_result {
             eprintln!("failed to write to term: {err:?}");
             break;
         }
     }
+}
+
+
+async fn client<A>(addr: A) -> Result<(), Box<dyn Error>>
+where
+    A: ToSocketAddrs,
+{
+    let mut store = RootCertStore::empty();
+    store.extend(iter);
+
+    let stream = TcpStream::connect(addr).await?;
+
+    transmit(stream).await?;
+
+    Ok(())
+}
+
+async fn transmit(stream: TcpStream) -> Result<(), Box<dyn Error>> {
+    let (mut sock_read, mut sock_write) = stream.into_split();
+
+    let _stdout = std::io::stdout().into_raw_mode()?;
+
+    // Task to read from socket and write to stdout
+    let socket_to_stdout = tokio::spawn(async move {
+        let mut buffer = [0u8; 4096];
+        let mut stdout = io::stdout();
+
+        loop {
+            match sock_read.read(&mut buffer).await {
+                Ok(0) => {
+                    eprintln!("\r\nServer closed connection");
+                    break;
+                }
+                Ok(n) => {
+                    if stdout.write_all(&buffer[..n]).is_err() {
+                        break;
+                    }
+                    let _ = stdout.flush();
+                }
+                Err(e) => {
+                    eprintln!("\r\nSocket read error: {e}");
+                    break;
+                }
+            }
+        }
+    });
+
+    // Task to read from stdin and write to socket
+    let stdin_to_socket = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let stdin = tokio::io::stdin();
+        let mut stdin = tokio::io::BufReader::new(stdin);
+        let mut buffer = [0u8; 1024];
+
+        loop {
+            match stdin.read(&mut buffer).await {
+                Ok(0) => {
+                    eprintln!("\r\nStdin EOF");
+                    break;
+                }
+                Ok(n) => {
+                    if let Err(e) = sock_write.write_all(&buffer[..n]).await {
+                        eprintln!("\r\nSocket write error: {e}");
+                        break;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("\r\nStdin read error: {e}");
+                    break;
+                }
+            }
+        }
+    });
+
+    // Wait for either task to complete
+    tokio::select! {
+        result = socket_to_stdout => {
+            if let Err(e) = result {
+                eprintln!("Socket to stdout task failed: {e}");
+            }
+        },
+        result = stdin_to_socket => {
+            if let Err(e) = result {
+                eprintln!("Stdin to socket task failed: {e}");
+            }
+        },
+    }
+
+    Ok(())
 }

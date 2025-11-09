@@ -1,12 +1,25 @@
-[package]
-name = "ash"
+[workspace]
+resolver = "3"
+members = [
+    "auth",
+    "client",
+    "server"
+]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+authors = ["Robert Jang <robjang95@gmail.com>"]
+repository = "https://github.com/nyanzebra/ash"
 
-[dependencies]
+[workspace.dependencies]
 tokio = { version = "1", features = ["full"] }
 clap = { version = "4", features = ["derive"] }
 iocraft = "0.7"
 rustix = { version = "1", features = ["termios"] }
+serde = { version = "1", features = ["derive"] }
+serde_toml = "0"
+tokio-rustls = "0"
 portable-pty = "0"
 termion = "4"
+url = { version = "2", features = ["serde"] }
