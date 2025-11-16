@@ -15,6 +15,7 @@ use tokio::{
 use tokio_rustls::rustls::RootCertStore;
 
 mod config;
+mod cgroup;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
