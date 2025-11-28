@@ -27,6 +27,7 @@
             # Replace llvmPackages with llvmPackages_X, where X is the latest LLVM version
             llvmPackages.bintools
             rustup
+            rust-analyzer
           ];
 
           RUSTC_VERSION = overrides.toolchain.channel;

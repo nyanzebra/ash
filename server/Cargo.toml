@@ -10,10 +10,12 @@ auth = { path = "../auth" }
 
 tokio = { workspace = true }
 clap = { workspace = true }
+cgroups-rs = { workspace = true }
 iocraft = { workspace = true }
 rustix = { workspace = true }
 serde = { workspace = true }
 serde_toml = { workspace = true }
 tokio-rustls = { workspace = true }
 portable-pty = { workspace = true }
+thiserror = { workspace = true }
 termion = { workspace = true }

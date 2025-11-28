@@ -15,11 +15,12 @@ repository = "https://github.com/nyanzebra/ash"
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }
 clap = { version = "4", features = ["derive"] }
-cgroup-rs = "0"
+cgroups-rs = "0"
 iocraft = "0.7"
 rustix = { version = "1", features = ["termios"] }
 serde = { version = "1", features = ["derive"] }
 serde_toml = "0"
+thiserror = "1"
 tokio-rustls = "0"
 portable-pty = "0"
 termion = "4"

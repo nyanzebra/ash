@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use super::Quantity;
+
 /// Root cgroup configuration
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct GlobalConfig {
@@ -82,15 +84,15 @@ pub struct CpuLimits {
 pub struct MemoryLimits {
     /// Hard memory limit (e.g., "8G", "512M")
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub max: Option<String>,
+    pub max: Option<Quantity>,
 
     /// Memory soft limit (best-effort)
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub high: Option<String>,
+    pub high: Option<Quantity>,
 
     /// Memory + swap limit
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub swap_max: Option<String>,
+    pub swap_max: Option<Quantity>,
 
     /// Disable OOM killer for this cgroup
     #[serde(default)]
@@ -116,11 +118,11 @@ pub struct IoDeviceLimit {
 
     /// Read bytes per second (e.g., "10M")
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub rbps: Option<String>,
+    pub rbps: Option<Quantity>,
 
     /// Write bytes per second
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub wbps: Option<String>,
+    pub wbps: Option<Quantity>,
 
     /// Read IOPS
     #[serde(skip_serializing_if = "Option::is_none")]
