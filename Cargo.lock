@@ -102,9 +102,9 @@ dependencies = [
 name = "ashd"
 version = "0.1.0"
 dependencies = [
- "auth",
  "cgroups-rs",
  "clap",
+ "config",
  "iocraft",
  "portable-pty",
  "rustix 1.1.2",
@@ -252,24 +252,6 @@ name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
-
-[[package]]
-name = "auth"
-version = "0.1.0"
-dependencies = [
- "clap",
- "iocraft",
- "portable-pty",
- "rustix 1.1.2",
- "serde",
- "serde_toml",
- "serde_yaml",
- "tempdir",
- "termion",
- "tokio",
- "tokio-rustls",
- "url",
-]
 
 [[package]]
 name = "autocfg"
@@ -489,6 +471,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973"
 dependencies = [
  "crossbeam-utils",
+]
+
+[[package]]
+name = "config"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "iocraft",
+ "portable-pty",
+ "rustix 1.1.2",
+ "serde",
+ "serde_toml",
+ "serde_yaml",
+ "tempdir",
+ "termion",
+ "tokio",
+ "tokio-rustls",
+ "url",
 ]
 
 [[package]]

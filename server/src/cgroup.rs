@@ -35,7 +35,28 @@ impl Cgroups {
         let cgroup_name = format!("{}.{}", self.config.session_prefix, session_id);
 
         // Merge role limits with default limits
-        let merged_limits = self.merge_limits(&role_config.limits);
+        let merged_limits = CgroupLimits {
+            cpu: role_config
+                .limits
+                .cpu
+                .clone()
+                .or(self.config.default_limits.cpu.clone()),
+            memory: role_config
+                .limits
+                .memory
+                .clone()
+                .or(self.config.default_limits.memory.clone()),
+            io: role_config
+                .limits
+                .io
+                .clone()
+                .or(self.config.default_limits.io.clone()),
+            pids: role_config
+                .limits
+                .pids
+                .clone()
+                .or(self.config.default_limits.pids.clone()),
+        };
 
         // Create the cgroup
         let cgroup = self.create_cgroup(&cgroup_name, &merged_limits)?;
@@ -74,28 +95,6 @@ impl Cgroups {
         } else {
             // Not an error if it doesn't exist
             Ok(())
-        }
-    }
-
-    /// Merge role limits with default limits (role limits take precedence)
-    fn merge_limits(&self, role_limits: &CgroupLimits) -> CgroupLimits {
-        CgroupLimits {
-            cpu: role_limits
-                .cpu
-                .clone()
-                .or(self.config.default_limits.cpu.clone()),
-            memory: role_limits
-                .memory
-                .clone()
-                .or(self.config.default_limits.memory.clone()),
-            io: role_limits
-                .io
-                .clone()
-                .or(self.config.default_limits.io.clone()),
-            pids: role_limits
-                .pids
-                .clone()
-                .or(self.config.default_limits.pids.clone()),
         }
     }
 
@@ -382,7 +381,8 @@ mod tests {
         let manager = Cgroups::new(test_config());
         let session_id = "user123_1234567890";
 
-        // This would fail if we don't have permissions, but we can test the name generation
+        // This would fail if we don't have permissions, but we can test the name
+        // generation
         let expected_name = format!("test_session.{}", session_id);
 
         // The actual creation would require root/proper permissions

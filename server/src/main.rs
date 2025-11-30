@@ -16,6 +16,7 @@ use tokio_rustls::rustls::RootCertStore;
 
 mod cgroup;
 mod config;
+mod daemon;
 mod error;
 
 #[tokio::main]

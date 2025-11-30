@@ -2,8 +2,8 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-mod cgroup;
-pub use cgroup::{
+mod cgroups;
+pub use cgroups::{
     CgroupLimits, CpuLimits, GlobalConfig, IoLimits, MemoryLimits, PidsLimits, RoleCgroupConfig,
 };
 mod fs;

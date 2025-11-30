@@ -1,4 +1,1 @@
-
-pub(crate) struct Config {
-    
-}
+pub(crate) struct Config {}

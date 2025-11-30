@@ -9,3 +9,5 @@ pub enum Error {
     #[error("cgroup operation failed: {0}")]
     CgroupOperation(String),
 }
+
+pub type Result<T> = std::result::Result<T, Error>;

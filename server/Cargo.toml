@@ -6,7 +6,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-auth = { path = "../auth" }
+config = { path = "../config" }
 
 tokio = { workspace = true }
 clap = { workspace = true }

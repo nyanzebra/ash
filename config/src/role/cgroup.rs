@@ -36,69 +36,6 @@ fn default_use_v2() -> bool {
     true
 }
 
-/// Cgroup resource limits
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-pub struct CgroupLimits {
-    /// CPU limits
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cpu: Option<CpuLimits>,
-
-    /// Memory limits
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub memory: Option<MemoryLimits>,
-
-    /// I/O limits
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub io: Option<IoLimits>,
-
-    /// Process limits
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pids: Option<PidsLimits>,
-}
-
-/// CPU controller configuration
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub struct CpuLimits {
-    /// CPU weight (1-10000, default 100)
-    /// Higher values get more CPU time
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub weight: Option<u32>,
-
-    /// Maximum CPU bandwidth
-    /// Format: "max period" e.g. "100000 100000" for 100% of 1 core
-    /// "200000 100000" for 200% (2 cores)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max: Option<String>,
-
-    /// CPU cores to pin to (cpuset)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cpus: Option<String>,
-
-    /// NUMA memory nodes
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mems: Option<String>,
-}
-
-/// Memory controller configuration
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub struct MemoryLimits {
-    /// Hard memory limit (e.g., "8G", "512M")
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max: Option<Quantity>,
-
-    /// Memory soft limit (best-effort)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub high: Option<Quantity>,
-
-    /// Memory + swap limit
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub swap_max: Option<Quantity>,
-
-    /// Disable OOM killer for this cgroup
-    #[serde(default)]
-    pub oom_kill_disable: bool,
-}
-
 /// I/O controller configuration
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct IoLimits {
@@ -133,11 +70,23 @@ pub struct IoDeviceLimit {
     pub wiops: Option<u64>,
 }
 
-/// Process limits
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+/// Process limits (cgroup v2)
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct PidsLimits {
     /// Maximum number of processes/threads
-    pub max: u32,
+    /// Maps to: pids.max
+    pub max: PidsMax,
+}
+
+/// Hard limit for number of processes/threads.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum PidsMax {
+    /// Maximum number of processes/threads
+    #[default]
+    Max,
+    /// Limited number of processes/threads
+    Limited(u32),
 }
 
 /// Role-specific cgroup configuration
