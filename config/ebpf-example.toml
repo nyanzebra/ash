@@ -1,0 +1,156 @@
+# eBPF Configuration Example - Comprehensive Program Types
+#
+# This file demonstrates the full range of eBPF program types supported by ash.
+# Programs are automatically loaded if configured - no enabled flag needed.
+
+programs_path = "/opt/ash/ebpf"
+
+# ═══════════════════════════════════════════════════════════════
+#  NETWORK & TRAFFIC CONTROL PROGRAMS
+# ═══════════════════════════════════════════════════════════════
+
+# XDP program for high-performance packet filtering at driver level
+#[[programs]]
+#name = "packet_filter"
+#path = "packet_filter.o"
+#program_type = { type = "xdp", interface = "eth0", mode = "generic" }
+
+# Traffic Control for network traffic shaping and QoS
+#[[programs]]
+#name = "traffic_shaper"
+#path = "tc_qos.o"
+#program_type = { type = "tc", interface = "eth0", direction = "ingress" }
+
+# Scheduler classifier for packet classification
+#[[programs]]
+#name = "packet_classifier"
+#path = "sched_cls.o"
+#program_type = { type = "schedcls", interface = "eth0" }
+
+# Socket filter for advanced packet processing
+#[[programs]]
+#name = "socket_filter"
+#path = "sock_filter.o"
+#program_type = { type = "socket_filter", socket_type = "raw" }
+
+# Flow dissector for network packet parsing
+#[[programs]]
+#name = "flow_parser"
+#path = "flow_dissector.o"
+#program_type = { type = "flowdissector" }
+
+# ═══════════════════════════════════════════════════════════════
+#  KERNEL TRACING & DEBUGGING
+# ═══════════════════════════════════════════════════════════════
+
+# KProbe for syscall entry monitoring  
+#[[programs]]
+#name = "syscall_monitor"
+#path = "syscall_monitor.o"
+#program_type = { type = "kprobe", function = "sys_openat", offset = 0 }
+
+# KRetProbe for syscall return monitoring
+#[[programs]]
+#name = "syscall_return_monitor"
+#path = "syscall_ret.o"
+#program_type = { type = "kretprobe", function = "sys_openat", offset = 0 }
+
+# UProbe for user-space function entry tracing
+#[[programs]]
+#name = "user_tracer"
+#path = "user_tracer.o"
+#program_type = { type = "uprobe", target = "/bin/bash", function = "main", offset = 0 }
+
+# URetProbe for user-space function return tracing
+#[[programs]]
+#name = "user_return_tracer"
+#path = "user_ret_tracer.o"
+#program_type = { type = "uretprobe", target = "/bin/bash", function = "main", offset = 0 }
+
+# Tracepoint for kernel event tracing
+#[[programs]]
+#name = "file_access_tracer"
+#path = "file_tracer.o"
+#program_type = { type = "tracepoint", group = "syscalls", name = "sys_enter_openat" }
+
+# Raw tracepoint for low-level kernel tracing
+#[[programs]]
+#name = "raw_kernel_tracer"
+#path = "raw_tp.o"
+#program_type = { type = "rawtracepoint", name = "sys_enter" }
+
+# Performance event monitoring
+#[[programs]]
+#name = "perf_monitor"
+#path = "perf.o"
+#program_type = { type = "perfevent", event_type = "hardware", config = 0 }
+
+# ═══════════════════════════════════════════════════════════════
+#  SECURITY & ACCESS CONTROL
+# ═══════════════════════════════════════════════════════════════
+
+# LSM hook for security enforcement
+#[[programs]]
+#name = "security_monitor"
+#path = "security.o"
+#program_type = { type = "lsm", hook = "file_open" }
+
+# ═══════════════════════════════════════════════════════════════
+#  CONTAINER & CGROUP PROGRAMS  
+# ═══════════════════════════════════════════════════════════════
+
+# Cgroup SKB for container network control
+#[[programs]]
+#name = "container_net_skb"
+#path = "container_skb.o"
+#program_type = { type = "cgroup_skb", cgroup_path = "/sys/fs/cgroup", direction = "ingress" }
+
+# Cgroup socket operations control
+#[[programs]]
+#name = "container_sock_control"
+#path = "cgroup_sock.o"
+#program_type = { type = "cgroup_sock", cgroup_path = "/sys/fs/cgroup", attach_type = "sock_create" }
+
+# Cgroup socket address control (bind/connect)
+#[[programs]]
+#name = "container_addr_control"
+#path = "cgroup_sockaddr.o"
+#program_type = { type = "cgroup_sock_addr", cgroup_path = "/sys/fs/cgroup", attach_type = "cgroup_inet4_bind" }
+
+# Cgroup device access control
+#[[programs]]
+#name = "container_device_control"
+#path = "cgroup_device.o"
+#program_type = { type = "cgroup_device", cgroup_path = "/sys/fs/cgroup" }
+
+# Cgroup sysctl access control
+#[[programs]]
+#name = "container_sysctl_control"
+#path = "cgroup_sysctl.o"
+#program_type = { type = "cgroup_sysctl", cgroup_path = "/sys/fs/cgroup" }
+
+# ═══════════════════════════════════════════════════════════════
+#  SOCKET & MESSAGE PROCESSING
+# ═══════════════════════════════════════════════════════════════
+
+# Socket SKB programs for socket buffer processing
+#[[programs]]
+#name = "sock_skb_processor"
+#path = "sk_skb.o"
+#program_type = { type = "sk_skb", map_type = "sockmap" }
+
+# Socket message redirection
+#[[programs]]
+#name = "sock_msg_redirector" 
+#path = "sk_msg.o"
+#program_type = { type = "sk_msg", map_type = "sockmap" }
+
+# ═══════════════════════════════════════════════════════════════
+#  SPECIALIZED PROGRAMS
+# ═══════════════════════════════════════════════════════════════
+
+# LIRC mode 2 for infrared remote control
+#[[programs]]
+#name = "ir_remote_control"
+#path = "lirc.o"
+#program_type = { type = "lircmode2", device = "/dev/lirc0" }

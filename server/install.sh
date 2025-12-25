@@ -65,9 +65,12 @@ authorized_keys_dir = "/etc/ash/authorized_keys"
 require_mfa = false
 
 [security]
-enable_ebpf = true
-ebpf_programs_dir = "/var/lib/ash/ebpf"
-role_policies_dir = "/etc/ash/roles"
+require_client_cert = true
+verify_client_cert = true
+
+[ebpf]
+programs_path = "/var/lib/ash/ebpf"
+programs = []
 
 [cgroups]
 base_path = "/sys/fs/cgroup"

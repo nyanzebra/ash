@@ -1,0 +1,121 @@
+[cgroup]
+base_path = "/sys/fs/cgroup"
+session_prefix = "ash.session"
+
+# Default limits applied to all roles if not overridden
+[cgroup.default_limits]
+[cgroup.default_limits.cpu]
+weight = 100
+max_cores = 1.0
+
+[cgroup.default_limits.memory]
+max = "512M"
+
+[cgroup.default_limits.pids]
+max = 100
+
+# Role-specific configurations
+[[roles]]
+name = "admin"
+
+[roles.cgroup]
+name = "admin"
+use_slice = true
+
+[roles.cgroup.limits.cpu]
+weight = 1000
+max_cores = 4.0
+
+[roles.cgroup.limits.memory] 
+max = "4G"
+high = "3G"
+
+[roles.cgroup.limits.pids]
+max = 1000
+
+[roles.file_system]
+# Admin has broad access but not unrestricted
+allow_all = false
+allowed = ["/home", "/opt", "/var/log", "/tmp"]
+denied = ["/etc/shadow", "/root", "/proc/*/mem"]
+
+[roles.network]
+# Admin can access internal networks and bind privileged ports
+allow_privileged = true
+[[roles.network.allow]]
+host = "10.0.0.0/8"
+port = "*"
+[[roles.network.allow]]
+host = "192.168.0.0/16" 
+port = "*"
+
+[roles.syscalls]
+# Admin gets broad syscall access but some restrictions
+allow_all = false
+allowed = ["*"]
+denied = ["ptrace", "kexec_load", "delete_module", "init_module"]
+
+[[roles]]
+name = "web-server"
+
+[roles.cgroup]
+name = "web-server" 
+use_slice = false
+
+[roles.cgroup.limits.cpu]
+weight = 500
+max_cores = 2.0
+
+[roles.cgroup.limits.memory]
+max = "2G"
+high = "1.5G" 
+
+[roles.cgroup.limits.pids]
+max = 200
+
+[roles.file_system]
+allow_all = false
+# Web server needs to read web content and write logs
+allowed_paths = ["/var/www", "/var/log/nginx", "/tmp"]
+
+[roles.network]
+allow_privileged = false
+# Web server can bind to standard HTTP ports
+allowed_ports = ["80", "443", "8000-8999"]
+
+[roles.syscalls]
+allow_all = false
+# Web server needs basic syscalls for file I/O and networking
+allowed_groups = ["file", "network", "process"]
+
+[[roles]]
+name = "user"
+
+[roles.cgroup]
+name = "user"
+use_slice = false
+
+[roles.cgroup.limits.cpu]
+weight = 200
+max_cores = 0.5
+
+[roles.cgroup.limits.memory]
+max = "1G"
+
+[roles.cgroup.limits.pids]
+max = 50
+
+[roles.file_system]
+allow_all = false
+# Regular users can only access their home directory and temp
+allowed_paths = ["/home/user", "/tmp"]
+
+[roles.network]
+allow_privileged = false
+# Users can only connect outbound, no server ports
+allowed_ports = []
+
+[roles.syscalls]
+allow_all = false
+# Basic syscalls for user applications
+allowed_groups = ["file", "process"]

@@ -12,6 +12,7 @@ iocraft = { workspace = true }
 rustix = { workspace = true }
 serde = { workspace = true }
 serde_toml = { workspace = true }
+serde_json = { workspace = true }
 tokio-rustls = { workspace = true }
 portable-pty = { workspace = true }
 termion = { workspace = true }
@@ -20,3 +21,4 @@ url = { workspace = true }
 [dev-dependencies]
 tempdir = "0"
 serde_yaml = "0"
+serde_json = "1.0"

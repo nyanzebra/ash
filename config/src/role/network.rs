@@ -5,13 +5,13 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeMap}
 use super::AllowList;
 
 // Ports
-const ALL: &'static str = "*";
-const SEPERATOR: &'static str = "-";
+const ALL: &str = "*";
+const SEPERATOR: &str = "-";
 // Config
-const ALLOW: &'static str = "allow";
-const DENY: &'static str = "deny";
+const ALLOW: &str = "allow";
+const DENY: &str = "deny";
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PortRange {
     One(u16),
     Range(u16, u16),
@@ -71,13 +71,13 @@ impl<'de> Deserialize<'de> for PortRange {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Address {
     host: String,
     port: PortRange,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Config {
     Allow,
     Custom {

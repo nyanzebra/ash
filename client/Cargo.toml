@@ -6,12 +6,16 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-tokio = { workspace = true }
+anyhow = { workspace = true }
 clap = { workspace = true }
 iocraft = { workspace = true }
+log = { workspace = true }
+portable-pty = { workspace = true }
 rustix = { workspace = true }
+rustls-pemfile = { workspace = true }
 serde = { workspace = true }
 serde_toml = { workspace = true }
-tokio-rustls = { workspace = true }
-portable-pty = { workspace = true }
 termion = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }

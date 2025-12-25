@@ -1,75 +1,148 @@
 use std::{
-    error::Error,
-    io::{self, Read, Write},
+    fs,
+    io::{self, BufReader, Write as _},
+    path::PathBuf,
+    sync::Arc,
 };
 
-use clap::{Parser, Subcommand};
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use clap::Parser;
+use log::{error, info};
 use termion::raw::IntoRawMode;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
-    net::{TcpListener, TcpStream, ToSocketAddrs},
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    net::TcpStream,
 };
-use tokio_rustls::rustls::RootCertStore;
+use tokio_rustls::{
+    TlsConnector,
+    rustls::{
+        ClientConfig, RootCertStore,
+        pki_types::{CertificateDer, PrivateKeyDer, ServerName},
+    },
+};
+
+mod error;
+use error::Result;
+
+use crate::error::Error;
 
 #[derive(Parser)]
 #[command(name = "ash")]
-#[command(about = "A simple PTY client/server")]
-struct Cli {
-    #[command(subcommand)]
-    command: Commands,
-}
-
-#[derive(Subcommand)]
-enum Commands {
-    /// Start the PTY server
-    Server {
-        /// Address to bind to (default: localhost:7654)
-        #[arg(short, long, default_value = "localhost:7654")]
-        address: String,
-    },
-    /// Connect as a client to a PTY server
-    Client {
-        /// Server address to connect to (default: localhost:7654)
-        #[arg(short, long, default_value = "localhost:7654")]
-        address: String,
-    },
+#[command(about = "Ash secure shell client with mTLS role-based authentication")]
+struct Config {
+    /// Server address to connect to (default: localhost:8443)
+    #[arg(short, long, default_value = "localhost:8443")]
+    address: String,
+    /// Role to authenticate as (must match certificate CN)
+    #[arg(short, long, required = true)]
+    role: String,
+    /// Path to client certificate file
+    #[arg(long, required = true)]
+    cert: PathBuf,
+    /// Path to client private key file
+    #[arg(long, required = true)]
+    key: PathBuf,
+    /// Path to CA certificate file
+    #[arg(long, required = true)]
+    ca_cert: PathBuf,
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
-    let cli = Cli::parse();
+async fn main() -> Result<()> {
+    let Config {
+        address,
+        role,
+        cert,
+        key,
+        ca_cert,
+    } = Config::parse();
 
-    match cli.command {
-        Commands::Server { address } => {
-            println!("Starting server on {}", address);
-            server(&address).await?
-        }
-        Commands::Client { address } => {
-            println!("Connecting to server at {}", address);
-            client(&address).await?
-        }
-    }
-
-    Ok(())
+    info!(
+        "🔐 Connecting to ash daemon at {} as role '{}'",
+        address, role
+    );
+    client(&address, &role, &cert, &key, &ca_cert).await
 }
 
-async fn client<A>(addr: A) -> Result<(), Box<dyn Error>>
-where
-    A: ToSocketAddrs,
-{
-    let mut store = RootCertStore::empty();
-    store.extend(iter);
+async fn client(
+    addr: &str,
+    role: &str,
+    cert_path: &PathBuf,
+    key_path: &PathBuf,
+    ca_cert_path: &PathBuf,
+) -> Result<()> {
+    // Load client certificate and key
+    println!("🔑 Loading client certificate and key...");
+    let cert_chain = load_cert_chain(cert_path)?;
+    let private_key = load_private_key(key_path)?;
+    let ca_cert = load_ca_cert(ca_cert_path)?;
 
+    // Set up TLS client configuration with client certificate
+    let mut root_store = RootCertStore::empty();
+    root_store.add(ca_cert)?;
+
+    let client_config = ClientConfig::builder()
+        .with_root_certificates(root_store)
+        .with_client_auth_cert(cert_chain, private_key)?;
+
+    let connector = TlsConnector::from(Arc::new(client_config));
+
+    println!("🌐 Connecting to {}...", addr);
     let stream = TcpStream::connect(addr).await?;
 
-    transmit(stream).await?;
+    // Extract hostname from address for TLS validation
+    let hostname = addr
+        .split(':')
+        .next()
+        .expect("Address must contain a hostname");
+    let domain = ServerName::try_from(hostname.to_owned())?;
+
+    let tls_stream = connector.connect(domain, stream).await?;
+
+    println!(
+        "✅ mTLS handshake successful - authenticated as role: {}",
+        role
+    );
+    println!("🚀 Starting secure shell session...");
+
+    transmit_tls(tls_stream).await?;
 
     Ok(())
 }
 
-async fn transmit(stream: TcpStream) -> Result<(), Box<dyn Error>> {
-    let (mut sock_read, mut sock_write) = stream.into_split();
+fn load_cert_chain(cert_path: &PathBuf) -> Result<Vec<CertificateDer<'static>>> {
+    let cert_file = fs::File::open(cert_path)?;
+    let mut cert_reader = BufReader::new(cert_file);
+    let cert_chain = rustls_pemfile::certs(&mut cert_reader).collect::<io::Result<Vec<_>>>()?;
+
+    if cert_chain.is_empty() {
+        return Err(Error::NoCertificateFound);
+    }
+
+    Ok(cert_chain)
+}
+
+fn load_private_key(key_path: &PathBuf) -> Result<PrivateKeyDer<'static>> {
+    let key_file = fs::File::open(key_path)?;
+    let mut key_reader = BufReader::new(key_file);
+
+    rustls_pemfile::private_key(&mut key_reader)?.ok_or(Error::NoPrivateKeyFound)
+}
+
+fn load_ca_cert(ca_path: &PathBuf) -> Result<CertificateDer<'static>> {
+    let ca_file = fs::File::open(ca_path)?;
+    let mut ca_reader = BufReader::new(ca_file);
+    let mut ca_certs: Vec<CertificateDer<'static>> =
+        rustls_pemfile::certs(&mut ca_reader).collect::<io::Result<Vec<_>>>()?;
+
+    if ca_certs.is_empty() {
+        return Err(Error::NoCaFound);
+    }
+
+    Ok(ca_certs.remove(0))
+}
+
+async fn transmit_tls(stream: tokio_rustls::client::TlsStream<TcpStream>) -> Result<()> {
+    let (mut sock_read, mut sock_write) = tokio::io::split(stream);
 
     let _stdout = std::io::stdout().into_raw_mode()?;
 
@@ -81,7 +154,7 @@ async fn transmit(stream: TcpStream) -> Result<(), Box<dyn Error>> {
         loop {
             match sock_read.read(&mut buffer).await {
                 Ok(0) => {
-                    eprintln!("\r\nServer closed connection");
+                    error!("Server closed connection");
                     break;
                 }
                 Ok(n) => {
@@ -91,7 +164,7 @@ async fn transmit(stream: TcpStream) -> Result<(), Box<dyn Error>> {
                     let _ = stdout.flush();
                 }
                 Err(e) => {
-                    eprintln!("\r\nSocket read error: {e}");
+                    error!("Socket read error: {e}");
                     break;
                 }
             }
@@ -108,17 +181,17 @@ async fn transmit(stream: TcpStream) -> Result<(), Box<dyn Error>> {
         loop {
             match stdin.read(&mut buffer).await {
                 Ok(0) => {
-                    eprintln!("\r\nStdin EOF");
+                    error!("Connection closed by client");
                     break;
                 }
                 Ok(n) => {
                     if let Err(e) = sock_write.write_all(&buffer[..n]).await {
-                        eprintln!("\r\nSocket write error: {e}");
+                        error!("Socket write error: {e}");
                         break;
                     }
                 }
                 Err(e) => {
-                    eprintln!("\r\nStdin read error: {e}");
+                    error!("Stdin read error: {e}");
                     break;
                 }
             }
@@ -127,152 +200,11 @@ async fn transmit(stream: TcpStream) -> Result<(), Box<dyn Error>> {
 
     // Wait for either task to complete
     tokio::select! {
-        result = socket_to_stdout => {
-            if let Err(e) = result {
-                eprintln!("Socket to stdout task failed: {e}");
-            }
-        },
-        result = stdin_to_socket => {
-            if let Err(e) = result {
-                eprintln!("Stdin to socket task failed: {e}");
-            }
-        },
+        _ = socket_to_stdout => {},
+        _ = stdin_to_socket => {},
     }
 
+    println!("🔌 Connection closed");
     Ok(())
 }
 
-async fn server<A>(addr: A) -> Result<(), Box<dyn Error>>
-where
-    A: ToSocketAddrs,
-{
-    let listener = TcpListener::bind(addr).await?;
-    while let Ok((stream, addr)) = listener.accept().await {
-        tokio::spawn(async move {
-            if let Err(err) = pty(stream).await {
-                eprintln!("{addr} had err {err:?}");
-            }
-        });
-    }
-
-    Ok(())
-}
-
-async fn pty(stream: TcpStream) -> Result<(), Box<dyn Error>> {
-    let pty = native_pty_system();
-
-    let term = pty.openpty(PtySize {
-        rows: 24,
-        cols: 80,
-        pixel_width: 0,
-        pixel_height: 0,
-    })?;
-
-    let mut cmd =
-        CommandBuilder::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string()));
-    cmd.env("TERM", "xterm-256color");
-
-    let mut child = term.slave.spawn_command(cmd)?;
-    drop(term.slave);
-
-    let term_reader = term.master.try_clone_reader()?;
-    let term_writer = term.master.take_writer()?;
-
-    let (sock_reader, sock_writer) = stream.into_split();
-
-    let pty_to_socket = tokio::spawn(async move {
-        sync_read_to_async_write(term_reader, sock_writer).await;
-    });
-
-    let socket_to_pty =
-        tokio::spawn(async move { sync_write_to_async_read(sock_reader, term_writer).await });
-
-    tokio::select! {
-        _ = socket_to_pty => {},
-        _ = pty_to_socket => {},
-    }
-
-    let _ = child.kill();
-    let _ = child.wait();
-
-    Ok(())
-}
-
-async fn sync_read_to_async_write<R, W>(mut reader: R, mut writer: W)
-where
-    R: Read + Send + 'static,
-    W: AsyncWrite + Unpin + Send + 'static,
-{
-    let mut buffer = [0u8; 4096];
-    loop {
-        // Use spawn_blocking for synchronous I/O
-        let res = tokio::task::spawn_blocking(move || {
-            let result = reader.read(&mut buffer);
-            (reader, buffer, result)
-        })
-        .await;
-
-        let Ok((r, buf, read_result)) = res else {
-            eprintln!("Task panicked");
-            break;
-        };
-
-        reader = r;
-        buffer = buf;
-
-        let Ok(n) = read_result else {
-            eprintln!("failed to read: {:?}", read_result.err().unwrap());
-            break;
-        };
-
-        if n == 0 {
-            println!("EOF");
-            break;
-        }
-
-        if let Err(err) = writer.write_all(&buffer[..n]).await {
-            eprintln!("failed to write: {err:?}");
-            break;
-        }
-    }
-}
-
-async fn sync_write_to_async_read<R, W>(mut reader: R, mut writer: W)
-where
-    R: AsyncRead + Unpin + Send + 'static,
-    W: Write + Send + 'static,
-{
-    let mut buffer = [0u8; 4096];
-    loop {
-        let res = reader.read(&mut buffer).await;
-        let Ok(n) = res else {
-            eprintln!("failed to read from socket: {:?}", res.err().unwrap());
-            break;
-        };
-
-        if n == 0 {
-            println!("EOF");
-            break;
-        }
-
-        // Use spawn_blocking for synchronous write
-        let write_buffer = buffer[..n].to_vec();
-        let write_res = tokio::task::spawn_blocking(move || {
-            let result = writer.write_all(&write_buffer);
-            (writer, result)
-        })
-        .await;
-
-        let Ok((w, write_result)) = write_res else {
-            eprintln!("Write task panicked");
-            break;
-        };
-
-        writer = w;
-
-        if let Err(err) = write_result {
-            eprintln!("failed to write to term: {err:?}");
-            break;
-        }
-    }
-}

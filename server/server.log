@@ -1,0 +1,123 @@
+nohup: ignoring input
+warning: unused import: `ebpf`
+  --> server/src/server.rs:18:22
+   |
+18 |     cgroup::Cgroups, ebpf, error::{Error, Result}
+   |                      ^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `ebpfs`
+   --> server/src/daemon.rs:582:17
+    |
+582 |         let mut ebpfs = if let Some(ebpf_config) = &self.config.ebpf {
+    |                 ^^^^^ help: if this is intentional, prefix it with an underscore: `_ebpfs`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> server/src/daemon.rs:582:13
+    |
+582 |         let mut ebpfs = if let Some(ebpf_config) = &self.config.ebpf {
+    |             ----^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: `ashd` (lib) generated 3 warnings (run `cargo fix --lib -p ashd` to apply 2 suggestions)
+warning: unused imports: `TcDirection` and `XdpMode`
+ --> server/src/ebpf.rs:8:60
+  |
+8 | pub use config::ebpf::{Config, ProgramConfig, ProgramType, TcDirection, XdpMode};
+  |                                                            ^^^^^^^^^^^  ^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `ebpf`
+  --> server/src/server.rs:18:22
+   |
+18 |     cgroup::Cgroups, ebpf, error::{Error, Result}
+   |                      ^^^^
+
+warning: unused import: `ebpf::Ebpfs`
+  --> server/src/main.rs:15:46
+   |
+15 |     daemon::{DaemonInstaller, DaemonServer}, ebpf::Ebpfs, error::Result
+   |                                              ^^^^^^^^^^^
+
+warning: struct `Role` is never constructed
+ --> server/src/cert_roles.rs:7:12
+  |
+7 | pub struct Role {
+  |            ^^^^
+  |
+  = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `demo_extract_role_from_cert` is never used
+  --> server/src/cert_roles.rs:15:8
+   |
+15 | pub fn demo_extract_role_from_cert(role_name: &str) -> Result<Role> {
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `demo_cert_role_extraction` is never used
+  --> server/src/cert_roles.rs:24:8
+   |
+24 | pub fn demo_cert_role_extraction() -> Result<()> {
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `get_session_stats` and `list_active_sessions` are never used
+   --> server/src/cgroup.rs:262:12
+    |
+ 19 | impl Cgroups {
+    | ------------ methods in this implementation
+...
+262 |     pub fn get_session_stats(&self, session_id: &str) -> Result<CgroupStats, Error> {
+    |            ^^^^^^^^^^^^^^^^^
+...
+285 |     pub fn list_active_sessions(&self) -> Vec<String> {
+    |            ^^^^^^^^^^^^^^^^^^^^
+
+warning: struct `CgroupStats` is never constructed
+   --> server/src/cgroup.rs:307:12
+    |
+307 | pub struct CgroupStats {
+    |            ^^^^^^^^^^^
+
+warning: methods `loaded_program_names`, `get_program`, and `get_program_mut` are never used
+   --> server/src/ebpf.rs:181:12
+    |
+ 16 | impl Ebpfs {
+    | ---------- methods in this implementation
+...
+181 |     pub fn loaded_program_names(&self) -> Vec<String> {
+    |            ^^^^^^^^^^^^^^^^^^^^
+...
+186 |     pub fn get_program(&self, name: &str) -> Option<&Ebpf> {
+    |            ^^^^^^^^^^^
+...
+191 |     pub fn get_program_mut(&mut self, name: &str) -> Option<&mut Ebpf> {
+    |            ^^^^^^^^^^^^^^^
+
+warning: `ashd` (bin "ashd") generated 11 warnings (2 duplicates) (run `cargo fix --bin "ashd"` to apply 3 suggestions)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.22s
+     Running `/workspaces/ash/target/debug/ashd start --config /workspaces/ash/working_server_config.toml`
+Warning: No roles defined in configuration
+Starting ash daemon...
+[2m2025-12-17T21:05:30.316386Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m Logging initialized at level: debug
+[2m2025-12-17T21:05:30.316437Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m Permissions check passed
+[2m2025-12-17T21:05:30.316462Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m Initializing cgroup manager...
+[2m2025-12-17T21:05:30.316512Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m Cgroup manager initialized
+[2m2025-12-17T21:05:30.316534Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m Loading role configurations...
+[2m2025-12-17T21:05:30.316556Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m Loaded 0 roles
+[2m2025-12-17T21:05:30.316577Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m Setting up mTLS configuration...
+[2m2025-12-17T21:05:30.318471Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m Loading TLS certificates from files for production mTLS
+[2m2025-12-17T21:05:30.321964Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m mTLS configuration ready - client certificates required
+[2m2025-12-17T21:05:30.322167Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m Converted 0 role configurations
+[2m2025-12-17T21:05:30.322189Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m ash server listening on 127.0.0.1:8443
+[2m2025-12-17T21:05:37.037085Z[0m [31mERROR[0m [2mashd::server[0m[2m:[0m No configuration found for role: admin
+[2m2025-12-17T21:05:46.688818Z[0m [31mERROR[0m [2mashd::server[0m[2m:[0m 127.0.0.1:38784 had err Io(Custom { kind: UnexpectedEof, error: "peer closed connection without sending TLS close_notify: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof" })
+[2m2025-12-17T21:05:51.824927Z[0m [31mERROR[0m [2mashd::server[0m[2m:[0m No configuration found for role: developer
+[2m2025-12-17T21:06:01.530721Z[0m [31mERROR[0m [2mashd::server[0m[2m:[0m 127.0.0.1:51348 had err Io(Custom { kind: UnexpectedEof, error: "peer closed connection without sending TLS close_notify: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof" })
+[2m2025-12-17T21:06:05.420105Z[0m [31mERROR[0m [2mashd::server[0m[2m:[0m No configuration found for role: user
+[2m2025-12-17T21:06:15.214291Z[0m [31mERROR[0m [2mashd::server[0m[2m:[0m 127.0.0.1:59710 had err Io(Custom { kind: UnexpectedEof, error: "peer closed connection without sending TLS close_notify: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof" })

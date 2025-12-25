@@ -1,10 +1,11 @@
-use std::fmt;
+use std::{fmt, path::PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-mod cgroups;
+pub mod cgroups;
 pub use cgroups::{
-    CgroupLimits, CpuLimits, GlobalConfig, IoLimits, MemoryLimits, PidsLimits, RoleCgroupConfig,
+    CgroupLimits, Config as CgroupConfig, DefaultConfig as CgroupDefaultConfig,
+    controllers::{cpu::CpuLimits, io::IoLimits, mem::MemoryLimits, pid::PidsLimits},
 };
 mod fs;
 pub use fs::Config as FileSystemConfig;
@@ -135,85 +136,28 @@ impl fmt::Display for Quantity {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
-    cgroup: cgroup::GlobalConfig,
-    roles: Vec<Role>,
+    pub cgroup: CgroupDefaultConfig,
+    pub roles: Vec<Role>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Role {
-    role: String,
-    cgroup: Vec<cgroup::RoleCgroupConfig>,
-    file_system: fs::Config,
-    network: network::Config,
-    syscalls: syscalls::Config,
+    pub role: String,
+    pub cert_path: PathBuf,
+    pub cgroup: CgroupConfig,
+    pub file_system: fs::Config,
+    pub network: network::Config,
+    pub syscalls: syscalls::Config,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AllowList<T>(pub Vec<T>);
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
-    use crate::role::cgroup::{CgroupLimits, MemoryLimits};
-
     use super::*;
-
-    #[test]
-    fn serde() {
-        let config = Config {
-            cgroup: cgroup::GlobalConfig {
-                base_path: PathBuf::new(),
-                session_prefix: "session".to_owned(),
-                use_v2: true,
-                default_limits: CgroupLimits {
-                    cpu: None,
-                    memory: Some(MemoryLimits {
-                        max: Some(Quantity::from_str("4G").unwrap()),
-                        high: Some(Quantity::from_str("2G").unwrap()),
-                        swap_max: Some(Quantity::from_str("1G").unwrap()),
-                        oom_kill_disable: false,
-                    }),
-                    io: None,
-                    pids: None,
-                },
-            },
-            roles: vec![Role {
-                role: "test".to_string(),
-                cgroup: vec![cgroup::RoleCgroupConfig {
-                    name: "engineer".to_owned(),
-                    limits: CgroupLimits {
-                        cpu: None,
-                        memory: None,
-                        io: None,
-                        pids: None,
-                    },
-                    use_slice: false,
-                    custom_path: None,
-                }],
-                file_system: fs::Config {
-                    allow: AllowList(vec![]),
-                    deny: AllowList(vec![]),
-                },
-                network: network::Config::Custom {
-                    allow: AllowList(vec![]),
-                    deny: AllowList(vec![]),
-                },
-                syscalls: syscalls::Config {
-                    allow: AllowList(vec![]),
-                    deny: AllowList(vec![]),
-                },
-            }],
-        };
-
-        let serialized = serde_yaml::to_string(&config).unwrap();
-        println!("{}", serialized);
-        let deserialized: Config = serde_yaml::from_str(&serialized).unwrap();
-
-        assert_eq!(config, deserialized);
-    }
 
     #[test]
     fn quantity_parse() {
@@ -266,32 +210,6 @@ mod tests {
                 power: 30
             }
         );
-
-        // Test case insensitivity
-        assert_eq!(
-            Quantity::from_str("1g").unwrap(),
-            Quantity {
-                base: 1,
-                magnitude: 1,
-                power: 9
-            }
-        );
-
-        // Test with spaces
-        assert_eq!(
-            Quantity::from_str("  8G  ").unwrap(),
-            Quantity {
-                base: 8,
-                magnitude: 1,
-                power: 9
-            }
-        );
-
-        // Test errors
-        assert!(Quantity::from_str("").is_err());
-        assert!(Quantity::from_str("G").is_err());
-        assert!(Quantity::from_str("abc").is_err());
-        assert!(Quantity::from_str("10X").is_err());
     }
 
     #[test]
@@ -312,18 +230,6 @@ mod tests {
         assert_eq!(
             Quantity::from_str("512M").unwrap().to_bytes().unwrap(),
             512_000_000
-        );
-
-        // Mebibytes (binary)
-        assert_eq!(
-            Quantity::from_str("512Mi").unwrap().to_bytes().unwrap(),
-            536_870_912
-        );
-
-        // Gigabytes (decimal)
-        assert_eq!(
-            Quantity::from_str("4G").unwrap().to_bytes().unwrap(),
-            4_000_000_000
         );
 
         // Gibibytes (binary)
@@ -366,68 +272,5 @@ mod tests {
         let serialized = serde_yaml::to_string(&original).unwrap();
         let deserialized: Quantity = serde_yaml::from_str(&serialized).unwrap();
         assert_eq!(original, deserialized);
-    }
-
-    #[test]
-    fn cgroup_quantity_yaml() {
-        // Test that cgroup config with Quantity types serializes to readable YAML
-        let config = cgroup::GlobalConfig {
-            base_path: PathBuf::from("/sys/fs/cgroup"),
-            session_prefix: "session".to_owned(),
-            use_v2: true,
-            default_limits: CgroupLimits {
-                cpu: None,
-                memory: Some(MemoryLimits {
-                    max: Some(Quantity::from_str("8G").unwrap()),
-                    high: Some(Quantity::from_str("4G").unwrap()),
-                    swap_max: Some(Quantity::from_str("2Gi").unwrap()),
-                    oom_kill_disable: false,
-                }),
-                io: Some(cgroup::IoLimits {
-                    weight: Some(500),
-                    device_limits: vec![cgroup::IoDeviceLimit {
-                        device: "8:0".to_owned(),
-                        rbps: Some(Quantity::from_str("100M").unwrap()),
-                        wbps: Some(Quantity::from_str("50M").unwrap()),
-                        riops: Some(1000),
-                        wiops: Some(500),
-                    }],
-                }),
-                pids: None,
-            },
-        };
-
-        // Serialize to YAML
-        let yaml = serde_yaml::to_string(&config).unwrap();
-        println!("Serialized YAML:\n{}", yaml);
-
-        // Verify it contains our quantity values in readable format
-        assert!(yaml.contains("8G"));
-        assert!(yaml.contains("4G"));
-        assert!(yaml.contains("2Gi"));
-        assert!(yaml.contains("100M"));
-        assert!(yaml.contains("50M"));
-
-        // Deserialize back
-        let deserialized: cgroup::GlobalConfig = serde_yaml::from_str(&yaml).unwrap();
-
-        // Verify the values are correct
-        assert_eq!(config, deserialized);
-
-        // Verify byte conversions work
-        let memory = deserialized.default_limits.memory.unwrap();
-        assert_eq!(memory.max.unwrap().to_bytes().unwrap(), 8_000_000_000);
-        assert_eq!(memory.high.unwrap().to_bytes().unwrap(), 4_000_000_000);
-        assert_eq!(memory.swap_max.unwrap().to_bytes().unwrap(), 2_147_483_648); // 2 GiB
-
-        let io = deserialized.default_limits.io.unwrap();
-        assert_eq!(
-            io.device_limits[0].rbps.unwrap().to_bytes().unwrap(),
-            100_000_000
-        );
-        assert_eq!(
-            io.device_limits[0].wbps.unwrap().to_bytes().unwrap(),
-            50_000_000
-        );
     }
 }

@@ -1,0 +1,1 @@
+This folder is for templating and use in the `scripts` folder when creating certificates.

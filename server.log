@@ -1,0 +1,15 @@
+nohup: ignoring input
+Warning: No roles defined in configuration
+Starting ash daemon...
+[2m2025-12-17T07:14:15.615143Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m Logging initialized at level: debug
+[2m2025-12-17T07:14:15.615284Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m Permissions check passed
+[2m2025-12-17T07:14:15.615419Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m Initializing cgroup manager...
+[2m2025-12-17T07:14:15.615537Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m Cgroup manager initialized
+[2m2025-12-17T07:14:15.615610Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m Loading role configurations...
+[2m2025-12-17T07:14:15.615692Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m Loaded 0 roles
+[2m2025-12-17T07:14:15.615747Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m Setting up mTLS configuration...
+[2m2025-12-17T07:14:15.620676Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m Loading TLS certificates from files for production mTLS
+[2m2025-12-17T07:14:15.630060Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m mTLS configuration ready - client certificates required
+[2m2025-12-17T07:14:15.630599Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m Converted 0 role configurations
+[2m2025-12-17T07:14:15.630716Z[0m [32m INFO[0m [2mashd::daemon[0m[2m:[0m ash server listening on 127.0.0.1:8443
+Error: Io(Os { code: 98, kind: AddrInUse, message: "Address already in use" })

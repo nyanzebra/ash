@@ -1,7 +1,12 @@
 mod certs;
-mod role;
+pub mod ebpf;
+pub mod role;
+
+pub use role::cgroups;
 pub use role::{
-    Address, AllowList, CgroupLimits, Config as RoleConfig, CpuLimits, FileSystemConfig,
-    GlobalConfig, IoLimits, MemoryLimits, NetworkConfig, PidsLimits, PortRange, Quantity,
-    RoleCgroupConfig, SyscallConfig, SyscallGroup,
-};
+    Address, AllowList, CgroupConfig, CgroupDefaultConfig, CgroupLimits, Config as RoleConfig,
+    CpuLimits, FileSystemConfig, IoLimits, MemoryLimits, NetworkConfig, PidsLimits, PortRange,
+    Quantity, SyscallConfig, SyscallGroup,
+}; // Make the cgroups module public
+
+pub use ebpf::{Config as EbpfConfig, ProgramConfig, ProgramType, XdpMode};

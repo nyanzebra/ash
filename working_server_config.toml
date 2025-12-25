@@ -1,0 +1,26 @@
+roles = []
+
+[server]
+bind_address = "127.0.0.1"
+port = 8443
+max_connections = 100
+tls_cert_path = "/workspaces/ash/certs/root/ca/certs/localhost.cert.pem"
+tls_key_path = "/workspaces/ash/certs/root/ca/intermediate/private/localhost.key.pem"
+ca_cert_path = "/workspaces/ash/certs/root/ca/intermediate/certs/ca-chain.cert.pem"
+
+[auth]
+authorized_keys_dir = "/tmp/ash/keys"
+require_mfa = false
+
+[security]
+require_client_cert = true
+verify_client_cert = true
+
+[cgroup]
+base_path = "/tmp/ash/cgroups"
+session_prefix = "ash-session"
+
+[logging]
+level = "debug"
+output = "stdout"
+audit_log = "/tmp/ash/audit.log"
