@@ -1,12 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 /// CPU weight
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum CpuWeight {
-    /// Idle cpu weight
-    #[default]
-    Idle,
     /// Nice cpu weight, range -20 to 19
     Nice(i8),
     /// Weighted cpu weight, range 1 to 10000
@@ -203,8 +200,8 @@ mod tests {
             idle: Some(true),
         };
 
-        let serialized = serde_json::to_string(&limits).unwrap();
-        let deserialized: CpuLimits = serde_json::from_str(&serialized).unwrap();
+        let serialized = serde_toml::to_string(&limits).unwrap();
+        let deserialized: CpuLimits = serde_toml::from_str(&serialized).unwrap();
 
         assert_eq!(limits, deserialized);
     }
@@ -212,8 +209,8 @@ mod tests {
     #[test]
     fn test_cpu_weight_serialization() {
         let weight = CpuWeight::Weight(1000);
-        let serialized = serde_json::to_string(&weight).unwrap();
-        let deserialized: CpuWeight = serde_json::from_str(&serialized).unwrap();
+        let serialized = serde_toml::to_string(&weight).unwrap();
+        let deserialized: CpuWeight = serde_toml::from_str(&serialized).unwrap();
 
         assert_eq!(weight, deserialized);
     }
@@ -221,8 +218,8 @@ mod tests {
     #[test]
     fn test_cpu_max_unlimited() {
         let max = CpuMax::Max;
-        let serialized = serde_json::to_string(&max).unwrap();
-        let deserialized: CpuMax = serde_json::from_str(&serialized).unwrap();
+        let serialized = serde_toml::to_string(&max).unwrap();
+        let deserialized: CpuMax = serde_toml::from_str(&serialized).unwrap();
 
         assert_eq!(max, deserialized);
     }
@@ -233,8 +230,8 @@ mod tests {
             quota: 150000,
             period: 100000,
         };
-        let serialized = serde_json::to_string(&max).unwrap();
-        let deserialized: CpuMax = serde_json::from_str(&serialized).unwrap();
+        let serialized = serde_toml::to_string(&max).unwrap();
+        let deserialized: CpuMax = serde_toml::from_str(&serialized).unwrap();
 
         assert_eq!(max, deserialized);
     }

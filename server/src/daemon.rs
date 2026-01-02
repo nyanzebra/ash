@@ -16,7 +16,11 @@ use tokio_rustls::{
 use tracing::info;
 
 use crate::{
-    cgroup::Cgroups, config as daemon_config, ebpf::Ebpfs, error::{Error, Result}, server
+    cgroup::Cgroups,
+    config as daemon_config,
+    ebpf::Ebpfs,
+    error::{Error, Result},
+    server,
 };
 
 /// Load configuration from file

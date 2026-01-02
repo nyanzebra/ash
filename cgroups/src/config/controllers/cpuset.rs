@@ -6,42 +6,42 @@ use serde::{Deserialize, Serialize};
 pub struct CpuSet {
     /// CPU configuration
     #[serde(skip_serializing_if = "Option::is_none")]
-    cpus: Option<Cpus>,
+    pub cpus: Option<Cpus>,
     /// Memory node configuration  
     #[serde(skip_serializing_if = "Option::is_none")]
-    mems: Option<Mems>,
+    pub mems: Option<Mems>,
     /// Partition type configuration
     #[serde(skip_serializing_if = "Option::is_none")]
-    partition: Option<PartitionType>,
+    pub partition: Option<PartitionType>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Cpus {
     /// The list of requested CPUs (cpuset.cpus)
     #[serde(skip_serializing_if = "Option::is_none")]
-    cpus: Option<CpuRanges>,
+    pub cpus: Option<CpuRanges>,
     /// The list of onlined CPUs that are granted to the cgroup
     /// (cpuset.cpus.effective)
     #[serde(skip_serializing_if = "Option::is_none")]
-    effective: Option<CpuRanges>,
+    pub effective: Option<CpuRanges>,
     /// The list of exclusive CPUs (cpuset.cpus.exclusive)
     #[serde(skip_serializing_if = "Option::is_none")]
-    exclusive: Option<CpuRanges>,
+    pub exclusive: Option<CpuRanges>,
     /// The list of exclusive CPUs that are granted
     /// (cpuset.cpus.exclusive.effective)
     #[serde(skip_serializing_if = "Option::is_none")]
-    exclusive_effective: Option<CpuRanges>,
+    pub exclusive_effective: Option<CpuRanges>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Mems {
     /// The list of requested memory nodes (cpuset.mems)
     #[serde(skip_serializing_if = "Option::is_none")]
-    mems: Option<MemRanges>,
+    pub mems: Option<MemRanges>,
     /// The list of memory nodes that are granted to the cgroup
     /// (cpuset.mems.effective)
     #[serde(skip_serializing_if = "Option::is_none")]
-    effective: Option<MemRanges>,
+    pub effective: Option<MemRanges>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]

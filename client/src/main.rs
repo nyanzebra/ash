@@ -207,4 +207,3 @@ async fn transmit_tls(stream: tokio_rustls::client::TlsStream<TcpStream>) -> Res
     println!("🔌 Connection closed");
     Ok(())
 }
-
