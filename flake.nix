@@ -1,66 +1,40 @@
 {
-  description = "Rust development environment with rustup";
+  description = "Rust dev shell (fenix)";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
+    fenix.url = "github:nix-community/fenix";
   };
 
-  outputs = { self, nixpkgs, flake-utils }:
+  outputs = { self, nixpkgs, flake-utils, fenix }:
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
 
-        # Read rust-toolchain.toml if it exists
-        overrides = if builtins.pathExists ./rust-toolchain.toml
-          then builtins.fromTOML (builtins.readFile ./rust-toolchain.toml)
-          else { toolchain = { channel = "stable"; }; };
-
-        libPath = with pkgs; lib.makeLibraryPath [
-          # Add external libraries that you need in your rust project here
+        toolchain = fenix.packages.${system}.stable.withComponents [
+          "cargo"
+          "rustc"
+          "rustfmt"
+          "clippy"
+          "rust-analyzer"
         ];
-      in
-      {
-        devShells.default = pkgs.mkShell rec {
-          buildInputs = with pkgs; [
-            clang
-            # Replace llvmPackages with llvmPackages_X, where X is the latest LLVM version
-            llvmPackages.bintools
-            rustup
-            rust-analyzer
+      in {
+        devShells.default = pkgs.mkShell {
+          buildInputs = [
+            toolchain
+            pkgs.clang
+            pkgs.llvmPackages_latest.bintools
           ];
 
-          RUSTC_VERSION = overrides.toolchain.channel;
+          # For bindgen
+          LIBCLANG_PATH =
+            pkgs.lib.makeLibraryPath [ pkgs.llvmPackages_latest.libclang.lib ];
 
-          # https://github.com/rust-lang/rust-bindgen#environment-variables
-          LIBCLANG_PATH = pkgs.lib.makeLibraryPath [ pkgs.llvmPackages_latest.libclang.lib ];
-
-          shellHook = ''
-            export PATH=$PATH:''${CARGO_HOME:-~/.cargo}/bin
-            export PATH=$PATH:''${RUSTUP_HOME:-~/.rustup}/toolchains/$RUSTC_VERSION-x86_64-unknown-linux-gnu/bin/
-          '';
-
-          # Add precompiled library to rustc search path
-          RUSTFLAGS = (builtins.map (a: ''-L ${a}/lib'') [
-            # add libraries here (e.g. pkgs.libvmi)
-          ]);
-
-          LD_LIBRARY_PATH = libPath;
-
-          # Add glibc, clang, glib, and other headers to bindgen search path
-          BINDGEN_EXTRA_CLANG_ARGS =
-            # Includes normal include path
-            (builtins.map (a: ''-I"${a}/include"'') [
-              # add dev libraries here (e.g. pkgs.libvmi.dev)
-              pkgs.glibc.dev
-            ])
-            # Includes with special directory paths
-            ++ [
-              ''-I"${pkgs.llvmPackages_latest.libclang.lib}/lib/clang/${pkgs.llvmPackages_latest.libclang.version}/include"''
-              ''-I"${pkgs.glib.dev}/include/glib-2.0"''
-              ''-I${pkgs.glib.out}/lib/glib-2.0/include/''
-            ];
+          BINDGEN_EXTRA_CLANG_ARGS = [
+            "-I${pkgs.glibc.dev}/include"
+            "-I${pkgs.llvmPackages_latest.libclang.lib}/lib/clang/${pkgs.llvmPackages_latest.libclang.version}/include"
+          ];
         };
-      }
-    );
+      });
 }
