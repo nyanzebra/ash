@@ -56,9 +56,7 @@ impl Quantity {
         }
 
         let (num_str, suffix) = s.split_at(numeric_end);
-        let base: isize = num_str
-            .parse()
-            .map_err(Error::ParseQuantity)?;
+        let base: isize = num_str.parse().map_err(Error::ParseQuantity)?;
 
         let (magnitude, power) = match suffix.trim().to_uppercase().as_str() {
             "" | "B" => (0, 0),      // Bytes
