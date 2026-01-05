@@ -2,13 +2,14 @@
   "lsp": {
     "rust-analyzer": {
       "binary": {
-        "path": "rust-analyzer"
+        "path": "/run/current-system/sw/bin/nix",
+        "arguments": ["develop", "--command", "rust-analyzer"],
       },
       "initialization_options": {
-        "cargo": {
-          "loadOutDirsFromCheck": true
-        }
-      }
-    }
-  }
+        "checkOnSave": {
+          "command": "clippy",
+        },
+      },
+    },
+  },
 }
