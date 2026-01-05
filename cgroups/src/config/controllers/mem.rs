@@ -47,6 +47,15 @@ pub enum MemoryLimit {
     Max,
 }
 
+impl Display for MemoryLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MemoryLimit::Value(q) => write!(f, "{}", q),
+            MemoryLimit::Max => write!(f, "max"),
+        }
+    }
+}
+
 impl Serialize for MemoryLimit {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where

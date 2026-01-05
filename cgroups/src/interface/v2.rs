@@ -1,8 +1,8 @@
 use std::{
     borrow::Cow,
-    fs::{File, OpenOptions, create_dir, create_dir_all, remove_dir},
+    fs::{OpenOptions, create_dir, create_dir_all, remove_dir},
     io::Write as _,
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use crate::config::{
@@ -175,6 +175,33 @@ impl Cgroup<'_> {
             }
         }
 
+        if let Some(IoLimits { max, weight }) = io {
+            subtree_control.push("+io");
+
+            if let Some(max) = max {
+                create_full_cgroup_path_and_write("io.max", max.serialize()?)?;
+            }
+
+            if let Some(weight) = weight {
+                create_full_cgroup_path_and_write("io.weight", weight)?;
+            }
+        }
+
+        if let Some(PidsLimits { max }) = pids {
+            subtree_control.push("+pids");
+
+            if let Some(max) = max {
+                match max {
+                    PidLimit::Max => {
+                        create_full_cgroup_path_and_write("pids.max", "max")?;
+                    }
+                    PidLimit::Value(value) => {
+                        create_full_cgroup_path_and_write("pids.max", value)?;
+                    }
+                }
+            }
+        }
+
         if let Some(CpuSet {
             cpus,
             mems,
@@ -185,37 +212,49 @@ impl Cgroup<'_> {
 
             if let Some(Cpus {
                 cpus,
-                effective,
                 exclusive,
                 exclusive_effective,
             }) = cpus
             {
                 if let Some(cpus) = cpus {
-                    cpuset = cpuset.cpus(cpus.clone());
-                }
-
-                if let Some(effective) = effective {
-                    cpuset = cpuset.effective_cpus(effective.clone());
+                    create_full_cgroup_path_and_write("cpuset.cpus", cpus)?;
                 }
 
                 if let Some(exclusive) = exclusive {
-                    cpuset = cpuset.exclusive_cpus(exclusive.clone());
-                }
-
-                if let Some(exclusive_effective) = exclusive_effective {
-                    cpuset = cpuset.exclusive_effective_cpus(exclusive_effective.clone());
+                    create_full_cgroup_path_and_write("cpuset.cpus.exclusive", exclusive)?;
                 }
             }
 
             if let Some(mems) = mems {
-                cpuset = cpuset.mems(mems.clone());
+                create_full_cgroup_path_and_write("cpuset.mems", mems)?;
             }
 
             if let Some(partition) = partition {
-                cpuset = cpuset.partition(partition.clone());
+                create_full_cgroup_path_and_write("cpuset.partition", partition)?;
             }
 
             builder = cpuset.done();
+        }
+
+        if let Some(RdmaLimits { limits }) = rdma {
+            subtree_control.push("+rdma");
+
+            create_full_cgroup_path_and_write("rdma.max", limits)?;
+        }
+
+        if let Some(HugetlbLimits { limits }) = hugetlb {
+            subtree_control.push("+hugetlb");
+
+            for (size, limit) in limits {
+                match limit {
+                    HugetlbLimit::Max => {
+                        create_full_cgroup_path_and_write(format!("hugetlb.{}.max", size), "max")?;
+                    }
+                    HugetlbLimit::Value(qty) => {
+                        create_full_cgroup_path_and_write(format!("hugetlb.{}.max", size), qty)?;
+                    }
+                }
+            }
         }
 
         // Mark all controllers we configured as enabled in subtree_control
