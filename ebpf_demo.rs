@@ -67,13 +67,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("  {}. {} ({})", i + 1, program.name, program.path);
         match &program.program_type {
             ProgramType::Xdp { interface, mode } => {
-                println!("     Type: XDP on interface '{}' with {:?} mode", interface, mode);
+                println!(
+                    "     Type: XDP on interface '{}' with {:?} mode",
+                    interface, mode
+                );
             }
             ProgramType::KProbe { function, offset } => {
                 println!("     Type: KProbe on '{}' at offset {}", function, offset);
             }
-            ProgramType::UProbe { target, function, offset } => {
-                println!("     Type: UProbe on '{}::{}' at offset {}", target, function, offset);
+            ProgramType::UProbe {
+                target,
+                function,
+                offset,
+            } => {
+                println!(
+                    "     Type: UProbe on '{}::{}' at offset {}",
+                    target, function, offset
+                );
             }
             ProgramType::Tracepoint { group, name } => {
                 println!("     Type: Tracepoint '{}:{}'", group, name);
@@ -84,8 +94,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ProgramType::SocketFilter { socket_type } => {
                 println!("     Type: Socket filter '{}'", socket_type);
             }
-            ProgramType::CgroupSkb { cgroup_path, direction } => {
-                println!("     Type: Cgroup SKB '{}' direction '{}'", cgroup_path, direction);
+            ProgramType::CgroupSkb {
+                cgroup_path,
+                direction,
+            } => {
+                println!(
+                    "     Type: Cgroup SKB '{}' direction '{}'",
+                    cgroup_path, direction
+                );
             }
         }
     }
@@ -95,7 +111,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("{}", toml_config);
 
     println!("\n🎯 JSON Configuration Format:");
-    let json_config = serde_json::to_string_pretty(&config)?;
+    let json_config = toml::to_string_pretty(&config)?;
     println!("{}", json_config);
 
     println!("\n✅ Demo completed successfully!");

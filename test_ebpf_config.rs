@@ -1,15 +1,18 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use config::ebpf::{Config as EbpfConfig, ProgramConfig, ProgramType, XdpMode};
-    use serde_json;
     use toml;
-    
+    use toml;
+
     println!("eBPF System Test - Configuration Only");
     println!("=====================================");
 
     // Test 1: Empty configuration
     println!("\n1. Testing empty configuration:");
     let empty_config = EbpfConfig::default();
-    println!("  Empty eBPF config created - programs: {}", empty_config.programs.len());
+    println!(
+        "  Empty eBPF config created - programs: {}",
+        empty_config.programs.len()
+    );
 
     // Test 2: Configuration with multiple program types
     println!("\n2. Testing multi-program configuration:");
@@ -35,27 +38,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ],
     };
 
-    println!("  Multi-program eBPF config created - programs: {}", config.programs.len());
+    println!(
+        "  Multi-program eBPF config created - programs: {}",
+        config.programs.len()
+    );
 
     // Test 3: Serialization/deserialization
     println!("\n3. Testing serialization:");
     let test_config = EbpfConfig {
         programs_path: "/opt/ash/ebpf".to_string(),
-        programs: vec![
-            ProgramConfig {
-                name: "serialization_test".to_string(),
-                path: "test.o".to_string(),
-                program_type: ProgramType::Tracepoint {
-                    group: "syscalls".to_string(),
-                    name: "sys_enter_write".to_string(),
-                },
+        programs: vec![ProgramConfig {
+            name: "serialization_test".to_string(),
+            path: "test.o".to_string(),
+            program_type: ProgramType::Tracepoint {
+                group: "syscalls".to_string(),
+                name: "sys_enter_write".to_string(),
             },
-        ],
+        }],
     };
 
     // JSON round-trip
-    let json_str = serde_json::to_string(&test_config)?;
-    let json_parsed: EbpfConfig = serde_json::from_str(&json_str)?;
+    let json_str = toml::to_string(&test_config)?;
+    let json_parsed: EbpfConfig = toml::from_str(&json_str)?;
     println!("  JSON serialization: ✓");
 
     // TOML round-trip
@@ -78,8 +82,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ProgramType::KProbe { function, offset } => {
                 println!("  KProbe: function={}, offset={}", function, offset);
             }
-            ProgramType::UProbe { target, function, offset } => {
-                println!("  UProbe: target={}, function={}, offset={}", target, function, offset);
+            ProgramType::UProbe {
+                target,
+                function,
+                offset,
+            } => {
+                println!(
+                    "  UProbe: target={}, function={}, offset={}",
+                    target, function, offset
+                );
             }
             ProgramType::Tracepoint { group, name } => {
                 println!("  Tracepoint: group={}, name={}", group, name);
@@ -90,7 +101,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ProgramType::SocketFilter { socket_type } => {
                 println!("  SocketFilter: type={}", socket_type);
             }
-            ProgramType::CgroupSkb { cgroup_path, direction } => {
+            ProgramType::CgroupSkb {
+                cgroup_path,
+                direction,
+            } => {
                 println!("  CgroupSkb: path={}, direction={}", cgroup_path, direction);
             }
         }
@@ -133,7 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("\neBPF system improvements validated:");
     println!("  ✓ Enum-based program types work correctly");
     println!("  ✓ No enabled flag needed - configuration = automatic loading");
-    println!("  ✓ Proper serialization/deserialization"); 
+    println!("  ✓ Proper serialization/deserialization");
     println!("  ✓ Type safety with pattern matching");
     println!("  ✓ Clean API with renamed structures (Config, Ebpfs)");
 

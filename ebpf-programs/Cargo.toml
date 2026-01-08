@@ -1,0 +1,23 @@
+[package]
+name = "ebpf-programs"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+aya-ebpf = { workspace = true }
+aya-log-ebpf = { workspace = true }
+# ebpf-panic = { workspace = true }
+
+[[bin]]
+name ="fs"
+path ="src/fs.rs"
+
+[[bin]]
+name ="net"
+path ="src/net.rs"
+
+[[bin]]
+name ="sys"
+path ="src/sys.rs"

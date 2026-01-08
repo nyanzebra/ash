@@ -5,12 +5,17 @@ use std::{
     path::PathBuf,
 };
 
+use log::error;
+
 use crate::config::{
     CgroupLimits,
     controllers::{
         cpu::{CpuLimits, CpuMax, CpuWeight, Uclamp, UclampMax, UclampMin},
         cpuset::{CpuSet, Cpus},
+        hugetlb::{HugetlbLimit, HugetlbLimits, HugetlbPageLimit},
+        io::IoLimits,
         mem::{MemoryLimit, MemoryLimits},
+        pid::{PidLimit, PidsLimits},
     },
 };
 
@@ -179,7 +184,7 @@ impl Cgroup<'_> {
             subtree_control.push("+io");
 
             if let Some(max) = max {
-                create_full_cgroup_path_and_write("io.max", max.serialize()?)?;
+                create_full_cgroup_path_and_write("io.max", max)?;
             }
 
             if let Some(weight) = weight {
@@ -210,12 +215,7 @@ impl Cgroup<'_> {
         {
             subtree_control.push("+cpuset");
 
-            if let Some(Cpus {
-                cpus,
-                exclusive,
-                exclusive_effective,
-            }) = cpus
-            {
+            if let Some(Cpus { cpus, exclusive }) = cpus {
                 if let Some(cpus) = cpus {
                     create_full_cgroup_path_and_write("cpuset.cpus", cpus)?;
                 }
@@ -232,26 +232,32 @@ impl Cgroup<'_> {
             if let Some(partition) = partition {
                 create_full_cgroup_path_and_write("cpuset.partition", partition)?;
             }
-
-            builder = cpuset.done();
         }
 
-        if let Some(RdmaLimits { limits }) = rdma {
+        if let Some(rdma) = rdma {
             subtree_control.push("+rdma");
 
-            create_full_cgroup_path_and_write("rdma.max", limits)?;
+            create_full_cgroup_path_and_write("rdma.max", rdma)?;
         }
 
         if let Some(HugetlbLimits { limits }) = hugetlb {
             subtree_control.push("+hugetlb");
 
-            for (size, limit) in limits {
-                match limit {
-                    HugetlbLimit::Max => {
-                        create_full_cgroup_path_and_write(format!("hugetlb.{}.max", size), "max")?;
-                    }
-                    HugetlbLimit::Value(qty) => {
-                        create_full_cgroup_path_and_write(format!("hugetlb.{}.max", size), qty)?;
+            for HugetlbPageLimit { page_size, max } in limits {
+                if let Some(max) = max {
+                    match max {
+                        HugetlbLimit::Max => {
+                            create_full_cgroup_path_and_write(
+                                &format!("hugetlb.{}.max", page_size),
+                                "max",
+                            )?;
+                        }
+                        HugetlbLimit::Value(qty) => {
+                            create_full_cgroup_path_and_write(
+                                &format!("hugetlb.{}.max", page_size),
+                                qty,
+                            )?;
+                        }
                     }
                 }
             }
@@ -259,7 +265,7 @@ impl Cgroup<'_> {
 
         // Mark all controllers we configured as enabled in subtree_control
         create_full_file_path_and_write(
-            CGROUP_BASE.into(),
+            CGROUP_BASE,
             "cgroup.subtree_control",
             &subtree_control.join(" "),
         )?;
@@ -268,41 +274,42 @@ impl Cgroup<'_> {
             name: Cow::Owned(name.to_string()),
         })
     }
+}
 
-    fn add_pid(&self, pid: u64) -> Result<()> {
-        let path = PathBuf::from(CGROUP_BASE)
-            .join(&*self.name)
-            .join("cgroup.procs");
-        let mut file = OpenOptions::new().append(true).open(path)?;
-        writeln!(file, "{}", pid)?;
-        Ok(())
+impl Drop for Cgroup<'_> {
+    fn drop(&mut self) {
+        let result = cleanup_cgroup(&self.name);
+        if let Err(err) = result {
+            error!("failed to cleanup cgroup for '{}': '{err}'", self.name);
+        }
     }
 }
 
 fn create_cgroup(pid: u32, name: &str) -> Result<()> {
     let path = PathBuf::from(CGROUP_BASE).join(name);
-    create_dir(path)?;
-    create_full_file_path_and_write(path, "cgroup.procs", &pid.to_string())?;
+    create_dir(&path)?;
+    create_full_file_path_and_write(&path, "cgroup.procs", &pid.to_string())?;
     Ok(())
 }
 
 fn cleanup_cgroup(name: &str) -> Result<()> {
     let path = PathBuf::from(CGROUP_BASE).join(name);
-    create_full_file_path_and_write(path, "cgroup.kill", "1")?;
+    create_full_file_path_and_write(&path, "cgroup.kill", "1")?;
     remove_dir(path)?;
     Ok(())
 }
 
 fn create_full_cgroup_path_and_write(name: &str, content: impl ToString) -> Result<()> {
     let path = PathBuf::from(CGROUP_BASE).join(name);
-    create_full_file_path_and_write(path, name, content)
+    create_full_file_path_and_write(&path, name, content)
 }
 
 fn create_full_file_path_and_write(
-    path: PathBuf,
+    path: impl Into<PathBuf>,
     name: &str,
     content: impl ToString,
 ) -> Result<()> {
+    let path = path.into();
     create_dir_all(&path)?;
     let mut file = OpenOptions::new()
         .create_new(true)

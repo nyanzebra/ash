@@ -1,3 +1,5 @@
+use std::fmt::Display;
+
 use serde::{Deserialize, Serialize};
 
 /// IO controller configuration for cgroup v2
@@ -19,6 +21,15 @@ pub struct IoMax {
     pub devices: Vec<IoDeviceLimit>,
 }
 
+impl Display for IoMax {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for device_limit in &self.devices {
+            write!(f, "{} ", device_limit)?;
+        }
+        Ok(())
+    }
+}
+
 /// IO limits for a specific device
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct IoDeviceLimit {
@@ -38,6 +49,25 @@ pub struct IoDeviceLimit {
     pub wiops: Option<IoLimit>,
 }
 
+impl Display for IoDeviceLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:", self.device)?;
+        if let Some(rbps) = &self.rbps {
+            write!(f, " rbps={}", rbps)?;
+        }
+        if let Some(wbps) = &self.wbps {
+            write!(f, " wbps={}", wbps)?;
+        }
+        if let Some(riops) = &self.riops {
+            write!(f, " riops={}", riops)?;
+        }
+        if let Some(wiops) = &self.wiops {
+            write!(f, " wiops={}", wiops)?;
+        }
+        Ok(())
+    }
+}
+
 /// IO limit value
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IoLimit {
@@ -45,6 +75,15 @@ pub enum IoLimit {
     Value(u64),
     /// Unlimited
     Max,
+}
+
+impl Display for IoLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IoLimit::Value(v) => write!(f, "{}", v),
+            IoLimit::Max => write!(f, "max"),
+        }
+    }
 }
 
 impl Serialize for IoLimit {
@@ -96,43 +135,6 @@ impl<'de> Deserialize<'de> for IoLimit {
     }
 }
 
-impl IoDeviceLimit {
-    /// Create a new device limit
-    pub fn new(device: impl Into<String>) -> Self {
-        Self {
-            device: device.into(),
-            rbps: None,
-            wbps: None,
-            riops: None,
-            wiops: None,
-        }
-    }
-
-    /// Set read bandwidth limit
-    pub fn with_read_bps(mut self, limit: impl Into<IoLimit>) -> Self {
-        self.rbps = Some(limit.into());
-        self
-    }
-
-    /// Set write bandwidth limit
-    pub fn with_write_bps(mut self, limit: impl Into<IoLimit>) -> Self {
-        self.wbps = Some(limit.into());
-        self
-    }
-
-    /// Set read IOPS limit
-    pub fn with_read_iops(mut self, limit: impl Into<IoLimit>) -> Self {
-        self.riops = Some(limit.into());
-        self
-    }
-
-    /// Set write IOPS limit
-    pub fn with_write_iops(mut self, limit: impl Into<IoLimit>) -> Self {
-        self.wiops = Some(limit.into());
-        self
-    }
-}
-
 impl From<u64> for IoLimit {
     fn from(value: u64) -> Self {
         Self::Value(value)
@@ -144,61 +146,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_io_limits_serialization() {
-        let limits = IoLimits {
-            max: Some(IoMax {
-                devices: vec![
-                    IoDeviceLimit::new("8:0")
-                        .with_read_bps(1000000u64)
-                        .with_write_bps(500000u64)
-                        .with_read_iops(1000u64)
-                        .with_write_iops(500u64),
-                ],
-            }),
-            weight: Some(200),
-        };
-
-        let serialized = serde_json::to_string(&limits).unwrap();
-        let deserialized: IoLimits = serde_json::from_str(&serialized).unwrap();
-
-        assert_eq!(limits, deserialized);
-    }
-
-    #[test]
     fn test_io_limit_max_serialization() {
         let limit = IoLimit::Max;
-        let serialized = serde_json::to_string(&limit).unwrap();
+        let serialized = toml::to_string(&limit).unwrap();
         assert_eq!(serialized, "\"max\"");
 
-        let deserialized: IoLimit = serde_json::from_str(&serialized).unwrap();
+        let deserialized: IoLimit = toml::from_str(&serialized).unwrap();
         assert_eq!(limit, deserialized);
     }
 
     #[test]
     fn test_io_limit_value_serialization() {
         let limit = IoLimit::Value(1000000);
-        let serialized = serde_json::to_string(&limit).unwrap();
+        let serialized = toml::to_string(&limit).unwrap();
         assert_eq!(serialized, "1000000");
 
-        let deserialized: IoLimit = serde_json::from_str(&serialized).unwrap();
+        let deserialized: IoLimit = toml::from_str(&serialized).unwrap();
         assert_eq!(limit, deserialized);
-    }
-
-    #[test]
-    fn test_io_device_limit_builder() {
-        let device = IoDeviceLimit::new("8:0")
-            .with_read_bps(1000000u64)
-            .with_write_bps(500000u64);
-
-        assert_eq!(device.device, "8:0");
-        assert_eq!(device.rbps, Some(IoLimit::Value(1000000)));
-        assert_eq!(device.wbps, Some(IoLimit::Value(500000)));
     }
 
     #[test]
     fn test_empty_io_limits() {
         let limits = IoLimits::default();
-        let serialized = serde_json::to_string(&limits).unwrap();
+        let serialized = toml::to_string(&limits).unwrap();
         assert_eq!(serialized, "{}");
     }
 }

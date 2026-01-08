@@ -1,7 +1,7 @@
 // eBPF Configuration System Demo
 // This demonstrates the simplified eBPF configuration and management system
 
-use serde_json;
+use toml;
 
 /// Simple eBPF configuration structures for demo
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Example 1: Default configuration
     println!("1. Default eBPF Configuration:");
     let default_config = EbpfConfig::default();
-    let default_json = serde_json::to_string_pretty(&default_config)?;
+    let default_json = toml::to_string_pretty(&default_config)?;
     println!("{}\n", default_json);
 
     // Example 2: Configuration with programs
@@ -65,7 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ],
     };
 
-    let programs_json = serde_json::to_string_pretty(&config_with_programs)?;
+    let programs_json = toml::to_string_pretty(&config_with_programs)?;
     println!("{}\n", programs_json);
 
     // Example 3: TOML serialization
@@ -78,8 +78,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("- eBPF enabled: {}", config_with_programs.enabled);
     println!("- Programs path: {}", config_with_programs.programs_path);
     println!("- Total programs: {}", config_with_programs.programs.len());
-    
-    let enabled_programs: Vec<_> = config_with_programs.programs
+
+    let enabled_programs: Vec<_> = config_with_programs
+        .programs
         .iter()
         .filter(|p| p.enabled)
         .map(|p| &p.name)

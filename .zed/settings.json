@@ -5,11 +5,6 @@
         "path": "/run/current-system/sw/bin/nix",
         "arguments": ["develop", "--command", "rust-analyzer"],
       },
-      "initialization_options": {
-        "checkOnSave": {
-          "command": "clippy",
-        },
-      },
     },
   },
 }

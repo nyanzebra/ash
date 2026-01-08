@@ -209,8 +209,8 @@ mod tests {
                 .with_pids(pid::PidsLimits::new().with_max(500u64)),
         );
 
-        let serialized = serde_json::to_string(&config).unwrap();
-        let deserialized: DefaultConfig = serde_json::from_str(&serialized).unwrap();
+        let serialized = toml::to_string(&config).unwrap();
+        let deserialized: DefaultConfig = toml::from_str(&serialized).unwrap();
 
         assert_eq!(config, deserialized);
     }
@@ -226,8 +226,8 @@ mod tests {
             .with_hugetlb(hugetlb::HugetlbLimits::new())
             .with_rdma(rdma::RdmaLimits::new());
 
-        let serialized = serde_json::to_string(&limits).unwrap();
-        let deserialized: CgroupLimits = serde_json::from_str(&serialized).unwrap();
+        let serialized = toml::to_string(&limits).unwrap();
+        let deserialized: CgroupLimits = toml::from_str(&serialized).unwrap();
 
         assert_eq!(limits, deserialized);
     }
@@ -239,8 +239,8 @@ mod tests {
             .with_slice()
             .with_custom_path("custom/path");
 
-        let serialized = serde_json::to_string(&role_config).unwrap();
-        let deserialized: Config = serde_json::from_str(&serialized).unwrap();
+        let serialized = toml::to_string(&role_config).unwrap();
+        let deserialized: Config = toml::from_str(&serialized).unwrap();
 
         assert_eq!(role_config, deserialized);
     }
@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn test_empty_cgroup_limits() {
         let limits = CgroupLimits::default();
-        let serialized = serde_json::to_string(&limits).unwrap();
+        let serialized = toml::to_string(&limits).unwrap();
         assert_eq!(serialized, "{}");
     }
 
@@ -305,10 +305,10 @@ mod tests {
         };
 
         // Test serialization roundtrip
-        let serialized = serde_json::to_string_pretty(&config).unwrap();
+        let serialized = toml::to_string_pretty(&config).unwrap();
         println!("Serialized config: {}", serialized);
 
-        let deserialized: DefaultConfig = serde_json::from_str(&serialized).unwrap();
+        let deserialized: DefaultConfig = toml::from_str(&serialized).unwrap();
         assert_eq!(config, deserialized);
     }
 

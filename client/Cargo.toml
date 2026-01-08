@@ -14,7 +14,6 @@ portable-pty = { workspace = true }
 rustix = { workspace = true }
 rustls-pemfile = { workspace = true }
 serde = { workspace = true }
-serde_toml = { workspace = true }
 termion = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }

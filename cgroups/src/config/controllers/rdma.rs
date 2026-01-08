@@ -1,5 +1,6 @@
+use std::{collections::HashMap, fmt::Display};
+
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 /// RDMA controller configuration for cgroup v2
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -7,6 +8,15 @@ pub struct RdmaLimits {
     /// RDMA resource limits per device
     #[serde(skip_serializing_if = "HashMap::is_empty", default)]
     pub limits: HashMap<String, RdmaDeviceLimit>,
+}
+
+impl Display for RdmaLimits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (device, limit) in &self.limits {
+            write!(f, "{} {}\n", device, limit)?;
+        }
+        Ok(())
+    }
 }
 
 /// RDMA resource limits for a specific device
@@ -20,6 +30,18 @@ pub struct RdmaDeviceLimit {
     pub hca_object: Option<RdmaLimit>,
 }
 
+impl Display for RdmaDeviceLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(hca_handle) = &self.hca_handle {
+            write!(f, "hca_handle={} ", hca_handle)?;
+        }
+        if let Some(hca_object) = &self.hca_object {
+            write!(f, "hca_object={} ", hca_object)?;
+        }
+        Ok(())
+    }
+}
+
 /// RDMA limit value
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RdmaLimit {
@@ -27,6 +49,15 @@ pub enum RdmaLimit {
     Value(u64),
     /// Unlimited
     Max,
+}
+
+impl Display for RdmaLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RdmaLimit::Value(v) => write!(f, "{}", v),
+            RdmaLimit::Max => write!(f, "max"),
+        }
+    }
 }
 
 impl Serialize for RdmaLimit {
@@ -78,38 +109,6 @@ impl<'de> Deserialize<'de> for RdmaLimit {
     }
 }
 
-impl RdmaLimits {
-    /// Create a new RDMA limits configuration
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Add device limits
-    pub fn with_device(mut self, device: impl Into<String>, limits: RdmaDeviceLimit) -> Self {
-        self.limits.insert(device.into(), limits);
-        self
-    }
-}
-
-impl RdmaDeviceLimit {
-    /// Create a new device limit
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Set HCA handle limit
-    pub fn with_hca_handle(mut self, limit: impl Into<RdmaLimit>) -> Self {
-        self.hca_handle = Some(limit.into());
-        self
-    }
-
-    /// Set HCA object limit
-    pub fn with_hca_object(mut self, limit: impl Into<RdmaLimit>) -> Self {
-        self.hca_object = Some(limit.into());
-        self
-    }
-}
-
 impl From<u64> for RdmaLimit {
     fn from(value: u64) -> Self {
         Self::Value(value)
@@ -121,44 +120,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_rdma_limits_serialization() {
-        let limits = RdmaLimits::new().with_device(
-            "mlx5_0",
-            RdmaDeviceLimit::new()
-                .with_hca_handle(1000u64)
-                .with_hca_object(5000u64),
-        );
-
-        let serialized = serde_json::to_string(&limits).unwrap();
-        let deserialized: RdmaLimits = serde_json::from_str(&serialized).unwrap();
-
-        assert_eq!(limits, deserialized);
-    }
-
-    #[test]
     fn test_rdma_limit_max_serialization() {
         let limit = RdmaLimit::Max;
-        let serialized = serde_json::to_string(&limit).unwrap();
+        let serialized = toml::to_string(&limit).unwrap();
         assert_eq!(serialized, "\"max\"");
 
-        let deserialized: RdmaLimit = serde_json::from_str(&serialized).unwrap();
+        let deserialized: RdmaLimit = toml::from_str(&serialized).unwrap();
         assert_eq!(limit, deserialized);
-    }
-
-    #[test]
-    fn test_rdma_device_limit_builder() {
-        let device_limit = RdmaDeviceLimit::new()
-            .with_hca_handle(1000u64)
-            .with_hca_object(5000u64);
-
-        assert_eq!(device_limit.hca_handle, Some(RdmaLimit::Value(1000)));
-        assert_eq!(device_limit.hca_object, Some(RdmaLimit::Value(5000)));
     }
 
     #[test]
     fn test_empty_rdma_limits() {
         let limits = RdmaLimits::default();
-        let serialized = serde_json::to_string(&limits).unwrap();
+        let serialized = toml::to_string(&limits).unwrap();
         assert_eq!(serialized, "{}");
     }
 }

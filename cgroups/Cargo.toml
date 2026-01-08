@@ -6,8 +6,9 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+log = { workspace = true }
 serde = { workspace = true }
-serde_toml = { workspace = true }
+toml = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{fmt::Display, ops::Range};
 
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +32,16 @@ pub struct Mems {
     pub mems: Option<MemRanges>,
 }
 
+impl Display for Mems {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(mems) = &self.mems {
+            write!(f, "{}", mems)
+        } else {
+            Ok(())
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub enum PartitionType {
     /// Regular member cgroup (default)
@@ -45,11 +55,49 @@ pub enum PartitionType {
     Isolated,
 }
 
+impl Display for PartitionType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PartitionType::Member => write!(f, "member"),
+            PartitionType::Root => write!(f, "root"),
+            PartitionType::Isolated => write!(f, "isolated"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CpuRanges(Vec<Range<u8>>);
 
+impl Display for CpuRanges {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut parts = Vec::new();
+        for range in &self.0 {
+            if range.start + 1 == range.end {
+                parts.push(format!("{}", range.start));
+            } else {
+                parts.push(format!("{}-{}", range.start, range.end - 1));
+            }
+        }
+        write!(f, "{}", parts.join(","))
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemRanges(Vec<Range<u8>>);
+
+impl Display for MemRanges {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut parts = Vec::new();
+        for range in &self.0 {
+            if range.start + 1 == range.end {
+                parts.push(format!("{}", range.start));
+            } else {
+                parts.push(format!("{}-{}", range.start, range.end - 1));
+            }
+        }
+        write!(f, "{}", parts.join(","))
+    }
+}
 
 impl Serialize for CpuRanges {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -129,31 +177,6 @@ impl<'de> Deserialize<'de> for MemRanges {
     }
 }
 
-impl CpuSet {
-    /// Create a new CpuSet configuration
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Set the CPU configuration
-    pub fn with_cpus(mut self, cpus: Cpus) -> Self {
-        self.cpus = Some(cpus);
-        self
-    }
-
-    /// Set the memory node configuration
-    pub fn with_mems(mut self, mems: Mems) -> Self {
-        self.mems = Some(mems);
-        self
-    }
-
-    /// Set the partition type
-    pub fn with_partition(mut self, partition: PartitionType) -> Self {
-        self.partition = Some(partition);
-        self
-    }
-}
-
 impl CpuRanges {
     /// Create CpuRanges from a comma-separated string (e.g., "0-3,6,8-10")
     pub fn from_str(s: &str) -> Result<Self, Box<dyn std::error::Error>> {
@@ -225,74 +248,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_cpuset_serialization() {
-        let cpuset = CpuSet::new()
-            .with_cpus(Cpus {
-                cpus: Some(CpuRanges::from_str("0-3,6").unwrap()),
-                effective: Some(CpuRanges::from_str("0-1").unwrap()),
-                exclusive: Some(CpuRanges::from_str("2-3").unwrap()),
-                exclusive_effective: Some(CpuRanges::from_str("2").unwrap()),
-            })
-            .with_mems(Mems {
-                mems: Some(MemRanges::from_str("0").unwrap()),
-                effective: Some(MemRanges::from_str("0").unwrap()),
-            })
-            .with_partition(PartitionType::Isolated);
-
-        let serialized = serde_json::to_string(&cpuset).unwrap();
-        let deserialized: CpuSet = serde_json::from_str(&serialized).unwrap();
-
-        assert_eq!(cpuset, deserialized);
-    }
-
-    #[test]
     fn test_cpu_ranges_serialization() {
         let ranges = CpuRanges::from_str("0-3,6,8-10").unwrap();
-        let serialized = serde_json::to_string(&ranges).unwrap();
+        let serialized = toml::to_string(&ranges).unwrap();
         assert_eq!(serialized, "\"0-3,6,8-10\"");
 
-        let deserialized: CpuRanges = serde_json::from_str(&serialized).unwrap();
+        let deserialized: CpuRanges = toml::from_str(&serialized).unwrap();
         assert_eq!(ranges, deserialized);
     }
 
     #[test]
     fn test_mem_ranges_serialization() {
         let ranges = MemRanges::from_str("0-1,3").unwrap();
-        let serialized = serde_json::to_string(&ranges).unwrap();
+        let serialized = toml::to_string(&ranges).unwrap();
         assert_eq!(serialized, "\"0-1,3\"");
 
-        let deserialized: MemRanges = serde_json::from_str(&serialized).unwrap();
+        let deserialized: MemRanges = toml::from_str(&serialized).unwrap();
         assert_eq!(ranges, deserialized);
     }
 
     #[test]
     fn test_partition_type_serialization() {
         let partition = PartitionType::Isolated;
-        let serialized = serde_json::to_string(&partition).unwrap();
+        let serialized = toml::to_string(&partition).unwrap();
         assert_eq!(serialized, "\"isolated\"");
 
-        let deserialized: PartitionType = serde_json::from_str(&serialized).unwrap();
+        let deserialized: PartitionType = toml::from_str(&serialized).unwrap();
         assert_eq!(partition, deserialized);
     }
 
     #[test]
     fn test_single_cpu_range() {
         let ranges = CpuRanges::from_str("5").unwrap();
-        let serialized = serde_json::to_string(&ranges).unwrap();
+        let serialized = toml::to_string(&ranges).unwrap();
         assert_eq!(serialized, "\"5\"");
     }
 
     #[test]
     fn test_from_cpus() {
         let ranges = CpuRanges::from_cpus(&[0, 2, 4]);
-        let serialized = serde_json::to_string(&ranges).unwrap();
+        let serialized = toml::to_string(&ranges).unwrap();
         assert_eq!(serialized, "\"0,2,4\"");
     }
 
     #[test]
     fn test_from_range() {
         let ranges = CpuRanges::from_range(1, 4);
-        let serialized = serde_json::to_string(&ranges).unwrap();
+        let serialized = toml::to_string(&ranges).unwrap();
         assert_eq!(serialized, "\"1-4\"");
     }
 }

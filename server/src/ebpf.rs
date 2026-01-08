@@ -233,8 +233,8 @@ mod tests {
             ],
         };
 
-        let serialized = serde_json::to_string(&config).unwrap();
-        let deserialized: Config = serde_json::from_str(&serialized).unwrap();
+        let serialized = toml::to_string(&config).unwrap();
+        let deserialized: Config = toml::from_str(&serialized).unwrap();
 
         assert_eq!(config.programs_path, deserialized.programs_path);
         assert_eq!(config.programs.len(), deserialized.programs.len());
@@ -286,8 +286,8 @@ mod tests {
         assert_eq!(config.programs.len(), 4);
 
         // Test serialization with all types
-        let serialized = serde_json::to_string_pretty(&config).unwrap();
-        let _deserialized: Config = serde_json::from_str(&serialized).unwrap();
+        let serialized = toml::to_string_pretty(&config).unwrap();
+        let _deserialized: Config = toml::from_str(&serialized).unwrap();
     }
 
     #[test]
@@ -333,8 +333,8 @@ mod tests {
         };
 
         // Test serialization with advanced types
-        let serialized = serde_json::to_string_pretty(&config).unwrap();
-        let _deserialized: Config = serde_json::from_str(&serialized).unwrap();
+        let serialized = toml::to_string_pretty(&config).unwrap();
+        let _deserialized: Config = toml::from_str(&serialized).unwrap();
 
         assert_eq!(config.programs.len(), 4);
 

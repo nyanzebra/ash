@@ -112,43 +112,6 @@ pub struct CpuLimits {
     pub idle: Option<bool>,
 }
 
-impl CpuLimits {
-    /// Create a new CPU limits configuration
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Set CPU weight
-    pub fn with_weight(mut self, weight: impl Into<CpuWeight>) -> Self {
-        self.weight = Some(weight.into());
-        self
-    }
-
-    /// Set CPU bandwidth limit
-    pub fn with_max(mut self, max: CpuMax) -> Self {
-        self.max = Some(max);
-        self
-    }
-
-    /// Set CPU burst allowance
-    pub fn with_burst(mut self, burst: u64) -> Self {
-        self.burst = Some(burst);
-        self
-    }
-
-    /// Enable CPU idle preference
-    pub fn with_idle(mut self) -> Self {
-        self.idle = Some(true);
-        self
-    }
-
-    /// Set CPU utilization clamping
-    pub fn with_uclamp(mut self, uclamp: Uclamp) -> Self {
-        self.uclamp = Some(uclamp);
-        self
-    }
-}
-
 impl From<u16> for CpuWeight {
     fn from(value: u16) -> Self {
         Self::Weight(value)
@@ -200,8 +163,8 @@ mod tests {
             idle: Some(true),
         };
 
-        let serialized = serde_toml::to_string(&limits).unwrap();
-        let deserialized: CpuLimits = serde_toml::from_str(&serialized).unwrap();
+        let serialized = toml::to_string(&limits).unwrap();
+        let deserialized: CpuLimits = toml::from_str(&serialized).unwrap();
 
         assert_eq!(limits, deserialized);
     }
@@ -209,8 +172,8 @@ mod tests {
     #[test]
     fn test_cpu_weight_serialization() {
         let weight = CpuWeight::Weight(1000);
-        let serialized = serde_toml::to_string(&weight).unwrap();
-        let deserialized: CpuWeight = serde_toml::from_str(&serialized).unwrap();
+        let serialized = toml::to_string(&weight).unwrap();
+        let deserialized: CpuWeight = toml::from_str(&serialized).unwrap();
 
         assert_eq!(weight, deserialized);
     }
@@ -218,8 +181,8 @@ mod tests {
     #[test]
     fn test_cpu_max_unlimited() {
         let max = CpuMax::Max;
-        let serialized = serde_toml::to_string(&max).unwrap();
-        let deserialized: CpuMax = serde_toml::from_str(&serialized).unwrap();
+        let serialized = toml::to_string(&max).unwrap();
+        let deserialized: CpuMax = toml::from_str(&serialized).unwrap();
 
         assert_eq!(max, deserialized);
     }
@@ -230,30 +193,10 @@ mod tests {
             quota: 150000,
             period: 100000,
         };
-        let serialized = serde_toml::to_string(&max).unwrap();
-        let deserialized: CpuMax = serde_toml::from_str(&serialized).unwrap();
+        let serialized = toml::to_string(&max).unwrap();
+        let deserialized: CpuMax = toml::from_str(&serialized).unwrap();
 
         assert_eq!(max, deserialized);
-    }
-
-    #[test]
-    fn test_cpu_limits_builder() {
-        let limits = CpuLimits::new()
-            .with_weight(1000u16)
-            .with_max(CpuMax::from_cores(1.5))
-            .with_burst(500000)
-            .with_idle();
-
-        assert_eq!(limits.weight, Some(CpuWeight::Weight(1000)));
-        assert_eq!(
-            limits.max,
-            Some(CpuMax::Limited {
-                quota: 150000,
-                period: 100000
-            })
-        );
-        assert_eq!(limits.burst, Some(500000));
-        assert_eq!(limits.idle, Some(true));
     }
 
     #[test]

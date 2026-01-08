@@ -4,6 +4,8 @@ members = [
     "config",
     "cgroups",
     "client",
+    "ebpf",
+    "ebpf-programs",
     "server"
 ]
 
@@ -16,7 +18,8 @@ repository = "https://github.com/nyanzebra/ash"
 [workspace.dependencies]
 anyhow = "1"
 aya = "0.13"
-cgroups-rs = "0"
+aya-ebpf = "0.1"
+aya-log-ebpf = "0.1"
 clap = { version = "4", features = ["derive"] }
 iocraft = "0.7"
 libc = "0.2"
@@ -27,12 +30,11 @@ rustix = { version = "1", features = ["termios"] }
 rustls-pemfile = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_toml = "0"
 termion = "4"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-rustls = "0"
-toml = "0.8"
+toml = "0.9"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = { version = "2", features = ["serde"] }

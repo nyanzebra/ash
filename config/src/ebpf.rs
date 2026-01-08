@@ -30,8 +30,8 @@ mod tests {
             mode: XdpMode::Generic,
         };
 
-        let serialized = serde_json::to_string(&xdp).unwrap();
-        let deserialized: ProgramType = serde_json::from_str(&serialized).unwrap();
+        let serialized = toml::to_string(&xdp).unwrap();
+        let deserialized: ProgramType = toml::from_str(&serialized).unwrap();
 
         match deserialized {
             ProgramType::Xdp { interface, mode } => {
@@ -50,8 +50,8 @@ mod tests {
         assert_ne!(ingress, egress);
 
         // Test serialization
-        let serialized = serde_json::to_string(&ingress).unwrap();
-        let deserialized: TcDirection = serde_json::from_str(&serialized).unwrap();
+        let serialized = toml::to_string(&ingress).unwrap();
+        let deserialized: TcDirection = toml::from_str(&serialized).unwrap();
         assert_eq!(deserialized, TcDirection::Ingress);
     }
 
@@ -115,7 +115,7 @@ mod tests {
         assert_ne!(sock_create, sock_ops);
 
         // Test that they can be serialized (using snake_case)
-        let serialized = serde_json::to_string(&sock_create).unwrap();
+        let serialized = toml::to_string(&sock_create).unwrap();
         assert!(serialized.contains("sock_create"));
     }
 
@@ -129,7 +129,7 @@ mod tests {
         assert_ne!(sw, trace);
 
         // Test serialization - JSON uses lowercase by default
-        let serialized = serde_json::to_string(&hw).unwrap();
+        let serialized = toml::to_string(&hw).unwrap();
         assert!(serialized.contains("hardware") || serialized.contains("Hardware"));
     }
 }
