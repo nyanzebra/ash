@@ -24,6 +24,7 @@ clap = { version = "4", features = ["derive"] }
 iocraft = "0.7"
 libc = "0.2"
 log = "0.4"
+network-types = "0.1.0"
 parking_lot = "0.12"
 portable-pty = "0"
 rustix = { version = "1", features = ["termios"] }

@@ -9,15 +9,17 @@ repository.workspace = true
 aya-ebpf = { workspace = true }
 aya-log-ebpf = { workspace = true }
 # ebpf-panic = { workspace = true }
+libc = { workspace = true }
+network-types = { workspace = true }
 
-[[bin]]
-name ="fs"
-path ="src/fs.rs"
+# [[bin]]
+# name ="fs"
+# path ="src/fs.rs"
 
 [[bin]]
 name ="net"
 path ="src/net.rs"
 
-[[bin]]
-name ="sys"
-path ="src/sys.rs"
+# [[bin]]
+# name ="sys"
+# path ="src/sys.rs"
