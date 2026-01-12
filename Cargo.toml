@@ -5,7 +5,9 @@ members = [
     "cgroups",
     "client",
     "ebpf",
-    "ebpf-programs",
+    "ebpf/programs/cgroup-skb-egress",
+    "ebpf/programs/cgroup-skb-ingress",
+    "ebpf/programs/xdp",
     "server"
 ]
 

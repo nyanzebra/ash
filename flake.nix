@@ -1,28 +1,19 @@
 {
-  description = "Rust dev shell (fenix)";
+  description = "Rust dev shell (rustup only)";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
-    fenix.url = "github:nix-community/fenix";
   };
 
-  outputs = { self, nixpkgs, flake-utils, fenix }:
+  outputs = { self, nixpkgs, flake-utils }:
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
-
-        toolchain = fenix.packages.${system}.stable.withComponents [
-          "cargo"
-          "rustc"
-          "rustfmt"
-          "clippy"
-          "rust-analyzer"
-        ];
       in {
         devShells.default = pkgs.mkShell {
           buildInputs = [
-            toolchain
+            pkgs.rustup
             pkgs.clang
             pkgs.llvmPackages_latest.bintools
           ];

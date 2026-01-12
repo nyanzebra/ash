@@ -11,9 +11,6 @@ mod fs;
 pub use fs::Config as FileSystemConfig;
 mod network;
 pub use network::{Address, Config as NetworkConfig, PortRange};
-mod syscalls;
-pub use syscalls::{Config as SyscallConfig, Group as SyscallGroup};
-
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
@@ -28,7 +25,6 @@ pub struct Role {
     pub cgroup: CgroupConfig,
     pub file_system: fs::Config,
     pub network: network::Config,
-    pub syscalls: syscalls::Config,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

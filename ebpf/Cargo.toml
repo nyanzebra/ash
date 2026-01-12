@@ -7,9 +7,16 @@ repository.workspace = true
 
 [dependencies]
 aya = { workspace = true }
-log = { workspace = true }
+anyhow = { workspace = true }
 serde = { workspace = true }
-toml = { workspace = true }
 thiserror = { workspace = true }
+libc = "0.2"
 
 [dev-dependencies]
+testcontainers = "0.15"
+tokio = { version = "1", features = ["full"] }
+
+[build-dependencies]
+aya-build = { git = "https://github.com/aya-rs/aya" }
+anyhow = "1"
+cargo_metadata = "0.23.0"

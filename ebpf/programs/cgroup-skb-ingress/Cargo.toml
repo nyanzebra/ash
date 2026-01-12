@@ -1,0 +1,17 @@
+[package]
+name = "cgroup-skb-ingress"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+aya-ebpf = { workspace = true }
+aya-log-ebpf = { workspace = true }
+libc = { workspace = true }
+
+[build-dependencies]
+which = { version = "8.0.0", default-features = false, features = ["real-sys"] }
+
+[[bin]]
+name = "cgroup-skb-ingress"
+path = "src/main.rs"

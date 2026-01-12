@@ -8,6 +8,9 @@ pub enum Error {
 
     #[error("eBPF program error: {0}")]
     EbpfProgram(#[from] aya::programs::ProgramError),
+
+    #[error("General error: {0}")]
+    Anyhow(#[from] anyhow::Error),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

@@ -1,0 +1,12 @@
+[build]
+target-dir = "target"
+
+[target.bpfel-unknown-none]
+rustflags = [
+  "-C", "panic=abort",
+]
+
+[target.bpfeb-unknown-none]
+rustflags = [
+  "-C", "panic=abort",
+]
