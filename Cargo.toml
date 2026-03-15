@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "access-control",
     "config",
     "cgroups",
     "client",
@@ -23,6 +24,7 @@ aya = "0.13"
 aya-ebpf = "0.1"
 aya-log-ebpf = "0.1"
 clap = { version = "4", features = ["derive"] }
+exacl = "0.12"
 iocraft = "0.7"
 libc = "0.2"
 log = "0.4"

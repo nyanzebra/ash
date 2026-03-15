@@ -10,10 +10,10 @@ aya = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
-libc = "0.2"
+libc = { workspace = true }
 
 [dev-dependencies]
-testcontainers = "0.15"
+testcontainers = "0.26"
 tokio = { version = "1", features = ["full"] }
 
 [build-dependencies]

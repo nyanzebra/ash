@@ -8,6 +8,9 @@ publish = false
 aya-ebpf = { workspace = true }
 aya-log-ebpf = { workspace = true }
 libc = { workspace = true }
+network-types = { workspace = true }
+
+common = { path = "../common" }
 
 [build-dependencies]
 which = { version = "8.0.0", default-features = false, features = ["real-sys"] }
