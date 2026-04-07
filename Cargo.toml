@@ -2,14 +2,30 @@
 resolver = "3"
 members = [
     "access-control",
-    "config",
+    "auth",
     "cgroups",
     "client",
+    "daemon",
     "ebpf",
     "ebpf/programs/cgroup-skb-egress",
     "ebpf/programs/cgroup-skb-ingress",
     "ebpf/programs/xdp",
-    "server"
+    "proto",
+    "server",
+    "fifo"
+]
+
+# Exclude eBPF programs from default builds - they're built by ebpf/build.rs
+default-members = [
+    "access-control",
+    "auth",
+    "cgroups",
+    "client",
+    "daemon",
+    "ebpf",
+    "proto",
+    "server",
+    "fifo"
 ]
 
 [workspace.package]
@@ -29,6 +45,7 @@ iocraft = "0.7"
 libc = "0.2"
 log = "0.4"
 network-types = "0.1.0"
+nix = "0.31"
 parking_lot = "0.12"
 portable-pty = "0"
 rustix = { version = "1", features = ["termios"] }

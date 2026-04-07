@@ -7,10 +7,11 @@ repository.workspace = true
 
 [dependencies]
 exacl = { workspace = true }
+serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-testcontainers = "0.26"
+serde_json = { workspace = true }
 tokio = { version = "1", features = ["full"] }
 
 [build-dependencies]

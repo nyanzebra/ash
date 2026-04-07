@@ -7,8 +7,8 @@ use controllers::{
 };
 
 /// Cgroup v2 resource limits configuration
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-pub struct CgroupLimits {
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Config {
     /// CPU controller limits
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu: Option<CpuLimits>,

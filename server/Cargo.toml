@@ -10,7 +10,10 @@ name = "ashd"
 path = "src/main.rs"
 
 [dependencies]
-config = { path = "../config" }
+access-control = { path="../access-control" }
+cgroups = { path = "../cgroups" }
+ebpf = { path = "../ebpf" }
+daemon = { path = "../daemon" }
 
 anyhow = { workspace = true }
 aya = { workspace = true }

@@ -18,7 +18,6 @@ use tracing::info;
 use crate::{
     cgroup::Cgroups,
     config as daemon_config,
-    ebpf::Ebpfs,
     error::{Error, Result},
     server,
 };
@@ -364,7 +363,7 @@ allowed = ["read", "write", "open", "close", "stat", "exit", "brk", "mmap"]
 denied = []
 
 [[roles]]
-role = "admin" 
+role = "admin"
 cert_path = "/etc/ash/certs/admin.crt"
 
 [roles.cgroup]
@@ -896,7 +895,7 @@ impl DaemonServer {
     async fn run_server(
         &self,
         tls_acceptor: TlsAcceptor,
-        cgroup_manager: Cgroups,
+        cgroup_manager: Cgroups<'_>,
         role_configs: HashMap<String, ConfigCgroupConfig>,
     ) -> Result<()> {
         info!(

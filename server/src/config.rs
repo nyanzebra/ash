@@ -1,19 +1,41 @@
-use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Config {
+    pub cgroup: cgroups::Config,
+    pub roles: Vec<Role>,
+    pub acl: access_control::config::Config,
+    pub ebpf: ebpf::Config,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Role {
+    pub role: String,
+    pub cgroup: cgroups::Config,
+    pub ebpf: ebpf::Config,
+}
+
 /// Main daemon configuration structure
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct ServerConfig {
     pub server: ServerSettings,
     pub auth: AuthSettings,
     pub security: SecuritySettings,
     pub cgroup: DaemonCgroupConfig,
     pub logging: LoggingSettings,
-    pub roles: Vec<config::RoleConfig>,
-    pub ebpf: Option<config::EbpfConfig>,
+    pub roles: Vec<RoleConfig>,
+    pub ebpf: Option<ebpf::Config>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct RoleConfig {
+    pub name: String,
+    pub cgroup: cgroups::Config,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct ServerSettings {
     pub bind_address: String,
     pub port: u16,
@@ -23,13 +45,13 @@ pub(crate) struct ServerSettings {
     pub ca_cert_path: PathBuf,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct AuthSettings {
     pub authorized_keys_dir: PathBuf,
     pub require_mfa: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct SecuritySettings {
     pub require_client_cert: bool,
     pub verify_client_cert: bool,
@@ -37,13 +59,13 @@ pub(crate) struct SecuritySettings {
 
 /// Daemon-specific cgroup config (different from the role-based CgroupConfig in
 /// config crate)
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct DaemonCgroupConfig {
     pub base_path: PathBuf,
     pub session_prefix: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct LoggingSettings {
     pub level: String,
     pub output: String,

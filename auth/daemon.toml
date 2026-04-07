@@ -1,0 +1,115 @@
+help = """
+The authentication server for managing all certificates and secrets on behalf of the ash daemon.
+"""
+
+groups = ["ash-auth"]
+
+[service]
+name = "ashd-authd.service"
+content = """
+# /etc/systemd/system/ash-authd.service
+[Unit]
+Description=ASH Auth Daemon
+Documentation=https://github.com/nyanzebra/ash
+After=network.target auditd.service
+Wants=network.target
+
+[Service]
+Type=notify-reload
+ExitType=main
+
+# Start
+ExecStart=/usr/local/bin/ash-authd --config /etc/ash/auth/config.toml
+
+# Runtime directory for PID file and sockets
+RuntimeDirectory=ash-auth
+RuntimeDirectoryMode=0755
+
+# State directory for session tracking
+StateDirectory=ash-auth
+StateDirectoryMode=0750
+
+# Configuration directory
+ConfigurationDirectory=ash-auth
+ConfigurationDirectoryMode=0755
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ash-auth
+
+# Restart policy
+Restart=on-failure
+RestartSec=5s
+StartLimitBurst=3
+StartLimitIntervalSec=60s
+
+# Security hardening
+User=ash-auth
+Group=ash-auth
+
+# Sandboxing
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=false  # Need access to /dev for PTY allocation
+
+# Network
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+IPAddressAllow=10.0.0.0/8
+IPAddressAllow=172.16.0.0/12
+IPAddressAllow=192.168.0.0/16
+
+# System calls
+SystemCallFilter=@system-service @privileged
+SystemCallFilter=~@obsolete @resources
+SystemCallErrorNumber=EPERM
+
+# Resource limits
+LimitNOFILE=65536
+LimitNPROC=512
+TasksMax=4096
+
+# Watchdog
+WatchdogSec=30s
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+[binary]
+name = "ash-authd"
+src = "ash-authd"
+dest = "/usr/local/bin/ash-authd"
+
+[bootstrap]
+path = "/etc/ash/auth/config.toml"
+content = """
+address = "0.0.0.0"
+port = 23
+"""
+
+[[users]]
+name = "ash-auth"
+belongs_to = ["ash-auth"]
+
+[[directories]]
+path = "/etc/ash/secrets"
+permissions = 0o755
+group = "ash-auth"
+user = "ash-auth"
+
+[[directories]]
+path = "/etc/ash/certificates"
+permissions = 0o755
+group = "ash-auth"
+user = "ash-auth"
+
+[[directories]]
+path = "/etc/ash/auth"
+permissions = 0o755
+group = "ash-auth"
+user = "ash-auth"

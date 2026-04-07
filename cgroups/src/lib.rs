@@ -3,17 +3,18 @@ use std::fmt::{self, Display};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 pub mod config;
+pub use config::Config;
 
 mod error;
 pub use crate::error::{Error, Result};
 
 pub mod interface;
 
-#[derive(Debug, Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Quantity {
-    base: isize,
-    magnitude: i8,
-    power: i8,
+    pub base: isize,
+    pub magnitude: i8,
+    pub power: i8,
 }
 
 impl Serialize for Quantity {
@@ -38,7 +39,7 @@ impl<'de> Deserialize<'de> for Quantity {
 
 impl Quantity {
     /// Parse a quantity string like "4G", "512M", "1024K"
-    fn parse(s: &str) -> Result<Self> {
+    pub fn parse(s: &str) -> Result<Self> {
         let s = s.trim();
 
         if s.is_empty() {
@@ -98,5 +99,99 @@ impl Display for Quantity {
             };
             write!(f, "{}{}", self.base, suffix)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    use super::*;
+
+    #[test]
+    fn quantity_parse() {
+        // Test basic parsing
+        assert_eq!(
+            Quantity::parse("100").unwrap(),
+            Quantity {
+                base: 100,
+                magnitude: 0,
+                power: 0
+            }
+        );
+
+        // Test kilobytes (decimal)
+        assert_eq!(
+            Quantity::parse("4K").unwrap(),
+            Quantity {
+                base: 4,
+                magnitude: 1,
+                power: 3
+            }
+        );
+
+        // Test megabytes (decimal)
+        assert_eq!(
+            Quantity::parse("512M").unwrap(),
+            Quantity {
+                base: 512,
+                magnitude: 1,
+                power: 6
+            }
+        );
+
+        // Test gigabytes (decimal)
+        assert_eq!(
+            Quantity::parse("4G").unwrap(),
+            Quantity {
+                base: 4,
+                magnitude: 1,
+                power: 9
+            }
+        );
+
+        // Test gibibytes (binary)
+        assert_eq!(
+            Quantity::parse("2Gi").unwrap(),
+            Quantity {
+                base: 2,
+                magnitude: 1,
+                power: 30
+            }
+        );
+    }
+
+    #[test]
+    fn quantity_display() {
+        assert_eq!(Quantity::parse("100").unwrap().to_string(), "100");
+        assert_eq!(Quantity::parse("4K").unwrap().to_string(), "4K");
+        assert_eq!(Quantity::parse("512M").unwrap().to_string(), "512M");
+        assert_eq!(Quantity::parse("4G").unwrap().to_string(), "4G");
+        assert_eq!(Quantity::parse("2Gi").unwrap().to_string(), "2Gi");
+        assert_eq!(Quantity::parse("1T").unwrap().to_string(), "1T");
+    }
+
+    #[test]
+    fn quantity_serde() {
+        // Serialize to JSON
+        let q = Quantity::parse("4G").unwrap();
+        let json = serde_json::to_string(&q).unwrap();
+        assert_eq!(json, r#""4G""#);
+
+        // Deserialize from JSON
+        let deserialized: Quantity = serde_json::from_str(r#""8G""#).unwrap();
+        assert_eq!(
+            deserialized,
+            Quantity {
+                base: 8,
+                magnitude: 1,
+                power: 9
+            }
+        );
+
+        // Round-trip
+        let original = Quantity::parse("2Gi").unwrap();
+        let serialized = serde_json::to_string(&original).unwrap();
+        let deserialized: Quantity = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(original, deserialized);
     }
 }

@@ -1,0 +1,11 @@
+[package]
+name = "fifo"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+log = { workspace = true }
+rustix = { workspace = true, features = ["fs"] }
+thiserror = { workspace = true }

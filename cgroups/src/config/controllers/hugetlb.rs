@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::Quantity;
 
 /// Hugetlb controller configuration for cgroup v2
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct HugetlbLimits {
     /// Hugetlb limits per page size
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
@@ -11,7 +11,7 @@ pub struct HugetlbLimits {
 }
 
 /// Hugetlb limit for a specific page size
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct HugetlbPageLimit {
     /// Page size (e.g., "2MB", "1GB")
     pub page_size: String,
@@ -21,7 +21,7 @@ pub struct HugetlbPageLimit {
 }
 
 /// Hugetlb limit value
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HugetlbLimit {
     /// Specific limit
     Value(Quantity),
@@ -83,22 +83,21 @@ impl From<Quantity> for HugetlbLimit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Quantity;
 
     #[test]
     fn test_hugetlb_limit_max_serialization() {
         let limit = HugetlbLimit::Max;
-        let serialized = toml::to_string(&limit).unwrap();
+        let serialized = serde_json::to_string(&limit).unwrap();
         assert_eq!(serialized, "\"max\"");
 
-        let deserialized: HugetlbLimit = toml::from_str(&serialized).unwrap();
+        let deserialized: HugetlbLimit = serde_json::from_str(&serialized).unwrap();
         assert_eq!(limit, deserialized);
     }
 
     #[test]
     fn test_empty_hugetlb_limits() {
         let limits = HugetlbLimits::default();
-        let serialized = toml::to_string(&limits).unwrap();
+        let serialized = serde_json::to_string(&limits).unwrap();
         assert_eq!(serialized, "{}");
     }
 }

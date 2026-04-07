@@ -4,26 +4,26 @@ use std::{
 };
 
 use log::{error, warn};
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use portable_pty::{Child, CommandBuilder, PtySize, native_pty_system};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, ToSocketAddrs},
+    task::JoinHandle,
 };
 use tokio_rustls::TlsAcceptor;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
-use config::CgroupConfig;
-
 use crate::{
+    Role, SessionId,
     cgroup::Cgroups,
     error::{Error, Result},
 };
 
-pub(crate) async fn run<A>(
+pub(crate) async fn run<'a, A>(
     addr: A,
     tls_acceptor: TlsAcceptor,
-    cgroup_manager: Cgroups,
-    role_configs: HashMap<String, CgroupConfig>,
+    cgroup_manager: Cgroups<'a>,
+    role_configs: HashMap<Role, cgroups::Config>,
 ) -> Result<()>
 where
     A: ToSocketAddrs,
@@ -65,28 +65,9 @@ where
                 .next()
                 .ok_or(Error::MissingCommonName)?;
 
-            let name = cn.as_str().map_err(|_| Error::MissingCommonName)?;
+            let role = Role::from(cn.as_str().map_err(|_| Error::MissingCommonName)?);
 
-            let uuid = uuid::Uuid::new_v4();
-            // Generate unique session ID for this connection
-            let session_id = format!("{}-{}", name, uuid);
-
-            // Apply role-based cgroup limits
-            if let Some(role_config) = role_configs.get(name) {
-                if let Err(e) = cgroup_manager.create_session_cgroup(&session_id, role_config) {
-                    error!("Failed to create cgroup for role {}: {:?}", name, e);
-                    return Ok(());
-                }
-
-                // Add current process to the cgroup
-                if let Err(e) =
-                    cgroup_manager.add_process_to_session(&session_id, std::process::id() as u64)
-                {
-                    error!("Failed to add process to cgroup: {:?}", e);
-                }
-            } else {
-                error!("No configuration found for role: {}", name);
-            }
+            let session_id = SessionId::new(role, uuid::Uuid::new_v4());
 
             let (sock_reader, sock_writer) = tokio::io::split(stream);
 
@@ -94,13 +75,16 @@ where
                 error!("{addr} had err {err:?}");
             }
 
-            // Cleanup cgroup after session ends
-            if let Err(e) = cgroup_manager.remove_session_cgroup(&session_id) {
-                error!(
-                    "Failed to cleanup cgroup for session {}: {:?}",
-                    session_id, e
-                );
+            if let Some(role_config) = role_configs.get(&role) {
+                if let Err(e) = cgroup_manager.create(session_id, role_config) {
+                    error!("Failed to create cgroup for role {}: {:?}", role, e);
+                    return Ok(());
+                }
+            } else {
+                error!("No configuration found for role: {}", role);
             }
+
+            cgroup_manager.remove(&session_id);
 
             Ok::<(), Error>(())
         });
@@ -109,7 +93,33 @@ where
     Ok(())
 }
 
-async fn pty<R, W>(sock_reader: R, sock_writer: W) -> Result<()>
+struct Pty {
+    child: Box<dyn Child>,
+    pty_to_socket_handle: JoinHandle<Result<()>>,
+    socket_to_pty_handle: JoinHandle<Result<()>>,
+}
+
+impl Pty {
+    async fn run(self) -> Result<()> {
+        tokio::select! {
+            res = self.socket_to_pty_handle => { res??; },
+            res = self.pty_to_socket_handle => { res??; },
+        }
+
+        Ok(())
+    }
+}
+
+impl Drop for Pty {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.pty_to_socket_handle.abort();
+        self.socket_to_pty_handle.abort();
+    }
+}
+
+async fn pty<R, W>(sock_reader: R, sock_writer: W) -> Result<Pty>
 where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -127,27 +137,21 @@ where
         CommandBuilder::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string()));
     cmd.env("TERM", "xterm-256color");
 
-    let mut child = term.slave.spawn_command(cmd)?;
+    let child = term.slave.spawn_command(cmd)?;
     drop(term.slave);
 
     let term_reader = term.master.try_clone_reader()?;
     let term_writer = term.master.take_writer()?;
 
-    let pty_to_socket =
-        tokio::spawn(async move { sync_read_to_async_write(term_reader, sock_writer).await });
-
-    let socket_to_pty =
-        tokio::spawn(async move { sync_write_to_async_read(sock_reader, term_writer).await });
-
-    tokio::select! {
-        res = socket_to_pty => { res??; },
-        res = pty_to_socket => { res??; },
-    }
-
-    let _ = child.kill();
-    let _ = child.wait();
-
-    Ok(())
+    Ok(Pty {
+        child,
+        pty_to_socket_handle: tokio::spawn(async move {
+            sync_read_to_async_write(term_reader, sock_writer).await
+        }),
+        socket_to_pty_handle: tokio::spawn(async move {
+            sync_write_to_async_read(sock_reader, term_writer).await
+        }),
+    })
 }
 
 async fn sync_read_to_async_write<R, W>(mut reader: R, mut writer: W) -> Result<()>

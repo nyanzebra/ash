@@ -3,7 +3,7 @@ use std::fmt::Display;
 use serde::{Deserialize, Serialize};
 
 /// IO controller configuration for cgroup v2
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct IoLimits {
     /// IO bandwidth and IOPS limits per device
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14,7 +14,7 @@ pub struct IoLimits {
 }
 
 /// IO bandwidth and IOPS limits
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct IoMax {
     /// Per-device IO limits
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
@@ -31,7 +31,7 @@ impl Display for IoMax {
 }
 
 /// IO limits for a specific device
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct IoDeviceLimit {
     /// Device major:minor (e.g., "8:0" for /dev/sda)
     pub device: String,
@@ -69,7 +69,7 @@ impl Display for IoDeviceLimit {
 }
 
 /// IO limit value
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IoLimit {
     /// Specific limit value
     Value(u64),
@@ -148,27 +148,27 @@ mod tests {
     #[test]
     fn test_io_limit_max_serialization() {
         let limit = IoLimit::Max;
-        let serialized = toml::to_string(&limit).unwrap();
+        let serialized = serde_json::to_string(&limit).unwrap();
         assert_eq!(serialized, "\"max\"");
 
-        let deserialized: IoLimit = toml::from_str(&serialized).unwrap();
+        let deserialized: IoLimit = serde_json::from_str(&serialized).unwrap();
         assert_eq!(limit, deserialized);
     }
 
     #[test]
     fn test_io_limit_value_serialization() {
         let limit = IoLimit::Value(1000000);
-        let serialized = toml::to_string(&limit).unwrap();
+        let serialized = serde_json::to_string(&limit).unwrap();
         assert_eq!(serialized, "1000000");
 
-        let deserialized: IoLimit = toml::from_str(&serialized).unwrap();
+        let deserialized: IoLimit = serde_json::from_str(&serialized).unwrap();
         assert_eq!(limit, deserialized);
     }
 
     #[test]
     fn test_empty_io_limits() {
         let limits = IoLimits::default();
-        let serialized = toml::to_string(&limits).unwrap();
+        let serialized = serde_json::to_string(&limits).unwrap();
         assert_eq!(serialized, "{}");
     }
 }

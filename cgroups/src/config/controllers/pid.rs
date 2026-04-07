@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// PID controller configuration for cgroup v2
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PidsLimits {
     /// Maximum number of processes/threads allowed ("max" for unlimited)
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -9,7 +9,7 @@ pub struct PidsLimits {
 }
 
 /// PID limit value
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PidLimit {
     /// Specific process limit
     Value(u64),
@@ -82,8 +82,8 @@ mod tests {
             max: Some(PidLimit::Value(1000)),
         };
 
-        let serialized = toml::to_string(&limits).unwrap();
-        let deserialized: PidsLimits = toml::from_str(&serialized).unwrap();
+        let serialized = serde_json::to_string(&limits).unwrap();
+        let deserialized: PidsLimits = serde_json::from_str(&serialized).unwrap();
 
         assert_eq!(limits, deserialized);
     }
@@ -91,27 +91,27 @@ mod tests {
     #[test]
     fn test_pid_limit_max_serialization() {
         let limit = PidLimit::Max;
-        let serialized = toml::to_string(&limit).unwrap();
+        let serialized = serde_json::to_string(&limit).unwrap();
         assert_eq!(serialized, "\"max\"");
 
-        let deserialized: PidLimit = toml::from_str(&serialized).unwrap();
+        let deserialized: PidLimit = serde_json::from_str(&serialized).unwrap();
         assert_eq!(limit, deserialized);
     }
 
     #[test]
     fn test_pid_limit_value_serialization() {
         let limit = PidLimit::Value(1000);
-        let serialized = toml::to_string(&limit).unwrap();
+        let serialized = serde_json::to_string(&limit).unwrap();
         assert_eq!(serialized, "1000");
 
-        let deserialized: PidLimit = toml::from_str(&serialized).unwrap();
+        let deserialized: PidLimit = serde_json::from_str(&serialized).unwrap();
         assert_eq!(limit, deserialized);
     }
 
     #[test]
     fn test_empty_pids_limits() {
         let limits = PidsLimits::default();
-        let serialized = toml::to_string(&limits).unwrap();
+        let serialized = serde_json::to_string(&limits).unwrap();
         assert_eq!(serialized, "{}");
     }
 }

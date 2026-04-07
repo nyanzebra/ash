@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// CPU weight
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum CpuWeight {
     /// Nice cpu weight, range -20 to 19
@@ -11,7 +11,7 @@ pub enum CpuWeight {
 }
 
 /// CPU bandwidth limit
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum CpuMax {
     /// Maximum CPU ("max")
@@ -39,7 +39,7 @@ impl PartialEq for UclampMax {
 impl Eq for UclampMax {}
 
 /// Uclamp min
-#[derive(Debug, Default, Clone, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 pub enum UclampMin {
     /// Minimum CPU utilization (%)
     Value(f32),
@@ -65,7 +65,7 @@ fn f32_eq(a: &f32, b: &f32) -> bool {
 }
 
 /// Uclamp max
-#[derive(Debug, Default, Clone, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 pub enum UclampMax {
     /// Maximum CPU utilization (%)
     Value(f32),
@@ -75,7 +75,7 @@ pub enum UclampMax {
 }
 
 /// Uclamp
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Uclamp {
     /// Minimum CPU weight
     pub min: UclampMin,
@@ -84,7 +84,7 @@ pub struct Uclamp {
 }
 
 /// CPU controller configuration for cgroup v2
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CpuLimits {
     /// CPU weight (cpu.weight) - range 1-10000, default 100
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -163,8 +163,8 @@ mod tests {
             idle: Some(true),
         };
 
-        let serialized = toml::to_string(&limits).unwrap();
-        let deserialized: CpuLimits = toml::from_str(&serialized).unwrap();
+        let serialized = serde_json::to_string(&limits).unwrap();
+        let deserialized: CpuLimits = serde_json::from_str(&serialized).unwrap();
 
         assert_eq!(limits, deserialized);
     }
@@ -172,8 +172,8 @@ mod tests {
     #[test]
     fn test_cpu_weight_serialization() {
         let weight = CpuWeight::Weight(1000);
-        let serialized = toml::to_string(&weight).unwrap();
-        let deserialized: CpuWeight = toml::from_str(&serialized).unwrap();
+        let serialized = serde_json::to_string(&weight).unwrap();
+        let deserialized: CpuWeight = serde_json::from_str(&serialized).unwrap();
 
         assert_eq!(weight, deserialized);
     }
@@ -181,8 +181,8 @@ mod tests {
     #[test]
     fn test_cpu_max_unlimited() {
         let max = CpuMax::Max;
-        let serialized = toml::to_string(&max).unwrap();
-        let deserialized: CpuMax = toml::from_str(&serialized).unwrap();
+        let serialized = serde_json::to_string(&max).unwrap();
+        let deserialized: CpuMax = serde_json::from_str(&serialized).unwrap();
 
         assert_eq!(max, deserialized);
     }
@@ -193,8 +193,8 @@ mod tests {
             quota: 150000,
             period: 100000,
         };
-        let serialized = toml::to_string(&max).unwrap();
-        let deserialized: CpuMax = toml::from_str(&serialized).unwrap();
+        let serialized = serde_json::to_string(&max).unwrap();
+        let deserialized: CpuMax = serde_json::from_str(&serialized).unwrap();
 
         assert_eq!(max, deserialized);
     }

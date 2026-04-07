@@ -42,7 +42,7 @@ openssl genrsa -out "$SERVER_KEY" 2048
 
 # Generate server CSR
 openssl req -new -key "$SERVER_KEY" -out "$CERT_DIR/server.csr" \
-    -subj "/C=US/ST=State/L=City/O=SSHv2/CN=sshv2.example.com"
+    -subj "/C=US/ST=State/L=City/O=SSHv2/CN=ash.example.com"
 
 # Sign server certificate with CA
 openssl x509 -req -days 365 -in "$CERT_DIR/server.csr" \
@@ -56,7 +56,7 @@ keyUsage = digitalSignature, keyEncipherment
 extendedKeyUsage = serverAuth
 
 [ alt_names ]
-DNS.1 = sshv2.example.com
+DNS.1 = ash.example.com
 DNS.2 = localhost
 IP.1 = 127.0.0.1
 EOF
@@ -72,16 +72,16 @@ generate_client_cert() {
     local KEY_FILE="$CERT_DIR/${ROLE}-key.pem"
     local CERT_FILE="$CERT_DIR/${ROLE}-cert.pem"
     local CSR_FILE="$CERT_DIR/${ROLE}.csr"
-    
+
     echo "Generating ${ROLE} certificate for ${USERNAME}..."
-    
+
     # Generate private key
     openssl genrsa -out "$KEY_FILE" 2048
-    
+
     # Generate CSR with role in OU
     openssl req -new -key "$KEY_FILE" -out "$CSR_FILE" \
         -subj "/C=US/ST=State/L=City/O=SSHv2/OU=${ORG_UNIT}/CN=${USERNAME}"
-    
+
     # Sign certificate with CA
     openssl x509 -req -days 365 -in "$CSR_FILE" \
         -CA "$CA_CERT" -CAkey "$CA_KEY" -CAcreateserial \
@@ -93,9 +93,9 @@ keyUsage = digitalSignature, keyEncipherment
 extendedKeyUsage = clientAuth
 EOF
 )
-    
+
     echo "✓ ${ROLE} certificate generated"
-    
+
     # Clean up CSR
     rm "$CSR_FILE"
 }

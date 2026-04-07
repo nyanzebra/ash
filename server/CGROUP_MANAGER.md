@@ -35,7 +35,7 @@ let cgroup_name = manager.create_session_cgroup(
 ```
 
 **Session naming format**: `{session_prefix}.{session_id}`
-- Example: `sshv2.session.user123_1234567890`
+- Example: `ash.session.user123_1234567890`
 
 ### 2. Resource Limit Merging
 
@@ -192,7 +192,7 @@ use server::cgroup::CgroupManager;
 // Initialize manager
 let config = GlobalConfig {
     base_path: PathBuf::from("/sys/fs/cgroup"),
-    session_prefix: "sshv2.session".to_string(),
+    session_prefix: "ash.session".to_string(),
     use_v2: true,
     default_limits: CgroupLimits {
         memory: Some(MemoryLimits {

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::Quantity;
 
 /// Memory controller configuration for cgroup v2
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct MemoryLimits {
     /// Hard memory limit (memory.max)
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -41,7 +41,7 @@ pub struct MemoryLimits {
 }
 
 /// Memory limit value
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MemoryLimit {
     /// Specific memory limit
     Value(Quantity),
@@ -135,8 +135,8 @@ mod tests {
             oom_group: Some(true),
         };
 
-        let serialized = toml::to_string(&limits).unwrap();
-        let deserialized: MemoryLimits = toml::from_str(&serialized).unwrap();
+        let serialized = serde_json::to_string(&limits).unwrap();
+        let deserialized: MemoryLimits = serde_json::from_str(&serialized).unwrap();
 
         assert_eq!(limits, deserialized);
     }
@@ -144,26 +144,26 @@ mod tests {
     #[test]
     fn test_memory_limit_max_serialization() {
         let limit = MemoryLimit::Max;
-        let serialized = toml::to_string(&limit).unwrap();
+        let serialized = serde_json::to_string(&limit).unwrap();
         assert_eq!(serialized, "\"max\"");
 
-        let deserialized: MemoryLimit = toml::from_str(&serialized).unwrap();
+        let deserialized: MemoryLimit = serde_json::from_str(&serialized).unwrap();
         assert_eq!(limit, deserialized);
     }
 
     #[test]
     fn test_memory_limit_value_serialization() {
         let limit = MemoryLimit::Value(create_test_quantity());
-        let serialized = toml::to_string(&limit).unwrap();
+        let serialized = serde_json::to_string(&limit).unwrap();
 
-        let deserialized: MemoryLimit = toml::from_str(&serialized).unwrap();
+        let deserialized: MemoryLimit = serde_json::from_str(&serialized).unwrap();
         assert_eq!(limit, deserialized);
     }
 
     #[test]
     fn test_empty_memory_limits() {
         let limits = MemoryLimits::default();
-        let serialized = toml::to_string(&limits).unwrap();
+        let serialized = serde_json::to_string(&limits).unwrap();
         assert_eq!(serialized, "{}");
     }
 }

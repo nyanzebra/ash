@@ -5,10 +5,11 @@ use std::{
     path::PathBuf,
 };
 
+use libc::pid_t;
 use log::error;
 
 use crate::config::{
-    CgroupLimits,
+    Config,
     controllers::{
         cpu::{CpuLimits, CpuMax, CpuWeight, Uclamp, UclampMax, UclampMin},
         cpuset::{CpuSet, Cpus},
@@ -29,8 +30,8 @@ pub struct Cgroup<'a> {
 
 // https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html
 impl Cgroup<'_> {
-    pub fn build(pid: u32, name: &str, config: CgroupLimits) -> Result<Self> {
-        let CgroupLimits {
+    pub fn build(pid: pid_t, name: &str, config: &Config) -> Result<Self> {
+        let Config {
             cpu,
             cpuset,
             memory,
@@ -81,7 +82,7 @@ impl Cgroup<'_> {
             }
 
             if let Some(idle) = idle {
-                create_full_cgroup_path_and_write("cpu.idle", if idle { "1" } else { "0" })?;
+                create_full_cgroup_path_and_write("cpu.idle", if *idle { "1" } else { "0" })?;
             }
 
             if let Some(Uclamp { min, max }) = uclamp {
@@ -175,7 +176,7 @@ impl Cgroup<'_> {
             if let Some(oom_group) = oom_group {
                 create_full_cgroup_path_and_write(
                     "memory.oom.group",
-                    if oom_group { "1" } else { "0" },
+                    if *oom_group { "1" } else { "0" },
                 )?;
             }
         }
@@ -285,7 +286,7 @@ impl Drop for Cgroup<'_> {
     }
 }
 
-fn create_cgroup(pid: u32, name: &str) -> Result<()> {
+fn create_cgroup(pid: pid_t, name: &str) -> Result<()> {
     let path = PathBuf::from(CGROUP_BASE).join(name);
     create_dir(&path)?;
     create_full_file_path_and_write(&path, "cgroup.procs", &pid.to_string())?;

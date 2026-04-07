@@ -1,3 +1,4 @@
+use std::process::ExitStatus;
 use x509_parser::{asn1_rs, error::X509Error};
 
 #[derive(Debug, thiserror::Error)]
@@ -11,9 +12,6 @@ pub(crate) enum Error {
     #[error("io err `{0}`")]
     Io(#[from] std::io::Error),
 
-    #[error("cgroup fs err `{0}`")]
-    CgroupFs(#[from] cgroups_rs::fs::error::Error),
-
     #[error("anyhow error: {0}")]
     Anyhow(#[from] anyhow::Error),
 
@@ -21,7 +19,10 @@ pub(crate) enum Error {
     TomlParse(#[from] toml::de::Error),
 
     #[error("eBPF error: {0}")]
-    Ebpf(String),
+    Ebpf(#[from] ebpf::Error),
+
+    #[error("cgroup error: {0}")]
+    Cgroup(#[from] cgroups::Error),
 
     #[error("cgroup not found: {0}")]
     CgroupNotFound(String),
@@ -42,7 +43,10 @@ pub(crate) enum Error {
     Config(String),
 
     #[error("daemon error: {0}")]
-    Daemon(String),
+    Daemon(#[from] daemon::Error),
+
+    #[error("command failed for {thing} due to {reason}")]
+    Command { thing: String, reason: ExitStatus },
 
     #[error("tokio: {0}")]
     Tokio(#[from] tokio::task::JoinError),

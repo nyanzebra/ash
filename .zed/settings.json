@@ -1,10 +1,9 @@
 {
-  "lsp": {
-    "rust-analyzer": {
-      "binary": {
-        "path": "/run/current-system/sw/bin/nix",
-        "arguments": ["develop", "--command", "rust-analyzer"],
-      },
-    },
-  },
+    "lsp": {
+        "rust-analyzer": {
+            "binary": {
+                "path": "/usr/local/cargo/bin/rust-analyzer"
+            }
+        }
+    }
 }

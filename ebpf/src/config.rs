@@ -6,7 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 const ALL: &str = "*";
 const SEPERATOR: &str = "-";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PortRange {
     One(u16),
     Range(u16, u16),
@@ -29,7 +29,7 @@ impl Serialize for PortRange {
         S: Serializer,
     {
         match self {
-            Self::One(port) => serializer.serialize_u16(*port),
+            Self::One(port) => serializer.serialize_str(&port.to_string()),
             Self::Range(start, end) => {
                 serializer.serialize_str(&format!("{}{}{}", start, SEPERATOR, end))
             }
@@ -66,18 +66,211 @@ impl<'de> Deserialize<'de> for PortRange {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Address {
     pub ip: String,
     pub port: PortRange,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct NetworkConfig {
     pub allowed_addresses: AllowList<Address>,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Config {
     network: NetworkConfig,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AllowList<T>(pub Vec<T>);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json;
+
+    #[test]
+    fn test_port_range_one() {
+        let port = PortRange::One(8080);
+        assert_eq!(port.to_string(), "8080");
+    }
+
+    #[test]
+    fn test_port_range_range() {
+        let port = PortRange::Range(8000, 9000);
+        assert_eq!(port.to_string(), "8000-9000");
+    }
+
+    #[test]
+    fn test_port_range_all() {
+        let port = PortRange::All;
+        assert_eq!(port.to_string(), "*");
+    }
+
+    #[test]
+    fn test_port_range_equality() {
+        assert_eq!(PortRange::One(80), PortRange::One(80));
+        assert_ne!(PortRange::One(80), PortRange::One(443));
+        assert_eq!(PortRange::Range(80, 443), PortRange::Range(80, 443));
+        assert_ne!(PortRange::Range(80, 443), PortRange::Range(80, 444));
+        assert_eq!(PortRange::All, PortRange::All);
+        assert_ne!(PortRange::One(80), PortRange::All);
+    }
+
+    #[test]
+    fn test_port_range_serialize_one() {
+        let port = PortRange::One(8080);
+        let json = serde_json::to_string(&port).unwrap();
+        assert_eq!(json, "\"8080\"");
+    }
+
+    #[test]
+    fn test_port_range_serialize_range() {
+        let port = PortRange::Range(8000, 9000);
+        let json = serde_json::to_string(&port).unwrap();
+        assert_eq!(json, "\"8000-9000\"");
+    }
+
+    #[test]
+    fn test_port_range_serialize_all() {
+        let port = PortRange::All;
+        let json = serde_json::to_string(&port).unwrap();
+        assert_eq!(json, "\"*\"");
+    }
+
+    #[test]
+    fn test_port_range_deserialize_one() {
+        let json = "\"8080\"";
+        let port: PortRange = serde_json::from_str(json).unwrap();
+        assert_eq!(port, PortRange::One(8080));
+    }
+
+    #[test]
+    fn test_port_range_deserialize_range() {
+        let json = "\"8000-9000\"";
+        let port: PortRange = serde_json::from_str(json).unwrap();
+        assert_eq!(port, PortRange::Range(8000, 9000));
+    }
+
+    #[test]
+    fn test_port_range_deserialize_all() {
+        let json = "\"*\"";
+        let port: PortRange = serde_json::from_str(json).unwrap();
+        assert_eq!(port, PortRange::All);
+    }
+
+    #[test]
+    fn test_port_range_deserialize_with_whitespace() {
+        let json = "\" 8080 \"";
+        let port: PortRange = serde_json::from_str(json).unwrap();
+        assert_eq!(port, PortRange::One(8080));
+
+        let json = "\" 8000-9000 \"";
+        let port: PortRange = serde_json::from_str(json).unwrap();
+        assert_eq!(port, PortRange::Range(8000, 9000));
+
+        let json = "\" * \"";
+        let port: PortRange = serde_json::from_str(json).unwrap();
+        assert_eq!(port, PortRange::All);
+    }
+
+    #[test]
+    fn test_port_range_deserialize_invalid() {
+        let json = "\"invalid\"";
+        let result: Result<PortRange, _> = serde_json::from_str(json);
+        assert!(result.is_err());
+
+        let json = "\"80-\"";
+        let result: Result<PortRange, _> = serde_json::from_str(json);
+        assert!(result.is_err());
+
+        let json = "\"-80\"";
+        let result: Result<PortRange, _> = serde_json::from_str(json);
+        assert!(result.is_err());
+
+        let json = "\"70000\""; // Port out of range
+        let result: Result<PortRange, _> = serde_json::from_str(json);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_port_range_roundtrip() {
+        let ports = vec![
+            PortRange::One(80),
+            PortRange::One(443),
+            PortRange::Range(8000, 9000),
+            PortRange::Range(1024, 65535),
+            PortRange::All,
+        ];
+
+        for port in ports {
+            let json = serde_json::to_string(&port).unwrap();
+            let deserialized: PortRange = serde_json::from_str(&json).unwrap();
+            assert_eq!(port, deserialized);
+        }
+    }
+
+    #[test]
+    fn test_port_range_edge_cases() {
+        // Minimum port
+        let port = PortRange::One(0);
+        assert_eq!(port.to_string(), "0");
+
+        // Maximum port
+        let port = PortRange::One(65535);
+        assert_eq!(port.to_string(), "65535");
+
+        // Full range
+        let port = PortRange::Range(0, 65535);
+        assert_eq!(port.to_string(), "0-65535");
+
+        // Same start and end (technically valid)
+        let port = PortRange::Range(80, 80);
+        assert_eq!(port.to_string(), "80-80");
+    }
+
+    #[test]
+    fn test_allow_list_empty() {
+        let allow_list: AllowList<String> = AllowList(vec![]);
+        assert_eq!(allow_list.0.len(), 0);
+    }
+
+    #[test]
+    fn test_allow_list_with_items() {
+        let items = vec!["item1".to_string(), "item2".to_string()];
+        let allow_list: AllowList<String> = AllowList(items.clone());
+        assert_eq!(allow_list.0, items);
+    }
+
+    #[test]
+    fn test_allow_list_serialize() {
+        let allow_list: AllowList<String> = AllowList(vec!["a".to_string(), "b".to_string()]);
+        let json = serde_json::to_string(&allow_list).unwrap();
+        assert_eq!(json, "[\"a\",\"b\"]");
+    }
+
+    #[test]
+    fn test_allow_list_deserialize() {
+        let json = "[\"a\",\"b\"]";
+        let allow_list: AllowList<String> = serde_json::from_str(json).unwrap();
+        assert_eq!(allow_list.0, vec!["a".to_string(), "b".to_string()]);
+    }
+
+    #[test]
+    fn test_allow_list_clone() {
+        let original: AllowList<i32> = AllowList(vec![1, 2, 3]);
+        let cloned = original.clone();
+        assert_eq!(original, cloned);
+    }
+
+    #[test]
+    fn test_allow_list_equality() {
+        let list1: AllowList<i32> = AllowList(vec![1, 2, 3]);
+        let list2: AllowList<i32> = AllowList(vec![1, 2, 3]);
+        let list3: AllowList<i32> = AllowList(vec![1, 2, 4]);
+
+        assert_eq!(list1, list2);
+        assert_ne!(list1, list3);
+    }
+}

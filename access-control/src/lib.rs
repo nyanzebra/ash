@@ -3,6 +3,8 @@ use std::path::Path;
 use exacl::{AclEntry, AclOption, getfacl, setfacl};
 pub use exacl::{Flag, Perm};
 
+pub mod config;
+
 mod error;
 pub use error::{Error, Result};
 
