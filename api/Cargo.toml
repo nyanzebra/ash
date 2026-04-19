@@ -1,0 +1,12 @@
+[package]
+name = "api"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+proto = { path = "../proto" }
+
+thiserror = { workspace = true }
+uuid = { workspace = true }

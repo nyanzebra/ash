@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "api",
     "access-control",
     "auth",
     "cgroups",
@@ -17,6 +18,7 @@ members = [
 
 # Exclude eBPF programs from default builds - they're built by ebpf/build.rs
 default-members = [
+    "api",
     "access-control",
     "auth",
     "cgroups",
@@ -39,6 +41,7 @@ anyhow = "1"
 aya = "0.13"
 aya-ebpf = "0.1"
 aya-log-ebpf = "0.1"
+base32 = "0.4"
 clap = { version = "4", features = ["derive"] }
 exacl = "0.12"
 iocraft = "0.7"
@@ -48,15 +51,21 @@ network-types = "0.1.0"
 nix = "0.31"
 parking_lot = "0.12"
 portable-pty = "0"
+proc-macro2 = "1"
+quote = "1"
+rand = "0.8"
+ring = "0.17"
 rustix = { version = "1", features = ["termios"] }
 rustls-pemfile = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+syn = { version = "2", features = ["full"] }
 termion = "4"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-rustls = "0"
 toml = "0.9"
+totp-rs = "5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = { version = "2", features = ["serde"] }
