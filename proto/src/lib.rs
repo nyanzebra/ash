@@ -461,3 +461,37 @@ mod result {
         }
     }
 }
+
+mod vec {
+    use std::io::{Read, Write};
+
+    use crate::{Decode, Encode};
+
+    impl<T: Encode> Encode for Vec<T> {
+        fn encode<W>(&self, writer: &mut W) -> crate::Result<usize>
+        where
+            W: Write,
+        {
+            let mut total = 0;
+            total += (self.len() as u64).encode(writer)?;
+            for item in self {
+                total += item.encode(writer)?;
+            }
+            Ok(total)
+        }
+    }
+
+    impl<T: Decode> Decode for Vec<T> {
+        fn decode<R>(reader: &mut R) -> crate::Result<Self>
+        where
+            R: Read,
+        {
+            let len = u64::decode(reader)? as usize;
+            let mut vec = Vec::with_capacity(len);
+            for _ in 0..len {
+                vec.push(T::decode(reader)?);
+            }
+            Ok(vec)
+        }
+    }
+}

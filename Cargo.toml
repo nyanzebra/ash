@@ -41,9 +41,11 @@ anyhow = "1"
 aya = "0.13"
 aya-ebpf = "0.1"
 aya-log-ebpf = "0.1"
+aws-lc-rs = "1.16"
 base32 = "0.4"
 clap = { version = "4", features = ["derive"] }
 exacl = "0.12"
+fjall = "3.1"
 iocraft = "0.7"
 libc = "0.2"
 log = "0.4"
@@ -54,7 +56,7 @@ portable-pty = "0"
 proc-macro2 = "1"
 quote = "1"
 rand = "0.8"
-ring = "0.17"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "crypto", "x509-parser"] }
 rustix = { version = "1", features = ["termios"] }
 rustls-pemfile = "2"
 serde = { version = "1", features = ["derive"] }
@@ -62,6 +64,7 @@ serde_json = "1"
 syn = { version = "2", features = ["full"] }
 termion = "4"
 thiserror = "2"
+time = "0.3"
 tokio = { version = "1", features = ["full"] }
 tokio-rustls = "0"
 toml = "0.9"

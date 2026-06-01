@@ -7,6 +7,10 @@ impl AccountId {
     pub fn new() -> Self {
         Self(Id::new())
     }
+
+    pub fn to_bytes(&self) -> [u8; size_of::<Self>()] {
+        self.0.to_bytes()
+    }
 }
 
 impl From<Id> for AccountId {
@@ -24,7 +28,7 @@ impl From<AccountId> for Id {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct Account {
     pub email: String,
-    pub role: Role,
+    pub roles: Vec<Role>,
 }
 
 #[derive(Debug)]
@@ -78,7 +82,7 @@ mod v1 {
         fn from(value: Account) -> Self {
             Self {
                 email: value.email,
-                role: value.role.into(),
+                roles: value.roles.into_iter().map(|x| x.into()).collect(),
             }
         }
     }
@@ -87,7 +91,7 @@ mod v1 {
         fn from(value: account::Account) -> Self {
             Self {
                 email: value.email,
-                role: value.role.into(),
+                roles: value.roles.into_iter().map(|x| Role::from(x)).collect(),
             }
         }
     }

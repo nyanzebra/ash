@@ -1,5 +1,28 @@
+use std::{fmt::Display, time::Duration};
+
 pub mod client;
 pub mod server;
+
+#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct TTL(u64);
+
+impl TTL {
+    pub fn new(duration: Duration) -> Self {
+        Self(duration.as_secs())
+    }
+}
+
+impl From<u64> for TTL {
+    fn from(value: u64) -> Self {
+        Self(value)
+    }
+}
+
+impl From<TTL> for u64 {
+    fn from(value: TTL) -> Self {
+        value.0
+    }
+}
 
 #[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Id(u128);
@@ -7,6 +30,20 @@ pub struct Id(u128);
 impl Id {
     pub fn new() -> Self {
         Self(uuid::Uuid::new_v4().as_u128())
+    }
+
+    pub fn to_bytes(&self) -> [u8; size_of::<Self>()] {
+        self.0.to_be_bytes()
+    }
+
+    pub fn from_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
+        Self(u128::from_be_bytes(bytes))
+    }
+}
+
+impl Display for Id {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
     }
 }
 
@@ -29,6 +66,16 @@ impl CorrelationId {
     pub fn new() -> Self {
         Self(Id::new())
     }
+
+    pub fn to_bytes(&self) -> [u8; size_of::<Self>()] {
+        self.0.to_bytes()
+    }
+}
+
+impl Display for CorrelationId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
 }
 
 impl From<Id> for CorrelationId {
@@ -45,6 +92,12 @@ impl From<CorrelationId> for Id {
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Role(String);
+
+impl Display for Role {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
 
 impl From<String> for Role {
     fn from(s: String) -> Self {
@@ -196,6 +249,18 @@ mod v1 {
     use proto::v1;
 
     use super::*;
+
+    impl From<v1::TTL> for TTL {
+        fn from(ttl: v1::TTL) -> Self {
+            Self(u64::from(ttl))
+        }
+    }
+
+    impl From<TTL> for v1::TTL {
+        fn from(ttl: TTL) -> Self {
+            v1::TTL::from(u64::from(ttl))
+        }
+    }
 
     impl From<v1::Id> for Id {
         fn from(id: v1::Id) -> Self {

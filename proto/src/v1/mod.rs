@@ -4,13 +4,22 @@ pub mod server;
 use crate::{Decode, Encode};
 
 #[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Encode, Decode)]
-pub struct Id(u128);
+pub struct TTL(u64);
 
-impl Id {
-    pub fn new() -> Self {
-        Self(uuid::Uuid::new_v4().as_u128())
+impl From<u64> for TTL {
+    fn from(value: u64) -> Self {
+        Self(value)
     }
 }
+
+impl From<TTL> for u64 {
+    fn from(value: TTL) -> Self {
+        value.0
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Encode, Decode)]
+pub struct Id(u128);
 
 impl From<u128> for Id {
     fn from(value: u128) -> Self {
@@ -26,12 +35,6 @@ impl From<Id> for u128 {
 
 #[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Encode, Decode)]
 pub struct CorrelationId(Id);
-
-impl CorrelationId {
-    pub fn new() -> Self {
-        Self(Id::new())
-    }
-}
 
 impl From<Id> for CorrelationId {
     fn from(value: Id) -> Self {

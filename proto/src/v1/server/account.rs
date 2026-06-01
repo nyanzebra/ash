@@ -6,12 +6,6 @@ use crate::{
 #[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Encode, Decode)]
 pub struct AccountId(Id);
 
-impl AccountId {
-    pub fn new() -> Self {
-        Self(Id::new())
-    }
-}
-
 impl From<Id> for AccountId {
     fn from(value: Id) -> Self {
         Self(value)
@@ -27,7 +21,7 @@ impl From<AccountId> for Id {
 #[derive(Debug, Encode, Decode)]
 pub struct Account {
     pub email: String,
-    pub role: Role,
+    pub roles: Vec<Role>,
 }
 
 #[derive(Debug, Encode, Decode)]

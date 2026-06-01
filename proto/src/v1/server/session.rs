@@ -1,6 +1,6 @@
 use crate::{
     Decode, Encode,
-    v1::{Cert, CorrelationId, Id, PublicKey, Response, Role, Token},
+    v1::{Cert, CorrelationId, Id, PublicKey, Response, Role, TTL, Token},
 };
 
 #[derive(Debug, Encode, Decode)]
@@ -30,7 +30,7 @@ pub struct Session {
     pub id: SessionId,
     pub role: Role,
     pub cert: Cert,
-    pub ttl: u16,
+    pub ttl: TTL,
 }
 
 #[derive(Debug, Encode, Decode)]

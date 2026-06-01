@@ -1,4 +1,6 @@
-use crate::{Cert, CorrelationId, Id, PublicKey, Response, Role, Token};
+use std::fmt::Display;
+
+use crate::{Cert, CorrelationId, Id, PublicKey, Response, Role, TTL, Token};
 
 #[derive(Debug)]
 pub struct Add {
@@ -7,8 +9,24 @@ pub struct Add {
     pub public_key: PublicKey,
 }
 
-#[derive(Debug)]
+#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SessionId(Id);
+
+impl SessionId {
+    pub fn new() -> Self {
+        Self(Id::new())
+    }
+
+    pub fn to_bytes(&self) -> [u8; size_of::<Self>()] {
+        self.0.to_bytes()
+    }
+}
+
+impl Display for SessionId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
 
 impl From<Id> for SessionId {
     fn from(value: Id) -> Self {
@@ -27,7 +45,7 @@ pub struct Session {
     pub id: SessionId,
     pub role: Role,
     pub cert: Cert,
-    pub ttl: u16,
+    pub ttl: TTL,
 }
 
 #[derive(Debug)]
@@ -71,7 +89,7 @@ mod v1 {
                 id: value.id.into(),
                 role: value.role.into(),
                 cert: value.cert.into(),
-                ttl: value.ttl,
+                ttl: value.ttl.into(),
             }
         }
     }
@@ -82,7 +100,7 @@ mod v1 {
                 id: value.id.into(),
                 role: value.role.into(),
                 cert: value.cert.into(),
-                ttl: value.ttl,
+                ttl: value.ttl.into(),
             }
         }
     }

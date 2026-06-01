@@ -1,0 +1,72 @@
+# /etc/systemd/system/ash-authd.service
+[Unit]
+Description=ASH Auth Daemon
+Documentation=https://github.com/nyanzebra/ash
+After=network.target auditd.service
+Wants=network.target
+StartLimitBurst=3
+StartLimitIntervalSec=60s
+
+[Service]
+Type=notify-reload
+ExitType=main
+
+# Start
+ExecStart=/usr/local/bin/ash-authd --config /etc/ash/auth/config.toml
+
+# Runtime directory for PID file and sockets
+RuntimeDirectory=ash-auth
+RuntimeDirectoryMode=0755
+
+# State directory for session tracking
+StateDirectory=ash-auth
+StateDirectoryMode=0750
+
+# Configuration directory
+ConfigurationDirectory=ash-auth
+ConfigurationDirectoryMode=0755
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ash-auth
+
+# Restart policy
+Restart=on-failure
+RestartSec=5s
+
+# Security hardening
+User=ash-auth
+Group=ash-auth
+
+# Sandboxing
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+# Need access to /dev for PTY allocation
+PrivateDevices=false
+
+# Network
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+IPAddressAllow=10.0.0.0/8
+IPAddressAllow=172.16.0.0/12
+IPAddressAllow=192.168.0.0/16
+
+# System calls
+SystemCallFilter=@system-service @privileged
+SystemCallFilter=~@obsolete @resources
+SystemCallErrorNumber=EPERM
+
+# Resource limits
+LimitNOFILE=65536
+LimitNPROC=512
+TasksMax=4096
+
+# Watchdog
+WatchdogSec=30s
+
+[Install]
+WantedBy=multi-user.target

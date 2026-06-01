@@ -8,5 +8,4 @@ repository.workspace = true
 [dependencies]
 proto = { path = "../proto" }
 
-thiserror = { workspace = true }
 uuid = { workspace = true }

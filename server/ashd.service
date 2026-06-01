@@ -4,6 +4,8 @@ Description=ASH Daemon
 Documentation=https://github.com/nyanzebra/ash
 After=network.target auditd.service
 Wants=network.target
+StartLimitBurst=3
+StartLimitIntervalSec=60s
 
 [Service]
 Type=notify
@@ -30,8 +32,6 @@ SyslogIdentifier=ash
 # Restart policy
 Restart=on-failure
 RestartSec=5s
-StartLimitBurst=3
-StartLimitIntervalSec=60s
 
 # Security hardening
 User=ash
@@ -47,16 +47,19 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-PrivateDevices=false  # Need access to /dev for PTY allocation
+# Need access to /dev for PTY allocation
+PrivateDevices=false
 
 # Allow access to cgroup filesystem
 ReadWritePaths=/sys/fs/cgroup
 
 # Mount namespace restrictions
-ProtectKernelTunables=false  # Need to write to cgroup
+# Need to write to cgroup
+ProtectKernelTunables=false
 ProtectKernelModules=true
 ProtectKernelLogs=true
-ProtectControlGroups=false    # Need cgroup access
+# Need cgroup access
+ProtectControlGroups=false
 
 # Network
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
