@@ -21,8 +21,13 @@ pub trait Decode {
 }
 
 #[derive(Debug, Encode, Decode)]
-pub enum VersionedMessage {
-    V1(v1::Message),
+pub enum Request {
+    V1(v1::Request),
+}
+
+#[derive(Debug, Encode, Decode)]
+pub enum Response {
+    V1(v1::Response),
 }
 
 pub enum Version {

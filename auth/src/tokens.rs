@@ -1,6 +1,6 @@
 use std::{collections::HashMap, time::Duration};
 
-use api::{TTL, Token};
+use api::{Token, Ttl};
 
 use totp_rs::{Algorithm, Secret, TOTP};
 
@@ -10,9 +10,9 @@ use crate::{Error, Result};
 pub(crate) struct Tokens {
     // Map of the token that will be used for authentication,
     // with the TTL of the session should one be established.
-    tokens: HashMap<Token, TTL>,
+    tokens: HashMap<Token, Ttl>,
     // Map of TTLs to the tokens that are currently active.
-    ttls: HashMap<TTL, Vec<Token>>,
+    ttls: HashMap<Ttl, Vec<Token>>,
     // The TOTP instance used for generating TOTP codes.
     totp: TOTP,
 }
@@ -51,21 +51,23 @@ impl Tokens {
     }
 
     /// Generates a new token and adds it to the internal state.
-    pub(crate) fn generate(&mut self, session_ttl: TTL) -> Result<Token> {
+    pub(crate) fn generate(&mut self, session_ttl: Ttl) -> Result<Token> {
         let token = self.totp();
         self.tokens.insert(token.clone(), session_ttl);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("time moved backwards");
         self.ttls
-            .entry(TTL::new(now + Duration::from_secs(Self::KILL_TIME)))
+            .entry(Ttl::new(
+                now.as_secs() + Duration::from_secs(Self::KILL_TIME).as_secs(),
+            ))
             .or_default()
             .push(token.clone());
         Ok(token)
     }
 
     /// Verifies a token against the internal state.
-    pub(crate) fn verify(&mut self, token: &Token) -> Result<TTL> {
+    pub(crate) fn verify(&mut self, token: &Token) -> Result<Ttl> {
         if let Some(session_ttl) = self.tokens.remove(token)
             && self.totp.check_current(token.as_ref())?
         {

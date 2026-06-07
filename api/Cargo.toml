@@ -7,5 +7,6 @@ repository.workspace = true
 
 [dependencies]
 proto = { path = "../proto" }
+furl = { path = "../furl" }
 
 uuid = { workspace = true }

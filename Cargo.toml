@@ -13,7 +13,7 @@ members = [
     "ebpf/programs/xdp",
     "proto",
     "server",
-    "fifo"
+    "fifo","furl"
 ]
 
 # Exclude eBPF programs from default builds - they're built by ebpf/build.rs

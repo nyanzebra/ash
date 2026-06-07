@@ -4,7 +4,7 @@ use std::{
     path::PathBuf,
 };
 
-use api::{PublicKey, TTL, server::session::SessionId};
+use api::{PublicKey, Ttl, session::SessionId};
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, CertificateSigningRequestParams,
     DistinguishedName, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose, PKCS_ML_DSA_65,
@@ -254,7 +254,7 @@ impl IntermediateCA {
         &self,
         id: SessionId,
         public_key: PublicKey,
-        ttl: TTL,
+        ttl: Ttl,
     ) -> crate::Result<Certificate> {
         let mut csr = CertificateSigningRequestParams::from_pem(public_key.as_ref())?;
 

@@ -1,7 +1,4 @@
-use api::{
-    Id, Role,
-    server::account::{Account, AccountId},
-};
+use api::{AccountId, Id, Role, account::Account};
 
 use crate::Error;
 
@@ -38,7 +35,7 @@ impl Accounts {
         }
 
         // If we don't have the account, create a new one and insert it into the database.
-        let account_id = AccountId::new();
+        let account_id = AccountId::generate();
         batch.insert(&self.accounts, email.clone(), account_id.to_bytes());
         batch.insert(&self.accounts, account_id.to_bytes(), email);
 
@@ -71,14 +68,35 @@ impl Accounts {
         Ok(Account { email, roles })
     }
 
-    pub(crate) fn remove_role(&mut self, id: AccountId, role: Role) -> crate::Result<()> {
+    pub(crate) fn add_roles(&mut self, id: AccountId, roles: &[Role]) -> crate::Result<()> {
         let email = self
             .accounts
             .get(&id.to_bytes())?
             .ok_or(Error::AccountNotFound(id))?
             .to_vec();
         let email = String::from_utf8(email).expect("email must be valid utf-8");
-        self.accounts.remove(&format!("{email}:{role}"))?;
+        let mut batch = fjall::OwnedWriteBatch::with_capacity(self.db.clone(), roles.len());
+        for role in roles {
+            batch.insert(&self.accounts, &format!("{email}:{role}"), "");
+        }
+        batch.commit()?;
+
+        Ok(())
+    }
+
+    pub(crate) fn remove_roles(&mut self, id: AccountId, roles: &[Role]) -> crate::Result<()> {
+        let email = self
+            .accounts
+            .get(&id.to_bytes())?
+            .ok_or(Error::AccountNotFound(id))?
+            .to_vec();
+        let email = String::from_utf8(email).expect("email must be valid utf-8");
+
+        let mut batch = fjall::OwnedWriteBatch::with_capacity(self.db.clone(), roles.len());
+        for role in roles {
+            batch.remove(&self.accounts, &format!("{email}:{role}"));
+        }
+        batch.commit()?;
 
         Ok(())
     }

@@ -1,27 +1,18 @@
 use std::collections::{BTreeMap, HashMap};
 
 use api::{
-    Role, TTL,
-    server::{
-        account::AccountId,
-        session::{Session, SessionId},
-    },
+    AccountId, Role, Ttl,
+    session::{Session, SessionId},
 };
 
 #[derive(Default)]
 pub(crate) struct Sessions {
     sessions: HashMap<AccountId, HashMap<SessionId, Session>>,
-    session_cleanup: BTreeMap<TTL, HashMap<SessionId, AccountId>>,
+    inverse: HashMap<SessionId, AccountId>,
+    session_cleanup: BTreeMap<Ttl, HashMap<SessionId, AccountId>>,
 }
 
 impl Sessions {
-    fn new() -> Self {
-        Self {
-            sessions: HashMap::new(),
-            session_cleanup: BTreeMap::new(),
-        }
-    }
-
     /// Adds a session for the given account, if a session for a given `Role` already exists, it is replaced.
     pub(crate) fn add(&mut self, account_id: AccountId, session: Session) {
         let session_id = session.id.clone();
@@ -54,6 +45,7 @@ impl Sessions {
             .entry(account_id)
             .or_insert(Default::default())
             .insert(session_id.clone(), session);
+        self.inverse.insert(session_id, account_id);
     }
 
     /// Removes all sessions for the given account ID, cleaning up the session cleanup map as well.
@@ -64,6 +56,7 @@ impl Sessions {
                 if let Some(sessions) = self.session_cleanup.get_mut(&session.ttl) {
                     sessions.remove(&session_id);
                 }
+                self.inverse.remove(&session_id);
                 removed.push(session_id);
             }
             self.sessions.remove(&account_id);
@@ -84,6 +77,14 @@ impl Sessions {
             }
 
             // Remove the role from the sessions
+            let killed_sessions = sessions
+                .iter()
+                .filter(|(_, session)| session.role == role)
+                .map(|(session_id, _)| session_id.clone())
+                .collect::<Vec<_>>();
+            for session_id in killed_sessions {
+                self.inverse.remove(&session_id);
+            }
             sessions.retain(|_, session| session.role != role);
 
             // Remove the account if there are no more sessions for it
@@ -94,8 +95,20 @@ impl Sessions {
         removed
     }
 
+    pub(crate) fn remove_roles(&mut self, account_id: AccountId, roles: &[Role]) -> Vec<SessionId> {
+        let mut removed = Vec::new();
+        for role in roles {
+            removed.extend(self.remove_role(account_id.clone(), role.clone()));
+        }
+        removed
+    }
+
     /// Removes a session by its ID, returning `true` if the session was found and removed.
-    pub(crate) fn remove(&mut self, account_id: AccountId, session_id: SessionId) -> bool {
+    pub(crate) fn remove(&mut self, session_id: SessionId) -> bool {
+        let Some(account_id) = self.inverse.remove(&session_id) else {
+            return false;
+        };
+
         if let Some(sessions) = self.sessions.get_mut(&account_id) {
             if let Some(session) = sessions.remove(&session_id) {
                 if let Some(sessions) = self.session_cleanup.get_mut(&session.ttl) {
@@ -114,9 +127,10 @@ impl Sessions {
         }
     }
 
-    /// Returns a reference to the session with the given ID, if it exists.
-    pub(crate) fn get(&self, account_id: AccountId, session_id: &SessionId) -> Option<&Session> {
-        self.sessions.get(&account_id)?.get(session_id)
+    pub(crate) fn get_sessions(&self, account_id: AccountId) -> Option<Vec<Session>> {
+        self.sessions
+            .get(&account_id)
+            .map(|sessions| sessions.values().cloned().collect::<Vec<_>>())
     }
 
     /// Removes all expired sessions from the store. Returns a list of session IDs that were removed.
@@ -128,6 +142,7 @@ impl Sessions {
                     self.sessions
                         .get_mut(&account_id)
                         .and_then(|sessions| sessions.remove(&session_id));
+                    self.inverse.remove(&session_id);
                     removed.push(session_id.clone());
                 }
             }

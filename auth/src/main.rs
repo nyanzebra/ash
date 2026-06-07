@@ -1,26 +1,10 @@
-use std::{
-    collections::{BTreeMap, HashMap},
-    fs::read_to_string,
-    os::unix::net::UnixStream,
-    path::Path,
-};
+use std::os::unix::net::UnixStream;
 
-use api::{
-    Cert, Client, CorrelationId, Id, Message, PublicKey, Reason, Response, Role, Token,
-    VersionedMessage,
-    client::handshake::{Handshake, HandshakeAck},
-    server::{
-        account::{Account, AccountId},
-        session::{Session, SessionId},
-    },
-};
+use api::{Reason, Request, Response, account, role, session, token};
 use daemon::Daemon;
 
 use clap::Parser as _;
 use proto::{Decode as _, Encode as _};
-use rcgen::{CertificateParams, DistinguishedName, DnType, KeyPair};
-use serde::{Deserialize, Serialize};
-use totp_rs::{Algorithm, Secret, TOTP};
 
 mod accounts;
 mod ca;
@@ -33,24 +17,12 @@ mod store;
 use store::Store;
 mod tokens;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Config {
-    address: String,
-    port: u16,
-}
-
 #[derive(Debug, clap::Parser)]
 #[command(version, about = "ASH Daemon - Secure containerized shell server", long_about = None)]
 enum Args {
     Install,
     Uninstall,
     Start,
-}
-
-struct Entry {
-    role: api::Role,
-    correlation_id: CorrelationId,
-    totp: Token,
 }
 
 #[tokio::main]
@@ -64,80 +36,133 @@ async fn main() -> Result<()> {
             daemon.uninstall()?;
         }
         Args::Start => {
-            let store = Store::new();
+            let mut store = Store::new()?;
 
             let mut stream = UnixStream::connect("/tmp/ash-auth.sock")?;
 
             loop {
-                let VersionedMessage { version, message } =
-                    VersionedMessage::from(proto::VersionedMessage::decode(&mut stream)?);
+                let response = match Request::from(proto::Request::decode(&mut stream)?) {
+                    Request::Account(request) => match request {
+                        account::Request::Add(account::Add {
+                            correlation_id,
+                            account,
+                        }) => {
+                            let result = store
+                                .upsert_account(account)
+                                .map_err(|e| Reason::new(format!("{}", e)));
+                            Response::Account(account::Response::AddAck(account::AddAck {
+                                correlation_id,
+                                result,
+                            }))
+                        }
+                        account::Request::Get(account::Get { correlation_id, id }) => {
+                            let result = store
+                                .get_account(id)
+                                .map_err(|e| Reason::new(format!("{}", e)));
+                            Response::Account(account::Response::GetAck(account::GetAck {
+                                correlation_id,
+                                result,
+                            }))
+                        }
+                        account::Request::Remove(account::Remove { correlation_id, id }) => {
+                            let result = store
+                                .remove_account(id)
+                                .map_err(|e| Reason::new(format!("{}", e)));
+                            Response::Account(account::Response::RemoveAck(account::RemoveAck {
+                                correlation_id,
+                                result,
+                            }))
+                        }
+                    },
+                    Request::Role(request) => match request {
+                        role::Request::Add(role::Add {
+                            correlation_id,
+                            account_id,
+                            roles,
+                        }) => {
+                            let result = store
+                                .add_account_roles(account_id, &roles)
+                                .map_err(|e| Reason::new(format!("{}", e)));
+                            Response::Role(role::Response::AddAck(role::AddAck {
+                                correlation_id,
+                                result,
+                            }))
+                        }
+                        role::Request::Remove(role::Remove {
+                            correlation_id,
+                            account_id,
+                            roles,
+                        }) => {
+                            let result = store
+                                .remove_account_roles(account_id, &roles)
+                                .map_err(|e| Reason::new(format!("{}", e)));
+                            Response::Role(role::Response::RemoveAck(role::RemoveAck {
+                                correlation_id,
+                                result,
+                            }))
+                        }
+                    },
+                    Request::Session(request) => match request {
+                        session::Request::Auth(session::Auth {
+                            correlation_id,
+                            token,
+                            public_key,
+                        }) => {
+                            let result = store
+                                .create_session(token, public_key)
+                                .map_err(|e| Reason::new(format!("{}", e)));
+                            Response::Session(session::Response::AuthAck(session::AuthAck {
+                                correlation_id,
+                                result,
+                            }))
+                        }
+                        session::Request::Get(session::Get {
+                            correlation_id,
+                            account_id,
+                        }) => {
+                            let result = store
+                                .get_sessions(account_id)
+                                .ok_or(Reason::new("no sessions found".to_owned()));
+                            Response::Session(session::Response::GetAck(session::GetAck {
+                                correlation_id,
+                                result,
+                            }))
+                        }
+                        session::Request::Revoke(session::Revoke {
+                            correlation_id,
+                            session_id,
+                        }) => {
+                            let result = store
+                                .revoke_session(session_id)
+                                .map_err(|e| Reason::new(format!("{}", e)));
+                            Response::Session(session::Response::RevokeAck(session::RevokeAck {
+                                correlation_id,
+                                result,
+                            }))
+                        }
+                    },
+                    Request::Token(request) => match request {
+                        token::Request::Generate(token::Generate {
+                            correlation_id,
+                            account_id,
+                            role,
+                            ttl,
+                        }) => {
+                            let result = store
+                                .generate_token_for_account(account_id, role, ttl)
+                                .map_err(|e| Reason::new(format!("{}", e)));
+                            Response::Token(token::Response::GenerateAck(token::GenerateAck {
+                                correlation_id,
+                                result,
+                            }))
+                        }
+                    },
+                };
 
-                match version {
-                    proto::Version::V1 => {
-                        let response =
-                            proto::VersionedMessage::from(v1::handle_request(message, &mut store));
-                        response.encode(&mut stream)?;
-                    }
-                }
+                proto::Response::from(response).encode(&mut stream)?;
             }
         }
     }
 
     Ok(())
-}
-
-mod v1 {
-    use api::{
-        Account, Client, Message, Response, Server, Session, VersionedMessage,
-        client::handshake::{Handshake, HandshakeAck},
-        server::account,
-    };
-
-    use crate::store::Store;
-
-    pub(super) fn handle_request(
-        request: Message,
-        store: &mut Store,
-    ) -> crate::Result<VersionedMessage> {
-        let resposne = match request {
-            Message::Client(client) => match client {
-                Client::Handshake(Handshake {
-                    correlation_id,
-                    token,
-                    public_key,
-                }) => todo!(),
-                Client::HandshakeAck(HandshakeAck {
-                    correlation_id,
-                    issued_cert,
-                }) => {
-                    todo!()
-                }
-            },
-            Message::Server(server) => match server {
-                Server::Account(account) => match account {
-                    Account::Add(account::Add {
-                        correlation_id,
-                        account,
-                    }) => {
-                        let id = store.upsert_account(account)?;
-                        account::AddAck {
-                            correlation_id,
-                            response: Ok(account::SavedInfo { id, token: todo!() }),
-                        }
-                    }
-                    Account::AddAck(add_ack) => todo!(),
-                    Account::Remove(remove) => todo!(),
-                    Account::RemoveAck(remove_ack) => todo!(),
-                },
-                Server::Session(session) => match session {
-                    Session::Add(add) => todo!(),
-                    Session::AddAck(add_ack) => todo!(),
-                    Session::Remove(remove) => todo!(),
-                    Session::RemoveAck(remove_ack) => todo!(),
-                },
-            },
-        };
-
-        Ok(response)
-    }
 }

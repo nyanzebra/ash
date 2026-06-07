@@ -3,13 +3,13 @@ use std::time::SystemTimeError;
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
     #[error("Account('{0:?}') already exists")]
-    AccountExists(api::server::account::Account),
+    AccountExists(api::account::Account),
 
     #[error("Account('{0:?}') not found")]
-    AccountNotFound(api::server::account::AccountId),
+    AccountNotFound(api::AccountId),
 
     #[error("Account('{0:?}') does not have role '{1}'")]
-    AccountNoRole(api::server::account::AccountId, api::Role),
+    AccountNoRole(api::AccountId, api::Role),
 
     #[error("Daemon err: '{0}'")]
     Daemon(#[from] daemon::Error),

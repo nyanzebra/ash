@@ -1,34 +1,20 @@
-use std::{fmt::Display, time::Duration};
+use std::fmt::Display;
 
-pub mod client;
-pub mod server;
+use furl::Furl;
 
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct TTL(u64);
+pub mod account;
+pub mod role;
+pub mod session;
+pub mod token;
 
-impl TTL {
-    pub fn new(duration: Duration) -> Self {
-        Self(duration.as_secs())
-    }
-}
+#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Furl)]
+pub struct Ttl(u64);
 
-impl From<u64> for TTL {
-    fn from(value: u64) -> Self {
-        Self(value)
-    }
-}
-
-impl From<TTL> for u64 {
-    fn from(value: TTL) -> Self {
-        value.0
-    }
-}
-
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Furl)]
 pub struct Id(u128);
 
 impl Id {
-    pub fn new() -> Self {
+    pub fn generate() -> Self {
         Self(uuid::Uuid::new_v4().as_u128())
     }
 
@@ -47,28 +33,20 @@ impl Display for Id {
     }
 }
 
-impl From<u128> for Id {
-    fn from(value: u128) -> Self {
-        Self(value)
-    }
-}
-
-impl From<Id> for u128 {
-    fn from(value: Id) -> Self {
-        value.0
-    }
-}
-
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Furl)]
 pub struct CorrelationId(Id);
 
 impl CorrelationId {
-    pub fn new() -> Self {
-        Self(Id::new())
+    pub fn generate() -> Self {
+        Self(Id::generate())
     }
 
     pub fn to_bytes(&self) -> [u8; size_of::<Self>()] {
         self.0.to_bytes()
+    }
+
+    pub fn from_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
+        Self(Id::from_bytes(bytes))
     }
 }
 
@@ -78,19 +56,7 @@ impl Display for CorrelationId {
     }
 }
 
-impl From<Id> for CorrelationId {
-    fn from(value: Id) -> Self {
-        Self(value)
-    }
-}
-
-impl From<CorrelationId> for Id {
-    fn from(value: CorrelationId) -> Self {
-        value.0
-    }
-}
-
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Furl)]
 pub struct Role(String);
 
 impl Display for Role {
@@ -99,150 +65,51 @@ impl Display for Role {
     }
 }
 
-impl From<String> for Role {
-    fn from(s: String) -> Self {
-        Self(s)
-    }
-}
-
-impl From<&str> for Role {
-    fn from(s: &str) -> Self {
-        Self(s.to_string())
-    }
-}
-
-impl AsRef<str> for Role {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Furl)]
 pub struct PublicKey(String);
 
-impl From<String> for PublicKey {
-    fn from(s: String) -> Self {
-        Self(s)
-    }
-}
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Furl)]
+pub struct Reason(String);
 
-impl From<&str> for PublicKey {
-    fn from(s: &str) -> Self {
-        Self(s.to_string())
-    }
-}
+pub type Result<T> = std::result::Result<T, Reason>;
 
-impl AsRef<str> for PublicKey {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-#[derive(Debug)]
-pub struct Reason {
-    code: u8,
-    message: Option<String>,
-}
-
-pub type Response<T> = std::result::Result<T, Reason>;
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Furl)]
 pub struct Token(String);
 
-impl From<String> for Token {
-    fn from(msg: String) -> Self {
-        Self(msg)
-    }
-}
-
-impl From<&str> for Token {
-    fn from(msg: &str) -> Self {
-        Self(msg.to_string())
-    }
-}
-
-impl AsRef<str> for Token {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Furl)]
 pub struct Cert(String);
 
-impl From<String> for Cert {
-    fn from(msg: String) -> Self {
-        Self(msg)
-    }
-}
+#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Furl)]
+pub struct AccountId(Id);
 
-impl From<&str> for Cert {
-    fn from(msg: &str) -> Self {
-        Self(msg.to_string())
+impl AccountId {
+    pub fn generate() -> Self {
+        Self(Id::generate())
     }
-}
 
-impl AsRef<str> for Cert {
-    fn as_ref(&self) -> &str {
-        &self.0
+    pub fn to_bytes(&self) -> [u8; size_of::<Self>()] {
+        self.0.to_bytes()
+    }
+
+    pub fn from_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
+        Self(Id::from_bytes(bytes))
     }
 }
 
 #[derive(Debug)]
-pub enum Message {
-    Client(Client),
-    Server(Server),
+pub enum Request {
+    Account(account::Request),
+    Role(role::Request),
+    Session(session::Request),
+    Token(token::Request),
 }
 
 #[derive(Debug)]
-pub enum Client {
-    Handshake(client::handshake::Handshake),
-    HandshakeAck(client::handshake::HandshakeAck),
-}
-
-#[derive(Debug)]
-pub enum Server {
-    Account(Account),
-    Session(Session),
-}
-
-#[derive(Debug)]
-pub enum Account {
-    Add(server::account::Add),
-    AddAck(server::account::AddAck),
-    Remove(server::account::Remove),
-    RemoveAck(server::account::RemoveAck),
-}
-
-#[derive(Debug)]
-pub enum Session {
-    Add(server::session::Add),
-    AddAck(server::session::AddAck),
-    Remove(server::session::Remove),
-    RemoveAck(server::session::RemoveAck),
-}
-
-impl Message {
-    pub fn into_proto(self, version: proto::Version) -> proto::VersionedMessage {
-        match version {
-            proto::Version::V1 => proto::VersionedMessage::V1(self.into()),
-        }
-    }
-}
-
-pub struct VersionedMessage {
-    pub version: proto::Version,
-    pub message: Message,
-}
-
-impl VersionedMessage {
-    pub fn into_proto(self) -> proto::VersionedMessage {
-        match self.version {
-            proto::Version::V1 => {
-                proto::VersionedMessage::V1(proto::v1::Message::from(self.message))
-            }
-        }
-    }
+pub enum Response {
+    Account(account::Response),
+    Role(role::Response),
+    Session(session::Response),
+    Token(token::Response),
 }
 
 mod v1 {
@@ -250,15 +117,15 @@ mod v1 {
 
     use super::*;
 
-    impl From<v1::TTL> for TTL {
-        fn from(ttl: v1::TTL) -> Self {
+    impl From<v1::Ttl> for Ttl {
+        fn from(ttl: v1::Ttl) -> Self {
             Self(u64::from(ttl))
         }
     }
 
-    impl From<TTL> for v1::TTL {
-        fn from(ttl: TTL) -> Self {
-            v1::TTL::from(u64::from(ttl))
+    impl From<Ttl> for v1::Ttl {
+        fn from(ttl: Ttl) -> Self {
+            v1::Ttl::from(u64::from(ttl))
         }
     }
 
@@ -334,140 +201,99 @@ mod v1 {
         }
     }
 
+    impl From<v1::AccountId> for AccountId {
+        fn from(msg: v1::AccountId) -> Self {
+            Self(msg.into_inner().into())
+        }
+    }
+
+    impl From<AccountId> for v1::AccountId {
+        fn from(msg: AccountId) -> Self {
+            Self::new(msg.into_inner().into())
+        }
+    }
+
     impl From<v1::Reason> for Reason {
         fn from(reason: v1::Reason) -> Self {
-            Self {
-                code: reason.code,
-                message: reason.message.map(String::from),
-            }
+            Self(reason.into_inner())
         }
     }
 
     impl From<Reason> for v1::Reason {
         fn from(reason: Reason) -> Self {
-            Self {
-                code: reason.code,
-                message: reason.message.map(|s| s.into()),
-            }
+            Self::new(reason.0)
         }
     }
 
-    impl From<v1::Client> for Client {
-        fn from(client: v1::Client) -> Self {
-            match client {
-                v1::Client::Handshake(h) => Self::Handshake(h.into()),
-                v1::Client::HandshakeAck(h) => Self::HandshakeAck(h.into()),
-            }
-        }
-    }
-
-    impl From<Client> for v1::Client {
-        fn from(client: Client) -> Self {
-            match client {
-                Client::Handshake(h) => Self::Handshake(h.into()),
-                Client::HandshakeAck(h) => Self::HandshakeAck(h.into()),
-            }
-        }
-    }
-
-    impl From<Account> for v1::Account {
-        fn from(account: Account) -> Self {
-            match account {
-                Account::Add(add) => Self::Add(add.into()),
-                Account::AddAck(add_ack) => Self::AddAck(add_ack.into()),
-                Account::Remove(remove) => Self::Remove(remove.into()),
-                Account::RemoveAck(remove_ack) => Self::RemoveAck(remove_ack.into()),
-            }
-        }
-    }
-
-    impl From<v1::Account> for Account {
-        fn from(account: v1::Account) -> Self {
-            match account {
-                v1::Account::Add(add) => Self::Add(add.into()),
-                v1::Account::AddAck(add_ack) => Self::AddAck(add_ack.into()),
-                v1::Account::Remove(remove) => Self::Remove(remove.into()),
-                v1::Account::RemoveAck(remove_ack) => Self::RemoveAck(remove_ack.into()),
-            }
-        }
-    }
-
-    impl From<Session> for v1::Session {
-        fn from(session: Session) -> Self {
-            match session {
-                Session::Add(add) => Self::Add(add.into()),
-                Session::AddAck(add_ack) => Self::AddAck(add_ack.into()),
-                Session::Remove(remove) => Self::Remove(remove.into()),
-                Session::RemoveAck(remove_ack) => Self::RemoveAck(remove_ack.into()),
-            }
-        }
-    }
-
-    impl From<v1::Session> for Session {
-        fn from(session: v1::Session) -> Self {
-            match session {
-                v1::Session::Add(add) => Self::Add(add.into()),
-                v1::Session::AddAck(add_ack) => Self::AddAck(add_ack.into()),
-                v1::Session::Remove(remove) => Self::Remove(remove.into()),
-                v1::Session::RemoveAck(remove_ack) => Self::RemoveAck(remove_ack.into()),
-            }
-        }
-    }
-
-    impl From<Server> for v1::Server {
-        fn from(server: Server) -> Self {
-            match server {
-                Server::Account(account) => Self::Account(account.into()),
-                Server::Session(session) => Self::Session(session.into()),
-            }
-        }
-    }
-
-    impl From<v1::Server> for Server {
-        fn from(server: v1::Server) -> Self {
-            match server {
-                v1::Server::Account(account) => Self::Account(account.into()),
-                v1::Server::Session(session) => Self::Session(session.into()),
-            }
-        }
-    }
-
-    impl From<v1::Message> for Message {
-        fn from(msg: v1::Message) -> Self {
+    impl From<v1::Request> for Request {
+        fn from(msg: v1::Request) -> Self {
             match msg {
-                v1::Message::Client(client) => Self::Client(client.into()),
-                v1::Message::Server(server) => Self::Server(server.into()),
+                v1::Request::Account(account) => Self::Account(account.into()),
+                v1::Request::Role(role) => Self::Role(role.into()),
+                v1::Request::Session(session) => Self::Session(session.into()),
+                v1::Request::Token(token) => Self::Token(token.into()),
             }
         }
     }
 
-    impl From<Message> for v1::Message {
-        fn from(msg: Message) -> Self {
+    impl From<Request> for v1::Request {
+        fn from(msg: Request) -> Self {
             match msg {
-                Message::Client(client) => Self::Client(client.into()),
-                Message::Server(server) => Self::Server(server.into()),
+                Request::Account(account) => Self::Account(account.into()),
+                Request::Role(role) => Self::Role(role.into()),
+                Request::Session(session) => Self::Session(session.into()),
+                Request::Token(token) => Self::Token(token.into()),
             }
         }
     }
 
-    impl From<VersionedMessage> for proto::VersionedMessage {
-        fn from(msg: VersionedMessage) -> Self {
+    impl From<proto::Request> for Request {
+        fn from(msg: proto::Request) -> Self {
             match msg {
-                VersionedMessage { version, message } => match version {
-                    proto::Version::V1 => Self::V1(message.into()),
-                },
+                proto::Request::V1(request) => request.into(),
             }
         }
     }
 
-    impl From<proto::VersionedMessage> for VersionedMessage {
-        fn from(msg: proto::VersionedMessage) -> Self {
+    impl From<Request> for proto::Request {
+        fn from(msg: Request) -> Self {
+            proto::Request::V1(msg.into())
+        }
+    }
+
+    impl From<v1::Response> for Response {
+        fn from(msg: v1::Response) -> Self {
             match msg {
-                proto::VersionedMessage::V1(v1) => Self {
-                    version: proto::Version::V1,
-                    message: v1.into(),
-                },
+                v1::Response::Account(account) => Self::Account(account.into()),
+                v1::Response::Role(role) => Self::Role(role.into()),
+                v1::Response::Session(session) => Self::Session(session.into()),
+                v1::Response::Token(token) => Self::Token(token.into()),
             }
+        }
+    }
+
+    impl From<Response> for v1::Response {
+        fn from(msg: Response) -> Self {
+            match msg {
+                Response::Account(account) => Self::Account(account.into()),
+                Response::Role(role) => Self::Role(role.into()),
+                Response::Session(session) => Self::Session(session.into()),
+                Response::Token(token) => Self::Token(token.into()),
+            }
+        }
+    }
+
+    impl From<proto::Response> for Response {
+        fn from(msg: proto::Response) -> Self {
+            match msg {
+                proto::Response::V1(response) => response.into(),
+            }
+        }
+    }
+
+    impl From<Response> for proto::Response {
+        fn from(msg: Response) -> Self {
+            proto::Response::V1(msg.into())
         }
     }
 }
