@@ -24,9 +24,11 @@ impl Store {
                 Ok(Self { root, roles })
             }
             Err(err) => {
-                log::debug!("unable to load root CA due to '{err}'");
+                log::debug!("unable to load root CA due to '{err}', generating");
+                let root = RootCA::generate()?;
+                root.save()?;
                 Ok(Self {
-                    root: RootCA::generate()?,
+                    root,
                     roles: Default::default(),
                 })
             }
@@ -35,6 +37,7 @@ impl Store {
 
     pub(crate) fn add(&mut self, role: Role) -> crate::Result<()> {
         let ca = self.root.intermediate(role.as_ref())?;
+        ca.save()?;
         self.roles.insert(role, ca);
         Ok(())
     }
@@ -43,11 +46,11 @@ impl Store {
         self.roles.get(role)
     }
 
-    pub(crate) fn remove(&mut self, role: Role) {
-        if let Some(ca) = self.roles.remove(&role) {
-            if let Err(err) = ca.delete() {
-                log::error!("unable to delete CA for role '{role}': {err}");
-            }
+    pub(crate) fn remove(&mut self, role: &Role) {
+        if let Some(ca) = self.roles.remove(role)
+            && let Err(err) = ca.delete()
+        {
+            log::error!("unable to delete CA for role '{role}': {err}");
         }
     }
 }

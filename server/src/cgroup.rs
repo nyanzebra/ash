@@ -5,7 +5,7 @@ use cgroups::{self, interface::v2::Cgroup};
 use log::{info, warn};
 use parking_lot::Mutex;
 
-use crate::{SessionId, error::Result};
+use crate::error::Result;
 
 #[derive(Clone, Default)]
 pub(crate) struct Cgroups<'a>(Arc<Mutex<CgroupsInner<'a>>>);

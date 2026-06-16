@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 access-control = { path="../access-control" }
+api = { path = "../api" }
 cgroups = { path = "../cgroups" }
 ebpf = { path = "../ebpf" }
 daemon = { path = "../daemon" }

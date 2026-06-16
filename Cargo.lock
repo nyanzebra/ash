@@ -135,6 +135,7 @@ version = "0.1.0"
 dependencies = [
  "access-control",
  "anyhow",
+ "api",
  "aya",
  "cgroups",
  "clap",
@@ -2453,7 +2454,6 @@ dependencies = [
  "furl",
  "proto-derive",
  "thiserror 2.0.18",
- "uuid",
 ]
 
 [[package]]

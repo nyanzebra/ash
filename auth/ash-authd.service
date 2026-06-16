@@ -12,7 +12,7 @@ Type=notify-reload
 ExitType=main
 
 # Start
-ExecStart=/usr/local/bin/ash-authd --config /etc/ash/auth/config.toml
+ExecStart=/usr/local/bin/ash-authd
 
 # Runtime directory for PID file and sockets
 RuntimeDirectory=ash-auth

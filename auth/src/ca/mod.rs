@@ -16,52 +16,39 @@ pub(crate) use store::Store;
 
 use crate::Error;
 
-const MAX_SESSION_TTL: u16 = u16::MAX;
 const SECRET_DIR: &str = "/var/lib/ash-auth/ca";
 const SECRET_DIR_ROLES: &str = "/var/lib/ash-auth/ca/roles";
 const CERT_DIR: &str = "/etc/ash-auth/certs";
 const CERT_DIR_ROLES: &str = "/etc/ash-auth/certs/roles";
 
 pub(crate) fn intermediates() -> crate::Result<Vec<IntermediateCA>> {
-    let certs = std::fs::read_dir(CERT_DIR_ROLES).inspect_err(|err| {
-        log::debug!("unable to read intermediates due to '{err}'");
-    })?;
+    let cert_entries = match fs::read_dir(CERT_DIR_ROLES) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e.into()),
+    };
 
-    let secrets = std::fs::read_dir(SECRET_DIR_ROLES).inspect_err(|err| {
-        log::debug!("unable to read intermediates due to '{err}'");
-    })?;
+    Ok(cert_entries
+        .filter_map(|entry| {
+            let cert_path = entry.ok()?.path();
 
-    Ok(certs
-        .zip(secrets)
-        .filter_map(|(cert, secret)| {
-            let cert_path = cert.ok()?.path();
-            let secret_path = secret.ok()?.path();
-
-            let cert_name = cert_path
+            let role = cert_path
                 .file_name()
                 .and_then(|n| n.to_str())?
                 .strip_suffix(".crt")?
                 .to_owned();
 
-            let secret_name = secret_path
-                .file_name()
-                .and_then(|n| n.to_str())?
-                .strip_suffix(".pem")?
-                .to_owned();
+            let key_path = PathBuf::from(SECRET_DIR_ROLES).join(format!("{}.pem", role));
 
-            if secret_name != cert_name {
-                log::error!(
-                    "certificate name '{cert_name}' does not match secret name '{secret_name}'"
-                );
+            if !key_path.exists() {
+                log::warn!("cert found for role '{role}' but no matching key at {key_path:?}");
                 return None;
             }
 
-            PermanentCA::load(cert_path, secret_path)
-                .map(|ca| IntermediateCA {
-                    ca,
-                    role: cert_name,
-                })
+            PermanentCA::load(cert_path, key_path)
+                .map_err(|e| log::error!("failed to load CA for role '{role}': {e}"))
                 .ok()
+                .map(|ca| IntermediateCA { ca, role })
         })
         .collect())
 }
@@ -111,8 +98,8 @@ impl PermanentCA {
     }
 
     fn load(key_path: PathBuf, cert_path: PathBuf) -> crate::Result<Self> {
-        let key_pem = fs::read_to_string(&key_path)?;
         let cert_pem = fs::read_to_string(&cert_path)?;
+        let key_pem = fs::read_to_string(&key_path)?;
 
         let key_pair = KeyPair::from_pem(&key_pem)?;
         let issuer = Issuer::from_ca_cert_pem(&cert_pem, key_pair)?;
@@ -174,7 +161,7 @@ impl RootCA {
     }
 
     pub(crate) fn load() -> crate::Result<Self> {
-        let ca = PermanentCA::load(Self::root_secret(), Self::root_cert())?;
+        let ca = PermanentCA::load(Self::root_cert(), Self::root_secret())?;
         Ok(Self { ca })
     }
 
@@ -248,6 +235,10 @@ impl IntermediateCA {
 
     pub(crate) fn role(&self) -> &str {
         &self.role
+    }
+
+    pub(crate) fn save(&self) -> crate::Result<()> {
+        self.ca.save()
     }
 
     pub(crate) fn session(

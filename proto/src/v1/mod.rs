@@ -26,15 +26,15 @@ pub struct Role(String);
 pub struct AccountId(Id);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Furl, Encode, Decode)]
-pub struct Reason(String);
-
-pub type Result<T> = std::result::Result<T, Reason>;
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Furl, Encode, Decode)]
 pub struct Cert(String);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Furl, Encode, Decode)]
 pub struct PublicKey(String);
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Furl, Encode, Decode)]
+pub struct Reason(String);
+
+pub type Result<T> = std::result::Result<T, Reason>;
 
 #[derive(Debug, Encode, Decode)]
 pub enum Request {

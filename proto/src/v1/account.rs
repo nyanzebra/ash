@@ -45,15 +45,45 @@ pub struct RemoveAck {
 }
 
 #[derive(Debug, Encode, Decode)]
+pub struct AddRoles {
+    pub correlation_id: CorrelationId,
+    pub account_id: AccountId,
+    pub roles: Vec<Role>,
+}
+
+#[derive(Debug, Encode, Decode)]
+pub struct AddRolesAck {
+    pub correlation_id: CorrelationId,
+    pub result: super::Result<()>,
+}
+
+#[derive(Debug, Encode, Decode)]
+pub struct RemoveRoles {
+    pub correlation_id: CorrelationId,
+    pub account_id: AccountId,
+    pub roles: Vec<Role>,
+}
+
+#[derive(Debug, Encode, Decode)]
+pub struct RemoveRolesAck {
+    pub correlation_id: CorrelationId,
+    pub result: super::Result<Vec<SessionId>>,
+}
+
+#[derive(Debug, Encode, Decode)]
 pub enum Request {
     Add(Add),
+    AddRoles(AddRoles),
     Get(Get),
     Remove(Remove),
+    RemoveRoles(RemoveRoles),
 }
 
 #[derive(Debug, Encode, Decode)]
 pub enum Response {
     AddAck(AddAck),
+    AddRolesAck(AddRolesAck),
     GetAck(GetAck),
     RemoveAck(RemoveAck),
+    RemoveRolesAck(RemoveRolesAck),
 }

@@ -227,7 +227,7 @@ mod v1 {
         fn from(value: session::RevokeAck) -> Self {
             Self {
                 correlation_id: value.correlation_id.into(),
-                result: value.result.map(|r| r.into()).map_err(|e| e.into()),
+                result: value.result.map_err(|e| e.into()),
             }
         }
     }
@@ -236,7 +236,7 @@ mod v1 {
         fn from(value: RevokeAck) -> Self {
             Self {
                 correlation_id: value.correlation_id.into(),
-                result: value.result.map(|r| r.into()).map_err(|e| e.into()),
+                result: value.result.map_err(|e| e.into()),
             }
         }
     }

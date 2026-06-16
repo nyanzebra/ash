@@ -1,4 +1,7 @@
-use std::os::unix::net::UnixStream;
+use std::{
+    os::unix::net::UnixStream,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use api::{Reason, Request, Response, account, role, session, token};
 use daemon::Daemon;
@@ -15,6 +18,7 @@ use error::{Error, Result};
 mod sessions;
 mod store;
 use store::Store;
+
 mod tokens;
 
 #[derive(Debug, clap::Parser)]
@@ -27,7 +31,7 @@ enum Args {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let daemon: Daemon = toml::from_str(include_str!("../daemon.toml")).expect("daemon");
+    let daemon: Daemon = toml::from_str(include_str!("../daemon.toml"))?;
     match Args::parse() {
         Args::Install => {
             daemon.install()?;
@@ -55,6 +59,21 @@ async fn main() -> Result<()> {
                                 result,
                             }))
                         }
+                        account::Request::AddRoles(account::AddRoles {
+                            correlation_id,
+                            account_id,
+                            roles,
+                        }) => {
+                            let result = store
+                                .add_account_roles(account_id, &roles)
+                                .map_err(|e| Reason::new(format!("{}", e)));
+                            Response::Account(account::Response::AddRolesAck(
+                                account::AddRolesAck {
+                                    correlation_id,
+                                    result,
+                                },
+                            ))
+                        }
                         account::Request::Get(account::Get { correlation_id, id }) => {
                             let result = store
                                 .get_account(id)
@@ -73,15 +92,28 @@ async fn main() -> Result<()> {
                                 result,
                             }))
                         }
-                    },
-                    Request::Role(request) => match request {
-                        role::Request::Add(role::Add {
+                        account::Request::RemoveRoles(account::RemoveRoles {
                             correlation_id,
                             account_id,
                             roles,
                         }) => {
                             let result = store
-                                .add_account_roles(account_id, &roles)
+                                .remove_account_roles(account_id, &roles)
+                                .map_err(|e| Reason::new(format!("{}", e)));
+                            Response::Role(role::Response::RemoveAck(role::RemoveAck {
+                                correlation_id,
+                                result,
+                            }))
+                        }
+                    },
+                    Request::Role(request) => match request {
+                        role::Request::Add(role::Add {
+                            correlation_id,
+                            role,
+                            ..
+                        }) => {
+                            let result = store
+                                .add_role(role)
                                 .map_err(|e| Reason::new(format!("{}", e)));
                             Response::Role(role::Response::AddAck(role::AddAck {
                                 correlation_id,
@@ -90,11 +122,10 @@ async fn main() -> Result<()> {
                         }
                         role::Request::Remove(role::Remove {
                             correlation_id,
-                            account_id,
-                            roles,
+                            role,
                         }) => {
                             let result = store
-                                .remove_account_roles(account_id, &roles)
+                                .remove_role(&role)
                                 .map_err(|e| Reason::new(format!("{}", e)));
                             Response::Role(role::Response::RemoveAck(role::RemoveAck {
                                 correlation_id,
@@ -165,4 +196,11 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+pub(crate) fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time moved backwards")
+        .as_secs()
 }

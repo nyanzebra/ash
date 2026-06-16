@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use exacl::{AclEntry, AclOption, getfacl, setfacl};
-pub use exacl::{Flag, Perm};
+pub use exacl::{AclEntry, AclOption, Flag, Perm};
+use exacl::{getfacl, setfacl};
 
 pub mod config;
 

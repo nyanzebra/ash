@@ -11,44 +11,11 @@ use uuid::Uuid;
 
 mod cgroup;
 mod config;
-// mod daemon;
 mod error;
-// mod server;
+mod sandbox;
+mod server;
 
 use crate::error::Result;
-
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(crate) struct Role(String);
-
-impl From<&str> for Role {
-    fn from(s: &str) -> Self {
-        Role(s.to_string())
-    }
-}
-
-impl Display for Role {
-    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        write!(f, "{}", self.0)
-    }
-}
-
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(crate) struct SessionId {
-    pub role: Role,
-    pub id: Uuid,
-}
-
-impl SessionId {
-    pub(crate) fn new(role: Role, id: Uuid) -> Self {
-        SessionId { role, id }
-    }
-}
-
-impl Display for SessionId {
-    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        write!(f, "{}-{}", self.role, self.id)
-    }
-}
 
 #[derive(Debug, clap::Parser)]
 #[command(version, about = "ASH Daemon - Secure containerized shell server", long_about = None)]
@@ -73,30 +40,32 @@ async fn main() -> Result<()> {
         ("/var/log/ash", 0o750, "ash", "ash"),
     ];
 
-    let daemon = Daemon {
-        users: vec![User {
-            name: "ash".to_owned(),
-            belongs_to: vec!["bpf".into()],
-        }],
-        groups: vec!["bpf".into()],
-        directories: vec![Directory {
-            path: "/etc/ash".to_owned(),
-            permissions: 0o755,
-            group: "root".to_owned(),
-            user: "root".to_owned(),
-        }],
-        bootstrap: None,
-        service: Service {
-            name: "ashd.service".to_owned(),
-            content: "empty".to_owned(),
-        },
-        binary: Binary {
-            name: "ashd".to_owned(),
-            src: "ashd".to_owned(),
-            dest: "/usr/local/bin/ashd".to_owned(),
-        },
-        help: "todo".to_owned(),
-    };
+    // let daemon = Daemon {
+    //     users: vec![User {
+    //         name: "ash".to_owned(),
+    //         belongs_to: vec!["bpf".into()],
+    //     }],
+    //     groups: vec!["bpf".into()],
+    //     directories: vec![Directory {
+    //         path: "/etc/ash".to_owned(),
+    //         permissions: 0o755,
+    //         group: "root".to_owned(),
+    //         user: "root".to_owned(),
+    //     }],
+    //     bootstrap: None,
+    //     service: Service {
+    //         name: "ashd.service".to_owned(),
+    //         content: "empty".to_owned(),
+    //     },
+    //     binary: Binary {
+    //         name: "ashd".to_owned(),
+    //         src: "ashd".to_owned(),
+    //         dest: "/usr/local/bin/ashd".to_owned(),
+    //     },
+    //     help: "todo".to_owned(),
+    // };
+
+    let daemon: Daemon = toml::from_str(include_str!("../daemon.toml"))?;
 
     println!("{:?}", toml::to_string(&daemon));
 

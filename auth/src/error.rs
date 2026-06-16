@@ -44,6 +44,9 @@ pub(crate) enum Error {
     #[error("Totp: '{0}'")]
     Totp(#[from] totp_rs::TotpUrlError),
 
+    #[error("Deserialize Toml: '{0}'")]
+    DeserializeToml(#[from] toml::de::Error),
+
     #[error("Fjall: '{0}'")]
     Fjall(#[from] fjall::Error),
 }

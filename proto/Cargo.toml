@@ -10,4 +10,3 @@ proto-derive = { path = "../proto-derive" }
 furl = { path = "../furl" }
 
 thiserror = { workspace = true }
-uuid = { workspace = true }

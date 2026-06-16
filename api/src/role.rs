@@ -1,12 +1,12 @@
 use crate::session::SessionId;
 
-use super::{AccountId, CorrelationId, Role};
+use super::{CorrelationId, Role};
 
 #[derive(Debug)]
 pub struct Add {
     pub correlation_id: CorrelationId,
-    pub account_id: AccountId,
-    pub roles: Vec<Role>,
+    pub role: Role,
+    pub template: Vec<u8>,
 }
 
 #[derive(Debug)]
@@ -18,8 +18,7 @@ pub struct AddAck {
 #[derive(Debug)]
 pub struct Remove {
     pub correlation_id: CorrelationId,
-    pub account_id: AccountId,
-    pub roles: Vec<Role>,
+    pub role: Role,
 }
 
 #[derive(Debug)]
@@ -49,8 +48,8 @@ mod v1 {
         fn from(value: Add) -> Self {
             Self {
                 correlation_id: value.correlation_id.into(),
-                account_id: value.account_id.into(),
-                roles: value.roles.into_iter().map(|r| r.into()).collect(),
+                role: value.role.into(),
+                template: value.template,
             }
         }
     }
@@ -59,8 +58,8 @@ mod v1 {
         fn from(value: role::Add) -> Self {
             Self {
                 correlation_id: value.correlation_id.into(),
-                account_id: value.account_id.into(),
-                roles: value.roles.into_iter().map(|r| r.into()).collect(),
+                role: value.role.into(),
+                template: value.template,
             }
         }
     }
@@ -69,7 +68,7 @@ mod v1 {
         fn from(value: AddAck) -> Self {
             Self {
                 correlation_id: value.correlation_id.into(),
-                result: value.result.map(|r| r.into()).map_err(|e| e.into()),
+                result: value.result.map_err(|e| e.into()),
             }
         }
     }
@@ -78,7 +77,7 @@ mod v1 {
         fn from(value: role::AddAck) -> Self {
             Self {
                 correlation_id: value.correlation_id.into(),
-                result: value.result.map(|r| r.into()).map_err(|e| e.into()),
+                result: value.result.map_err(|e| e.into()),
             }
         }
     }
@@ -87,8 +86,7 @@ mod v1 {
         fn from(value: Remove) -> Self {
             Self {
                 correlation_id: value.correlation_id.into(),
-                account_id: value.account_id.into(),
-                roles: value.roles.into_iter().map(|r| r.into()).collect(),
+                role: value.role.into(),
             }
         }
     }
@@ -97,8 +95,7 @@ mod v1 {
         fn from(value: role::Remove) -> Self {
             Self {
                 correlation_id: value.correlation_id.into(),
-                account_id: value.account_id.into(),
-                roles: value.roles.into_iter().map(|r| r.into()).collect(),
+                role: value.role.into(),
             }
         }
     }

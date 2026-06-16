@@ -1,12 +1,12 @@
-use crate::{Decode, Encode, v1::session::SessionId};
+use crate::{Decode, Encode};
 
-use super::{AccountId, CorrelationId, Role};
+use super::{CorrelationId, Role, session::SessionId};
 
 #[derive(Debug, Encode, Decode)]
 pub struct Add {
     pub correlation_id: CorrelationId,
-    pub account_id: AccountId,
-    pub roles: Vec<Role>,
+    pub role: Role,
+    pub template: Vec<u8>,
 }
 
 #[derive(Debug, Encode, Decode)]
@@ -18,8 +18,7 @@ pub struct AddAck {
 #[derive(Debug, Encode, Decode)]
 pub struct Remove {
     pub correlation_id: CorrelationId,
-    pub account_id: AccountId,
-    pub roles: Vec<Role>,
+    pub role: Role,
 }
 
 #[derive(Debug, Encode, Decode)]

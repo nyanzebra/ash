@@ -43,17 +43,47 @@ pub struct RemoveAck {
 }
 
 #[derive(Debug)]
+pub struct AddRoles {
+    pub correlation_id: CorrelationId,
+    pub account_id: AccountId,
+    pub roles: Vec<Role>,
+}
+
+#[derive(Debug)]
+pub struct AddRolesAck {
+    pub correlation_id: CorrelationId,
+    pub result: super::Result<()>,
+}
+
+#[derive(Debug)]
+pub struct RemoveRoles {
+    pub correlation_id: CorrelationId,
+    pub account_id: AccountId,
+    pub roles: Vec<Role>,
+}
+
+#[derive(Debug)]
+pub struct RemoveRolesAck {
+    pub correlation_id: CorrelationId,
+    pub result: super::Result<Vec<SessionId>>,
+}
+
+#[derive(Debug)]
 pub enum Request {
     Add(Add),
+    AddRoles(AddRoles),
     Get(Get),
     Remove(Remove),
+    RemoveRoles(RemoveRoles),
 }
 
 #[derive(Debug)]
 pub enum Response {
     AddAck(AddAck),
+    AddRolesAck(AddRolesAck),
     GetAck(GetAck),
     RemoveAck(RemoveAck),
+    RemoveRolesAck(RemoveRolesAck),
 }
 
 mod v1 {
@@ -74,7 +104,7 @@ mod v1 {
         fn from(value: account::Account) -> Self {
             Self {
                 email: value.email,
-                roles: value.roles.into_iter().map(|x| Role::from(x)).collect(),
+                roles: value.roles.into_iter().map(Role::from).collect(),
             }
         }
     }
@@ -97,6 +127,26 @@ mod v1 {
         }
     }
 
+    impl From<AddRoles> for account::AddRoles {
+        fn from(value: AddRoles) -> Self {
+            Self {
+                correlation_id: value.correlation_id.into(),
+                account_id: value.account_id.into(),
+                roles: value.roles.into_iter().map(|r| r.into()).collect(),
+            }
+        }
+    }
+
+    impl From<account::AddRoles> for AddRoles {
+        fn from(value: account::AddRoles) -> Self {
+            Self {
+                correlation_id: value.correlation_id.into(),
+                account_id: value.account_id.into(),
+                roles: value.roles.into_iter().map(|r| r.into()).collect(),
+            }
+        }
+    }
+
     impl From<AddAck> for account::AddAck {
         fn from(value: AddAck) -> Self {
             Self {
@@ -111,6 +161,24 @@ mod v1 {
             Self {
                 correlation_id: value.correlation_id.into(),
                 result: value.result.map(|r| r.into()).map_err(|e| e.into()),
+            }
+        }
+    }
+
+    impl From<AddRolesAck> for account::AddRolesAck {
+        fn from(value: AddRolesAck) -> Self {
+            Self {
+                correlation_id: value.correlation_id.into(),
+                result: value.result.map_err(|e| e.into()),
+            }
+        }
+    }
+
+    impl From<account::AddRolesAck> for AddRolesAck {
+        fn from(value: account::AddRolesAck) -> Self {
+            Self {
+                correlation_id: value.correlation_id.into(),
+                result: value.result.map_err(|e| e.into()),
             }
         }
     }
@@ -169,6 +237,26 @@ mod v1 {
         }
     }
 
+    impl From<RemoveRoles> for account::RemoveRoles {
+        fn from(value: RemoveRoles) -> Self {
+            Self {
+                correlation_id: value.correlation_id.into(),
+                account_id: value.account_id.into(),
+                roles: value.roles.into_iter().map(|r| r.into()).collect(),
+            }
+        }
+    }
+
+    impl From<account::RemoveRoles> for RemoveRoles {
+        fn from(value: account::RemoveRoles) -> Self {
+            Self {
+                correlation_id: value.correlation_id.into(),
+                account_id: value.account_id.into(),
+                roles: value.roles.into_iter().map(|r| r.into()).collect(),
+            }
+        }
+    }
+
     impl From<RemoveAck> for account::RemoveAck {
         fn from(value: RemoveAck) -> Self {
             Self {
@@ -193,12 +281,38 @@ mod v1 {
         }
     }
 
+    impl From<RemoveRolesAck> for account::RemoveRolesAck {
+        fn from(value: RemoveRolesAck) -> Self {
+            Self {
+                correlation_id: value.correlation_id.into(),
+                result: value
+                    .result
+                    .map(|r| r.into_iter().map(|s| s.into()).collect::<Vec<_>>())
+                    .map_err(|e| e.into()),
+            }
+        }
+    }
+
+    impl From<account::RemoveRolesAck> for RemoveRolesAck {
+        fn from(value: account::RemoveRolesAck) -> Self {
+            Self {
+                correlation_id: value.correlation_id.into(),
+                result: value
+                    .result
+                    .map(|r| r.into_iter().map(|s| s.into()).collect::<Vec<_>>())
+                    .map_err(|e| e.into()),
+            }
+        }
+    }
+
     impl From<Request> for account::Request {
         fn from(value: Request) -> Self {
             match value {
                 Request::Add(add) => Self::Add(add.into()),
+                Request::AddRoles(add) => Self::AddRoles(add.into()),
                 Request::Get(get) => Self::Get(get.into()),
                 Request::Remove(remove) => Self::Remove(remove.into()),
+                Request::RemoveRoles(remove) => Self::RemoveRoles(remove.into()),
             }
         }
     }
@@ -207,8 +321,10 @@ mod v1 {
         fn from(value: account::Request) -> Self {
             match value {
                 account::Request::Add(add) => Self::Add(add.into()),
+                account::Request::AddRoles(add) => Self::AddRoles(add.into()),
                 account::Request::Get(get) => Self::Get(get.into()),
                 account::Request::Remove(remove) => Self::Remove(remove.into()),
+                account::Request::RemoveRoles(remove) => Self::RemoveRoles(remove.into()),
             }
         }
     }
@@ -217,8 +333,10 @@ mod v1 {
         fn from(value: account::Response) -> Self {
             match value {
                 account::Response::AddAck(add) => Self::AddAck(add.into()),
+                account::Response::AddRolesAck(add) => Self::AddRolesAck(add.into()),
                 account::Response::GetAck(get) => Self::GetAck(get.into()),
                 account::Response::RemoveAck(remove) => Self::RemoveAck(remove.into()),
+                account::Response::RemoveRolesAck(remove) => Self::RemoveRolesAck(remove.into()),
             }
         }
     }
@@ -227,8 +345,10 @@ mod v1 {
         fn from(value: Response) -> Self {
             match value {
                 Response::AddAck(add) => Self::AddAck(add.into()),
+                Response::AddRolesAck(add) => Self::AddRolesAck(add.into()),
                 Response::GetAck(get) => Self::GetAck(get.into()),
                 Response::RemoveAck(remove) => Self::RemoveAck(remove.into()),
+                Response::RemoveRolesAck(remove) => Self::RemoveRolesAck(remove.into()),
             }
         }
     }
