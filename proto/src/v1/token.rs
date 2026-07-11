@@ -21,7 +21,23 @@ pub enum Request {
     Generate(Generate),
 }
 
+impl Request {
+    pub fn correlation_id(&self) -> CorrelationId {
+        match self {
+            Request::Generate(req) => req.correlation_id,
+        }
+    }
+}
+
 #[derive(Debug, Encode, Decode)]
 pub enum Response {
     GenerateAck(GenerateAck),
+}
+
+impl Response {
+    pub fn correlation_id(&self) -> CorrelationId {
+        match self {
+            Response::GenerateAck(resp) => resp.correlation_id,
+        }
+    }
 }

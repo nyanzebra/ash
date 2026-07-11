@@ -6,6 +6,9 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+cgroups = { path = "../cgroups" }
+
+
 aya = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
@@ -13,7 +16,6 @@ thiserror = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]
-testcontainers = "0.26"
 tokio = { version = "1", features = ["full"] }
 serde_json = { workspace = true }
 

@@ -1,5 +1,4 @@
 use std::{
-    fs,
     io::{self, BufReader, Write as _},
     path::PathBuf,
     sync::Arc,
@@ -16,14 +15,12 @@ use tokio_rustls::{
     TlsConnector,
     rustls::{
         ClientConfig, RootCertStore,
-        pki_types::{CertificateDer, PrivateKeyDer, ServerName},
+        pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject as _},
     },
 };
 
 mod error;
 use error::Result;
-
-use crate::error::Error;
 
 #[derive(Parser)]
 #[command(name = "ash")]
@@ -74,7 +71,7 @@ async fn client(
     println!("🔑 Loading client certificate and key...");
     let cert_chain = load_cert_chain(cert_path)?;
     let private_key = load_private_key(key_path)?;
-    let ca_cert = load_ca_cert(ca_cert_path)?;
+    let ca_cert = load_cert_chain(ca_cert_path)?.remove(0);
 
     // Set up TLS client configuration with client certificate
     let mut root_store = RootCertStore::empty();
@@ -107,38 +104,6 @@ async fn client(
     transmit_tls(tls_stream).await?;
 
     Ok(())
-}
-
-fn load_cert_chain(cert_path: &PathBuf) -> Result<Vec<CertificateDer<'static>>> {
-    let cert_file = fs::File::open(cert_path)?;
-    let mut cert_reader = BufReader::new(cert_file);
-    let cert_chain = rustls_pemfile::certs(&mut cert_reader).collect::<io::Result<Vec<_>>>()?;
-
-    if cert_chain.is_empty() {
-        return Err(Error::NoCertificateFound);
-    }
-
-    Ok(cert_chain)
-}
-
-fn load_private_key(key_path: &PathBuf) -> Result<PrivateKeyDer<'static>> {
-    let key_file = fs::File::open(key_path)?;
-    let mut key_reader = BufReader::new(key_file);
-
-    rustls_pemfile::private_key(&mut key_reader)?.ok_or(Error::NoPrivateKeyFound)
-}
-
-fn load_ca_cert(ca_path: &PathBuf) -> Result<CertificateDer<'static>> {
-    let ca_file = fs::File::open(ca_path)?;
-    let mut ca_reader = BufReader::new(ca_file);
-    let mut ca_certs: Vec<CertificateDer<'static>> =
-        rustls_pemfile::certs(&mut ca_reader).collect::<io::Result<Vec<_>>>()?;
-
-    if ca_certs.is_empty() {
-        return Err(Error::NoCaFound);
-    }
-
-    Ok(ca_certs.remove(0))
 }
 
 async fn transmit_tls(stream: tokio_rustls::client::TlsStream<TcpStream>) -> Result<()> {
@@ -206,4 +171,19 @@ async fn transmit_tls(stream: tokio_rustls::client::TlsStream<TcpStream>) -> Res
 
     println!("🔌 Connection closed");
     Ok(())
+}
+
+fn load_cert_chain(path: &PathBuf) -> Result<Vec<CertificateDer<'static>>> {
+    let cert_file = std::fs::File::open(path)?;
+    let mut reader = BufReader::new(cert_file);
+    let certs: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_reader_iter(&mut reader).collect::<std::result::Result<_, _>>()?;
+    Ok(certs)
+}
+
+fn load_private_key(path: &PathBuf) -> Result<PrivateKeyDer<'static>> {
+    let key_file = std::fs::File::open(path)?;
+    let mut reader = BufReader::new(key_file);
+    let key = PrivateKeyDer::from_pem_reader(&mut reader)?;
+    Ok(key)
 }

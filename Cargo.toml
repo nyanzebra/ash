@@ -44,6 +44,7 @@ aya-log-ebpf = "0.1"
 aws-lc-rs = "1.16"
 base32 = "0.4"
 clap = { version = "4", features = ["derive"] }
+dashmap="6"
 exacl = "0.12"
 fjall = "3.1"
 iocraft = "0.7"
@@ -58,7 +59,7 @@ quote = "1"
 rand = "0.8"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "crypto", "x509-parser"] }
 rustix = { version = "1", features = ["termios"] }
-rustls-pemfile = "2"
+rustls-pki-types = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 syn = { version = "2", features = ["full"] }
@@ -66,6 +67,7 @@ termion = "4"
 thiserror = "2"
 time = "0.3"
 tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7" }
 tokio-rustls = "0"
 toml = "0.9"
 totp-rs = "5"

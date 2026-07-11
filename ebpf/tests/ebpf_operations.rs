@@ -6,7 +6,7 @@
 //! Run with: sudo -E cargo test --package ebpf --test ebpf_operations --
 //! --ignored
 
-use ebpf::{CgroupID, CgroupSkbEgress, CgroupSkbIngress, NetworkFilter};
+use ebpf::{CgroupId, CgroupSkbEgress, CgroupSkbIngress, NetworkFilter};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 #[test]
@@ -269,7 +269,7 @@ fn test_cgroup_ingress_attach_to_current_process() {
 
     // Get current process ID
     let pid = std::process::id();
-    let cgroup_id = CgroupID::new(pid as u64);
+    let cgroup_id = CgroupId::new(pid as u64);
 
     match filter.attach(cgroup_id) {
         Ok(()) => {
@@ -300,7 +300,7 @@ fn test_cgroup_egress_attach_to_current_process() {
 
     // Get current process ID
     let pid = std::process::id();
-    let cgroup_id = CgroupID::new(pid as u64);
+    let cgroup_id = CgroupId::new(pid as u64);
 
     match filter.attach(cgroup_id) {
         Ok(()) => {

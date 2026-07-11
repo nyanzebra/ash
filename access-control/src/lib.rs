@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{path::Path, str::FromStr as _};
 
 pub use exacl::{AclEntry, AclOption, Flag, Perm};
 use exacl::{getfacl, setfacl};
@@ -16,6 +16,32 @@ where
 {
     Allow(Entry<P, F>),
     Deny(Entry<P, F>),
+}
+
+impl TryFrom<config::Permission> for Permission<Perm, Flag> {
+    type Error = crate::Error;
+
+    fn try_from(perm: config::Permission) -> std::result::Result<Self, Self::Error> {
+        let me = match perm {
+            config::Permission::User { name, flags, perms } => Permission::Allow(Entry::User {
+                name,
+                perms: Perm::from_str(&perms).map_err(|err| Error::Exacl(err.to_string()))?,
+                flags: {
+                    let flags = Flag::from_bits_truncate(flags);
+                    if flags.is_empty() { None } else { Some(flags) }
+                },
+            }),
+            config::Permission::Group { name, flags, perms } => Permission::Allow(Entry::Group {
+                name,
+                perms: Perm::from_str(&perms).map_err(|err| Error::Exacl(err.to_string()))?,
+                flags: {
+                    let flags = Flag::from_bits_truncate(flags);
+                    if flags.is_empty() { None } else { Some(flags) }
+                },
+            }),
+        };
+        Ok(me)
+    }
 }
 
 #[derive(Debug)]
@@ -66,7 +92,7 @@ pub fn set_perms<P, O, I, A, F>(path: &P, options: O, perms: I) -> Result<()>
 where
     P: AsRef<Path>,
     O: Into<Option<AclOption>> + Copy,
-    I: Iterator<Item = Permission<A, F>>,
+    I: IntoIterator<Item = Permission<A, F>>,
     A: Into<Perm>,
     F: Into<Flag>,
 {

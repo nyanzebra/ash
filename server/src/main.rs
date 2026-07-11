@@ -1,21 +1,27 @@
-use std::{
-    fmt::{Display, Formatter, Result as FmtResult},
-    path::PathBuf,
-};
+use std::{io::BufReader, path::PathBuf, sync::Arc};
 
 use clap::Parser;
 use log::info;
 
-use daemon::{Binary, Daemon, Directory, Group, Service, User};
-use uuid::Uuid;
+use daemon::Daemon;
+use rustls_pki_types::{PrivateKeyDer, pem::PemObject as _};
+use tokio_rustls::{
+    TlsAcceptor,
+    rustls::{self, RootCertStore, pki_types::CertificateDer, server::WebPkiClientVerifier},
+};
 
-mod cgroup;
+// mod cgroup;
+mod auth;
 mod config;
 mod error;
 mod sandbox;
 mod server;
+mod session;
 
-use crate::error::Result;
+use crate::{
+    config::ServerConfig,
+    error::{Error, Result},
+};
 
 #[derive(Debug, clap::Parser)]
 #[command(version, about = "ASH Daemon - Secure containerized shell server", long_about = None)]
@@ -29,41 +35,8 @@ enum Args {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> anyhow::Result<()> {
     let matches = Args::parse();
-
-    let dirs = [
-        ("/etc/ash/roles", 0o755, "root", "root"),
-        ("/etc/ash/authorized_keys", 0o755, "ash", "ash"),
-        ("/var/lib/ash", 0o750, "ash", "ash"),
-        ("/var/lib/ash/ebpf", 0o750, "ash", "ash"),
-        ("/var/log/ash", 0o750, "ash", "ash"),
-    ];
-
-    // let daemon = Daemon {
-    //     users: vec![User {
-    //         name: "ash".to_owned(),
-    //         belongs_to: vec!["bpf".into()],
-    //     }],
-    //     groups: vec!["bpf".into()],
-    //     directories: vec![Directory {
-    //         path: "/etc/ash".to_owned(),
-    //         permissions: 0o755,
-    //         group: "root".to_owned(),
-    //         user: "root".to_owned(),
-    //     }],
-    //     bootstrap: None,
-    //     service: Service {
-    //         name: "ashd.service".to_owned(),
-    //         content: "empty".to_owned(),
-    //     },
-    //     binary: Binary {
-    //         name: "ashd".to_owned(),
-    //         src: "ashd".to_owned(),
-    //         dest: "/usr/local/bin/ashd".to_owned(),
-    //     },
-    //     help: "todo".to_owned(),
-    // };
 
     let daemon: Daemon = toml::from_str(include_str!("../daemon.toml"))?;
 
@@ -80,13 +53,99 @@ async fn main() -> Result<()> {
             info!("Daemon uninstalled successfully");
         }
         Args::Start { config } => {
-            // let daemon = DaemonServer::from_config_path(PathBuf::from(config).as_path())?;
-            // info!("Starting ASH daemon...");
-            // daemon.start().await?;
+            let config: ServerConfig =
+                toml::from_str(&std::fs::read_to_string(PathBuf::from(config))?)?;
+            info!("Starting ASH daemon...");
+
+            let auth_tls = build_tls_acceptor(
+                &config.auth_server.tls_cert_path,
+                &config.auth_server.tls_key_path,
+                None,
+            )?;
+
+            let session_tls = build_tls_acceptor(
+                &config.session_server.tls_cert_path,
+                &config.session_server.tls_key_path,
+                Some(&config.session_server.ca_cert_path),
+            )?;
+
+            tokio::spawn(async move {
+                auth::run(
+                    format!(
+                        "{}:{}",
+                        config.auth_server.bind_address, config.auth_server.port
+                    ),
+                    auth_tls,
+                )
+                .await
+            });
+            session::run(
+                format!(
+                    "{}:{}",
+                    config.session_server.bind_address, config.session_server.port
+                ),
+                session_tls,
+            )
+            .await?;
         }
     }
 
     Ok(())
+}
+
+fn build_tls_acceptor(
+    cert_path: &PathBuf,
+    key_path: &PathBuf,
+    ca_cert_path: Option<&PathBuf>,
+) -> Result<TlsAcceptor> {
+    let certs = read_certs(cert_path)?;
+
+    // Load server private key
+    let key = read_key(key_path)?;
+
+    let config = if let Some(ca_path) = ca_cert_path {
+        // mTLS — verify client certs against this CA
+        let ca_certs = read_certs(ca_path)?;
+
+        let mut root_store = RootCertStore::empty();
+        for ca_cert in ca_certs {
+            root_store
+                .add(ca_cert)
+                .map_err(|err| Error::Config(err.to_string()))?;
+        }
+
+        let verifier = WebPkiClientVerifier::builder(Arc::new(root_store))
+            .build()
+            .map_err(|err| Error::Config(err.to_string()))?;
+
+        rustls::ServerConfig::builder()
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(certs, key)
+            .map_err(|err| Error::Config(err.to_string()))?
+    } else {
+        // TLS only — no client cert
+        rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .map_err(|err| Error::Config(err.to_string()))?
+    };
+
+    Ok(TlsAcceptor::from(Arc::new(config)))
+}
+
+fn read_certs(path: &PathBuf) -> Result<Vec<CertificateDer<'static>>> {
+    let cert_file = std::fs::File::open(path)?;
+    let mut reader = BufReader::new(cert_file);
+    let certs: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_reader_iter(&mut reader).collect::<std::result::Result<_, _>>()?;
+    Ok(certs)
+}
+
+fn read_key(path: &PathBuf) -> Result<PrivateKeyDer<'static>> {
+    let key_file = std::fs::File::open(path)?;
+    let mut reader = BufReader::new(key_file);
+    let key = PrivateKeyDer::from_pem_reader(&mut reader)?;
+    Ok(key)
 }
 
 #[cfg(test)]

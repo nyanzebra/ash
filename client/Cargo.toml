@@ -12,7 +12,7 @@ iocraft = { workspace = true }
 log = { workspace = true }
 portable-pty = { workspace = true }
 rustix = { workspace = true }
-rustls-pemfile = { workspace = true }
+rustls-pki-types = { workspace = true }
 serde = { workspace = true }
 termion = { workspace = true }
 thiserror = { workspace = true }

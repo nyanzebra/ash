@@ -52,9 +52,9 @@ pub fn derive_encode(input: TokenStream) -> TokenStream {
 
     quote! {
         impl #impl_generics Encode for #name #ty_generics #where_clause {
-            fn encode<W>(&self, writer: &mut W) -> #krate::Result<usize>
+            async fn encode<W>(&self, writer: &mut W) -> #krate::Result<usize>
             where
-                W: ::std::io::Write,
+                W: ::tokio::io::AsyncWrite + Unpin,
             {
                 #body
             }
@@ -93,7 +93,7 @@ pub fn derive_decode(input: TokenStream) -> TokenStream {
                 .collect();
 
             quote! {
-                let discriminant = <u8 as #krate::Decode>::decode(reader)?;
+                let discriminant = <u8 as #krate::Decode>::decode(reader).await?;
                 match discriminant {
                     #(#arms),*,
                     other => Err(#krate::Error::invalid_discriminant(
@@ -108,10 +108,10 @@ pub fn derive_decode(input: TokenStream) -> TokenStream {
 
     quote! {
         impl #impl_generics Decode for #name #ty_generics #where_clause {
-            fn decode<R>(reader: &mut R) -> #krate::Result<Self>
+            async fn decode<R>(reader: &mut R) -> #krate::Result<Self>
             where
                 Self: Sized,
-                R: ::std::io::Read,
+                R: ::tokio::io::AsyncRead + Unpin,
             {
                 #body
             }
@@ -137,7 +137,7 @@ mod decode {
                     .map(|f| {
                         let ident = f.ident.as_ref().unwrap();
                         let ty = &f.ty;
-                        quote! { let #ident = <#ty as #krate::Decode>::decode(reader)?; }
+                        quote! { let #ident = <#ty as #krate::Decode>::decode(reader).await?; }
                     })
                     .collect();
                 let field_names: Vec<_> = named
@@ -157,7 +157,7 @@ mod decode {
                     .zip(&vars)
                     .map(|(f, var)| {
                         let ty = &f.ty;
-                        quote! { let #var = <#ty as #krate::Decode>::decode(reader)?; }
+                        quote! { let #var = <#ty as #krate::Decode>::decode(reader).await?; }
                     })
                     .collect();
                 (stmts, quote! { ( #(#vars),* ) })
@@ -189,7 +189,7 @@ mod decode {
                     .map(|f| {
                         let ident = f.ident.as_ref().unwrap();
                         let ty = &f.ty;
-                        quote! { let #ident = <#ty as #krate::Decode>::decode(reader)?; }
+                        quote! { let #ident = <#ty as #krate::Decode>::decode(reader).await?; }
                     })
                     .collect();
                 let bindings: Vec<_> = named
@@ -214,7 +214,7 @@ mod decode {
                     .zip(&vars)
                     .map(|(f, var)| {
                         let ty = &f.ty;
-                        quote! { let #var = <#ty as #krate::Decode>::decode(reader)?; }
+                        quote! { let #var = <#ty as #krate::Decode>::decode(reader).await?; }
                     })
                     .collect();
                 quote! {
@@ -241,7 +241,7 @@ mod encode {
                 .iter()
                 .map(|f| {
                     let ident = f.ident.as_ref().unwrap();
-                    quote! { total += #krate::Encode::encode(&self.#ident, writer)?; }
+                    quote! { total += #krate::Encode::encode(&self.#ident, writer).await?; }
                 })
                 .collect(),
             Fields::Unnamed(unnamed) => unnamed
@@ -250,7 +250,7 @@ mod encode {
                 .enumerate()
                 .map(|(i, _)| {
                     let idx = syn::Index::from(i);
-                    quote! { total += #krate::Encode::encode(&self.#idx, writer)?; }
+                    quote! { total += #krate::Encode::encode(&self.#idx, writer).await?; }
                 })
                 .collect(),
             Fields::Unit => vec![],
@@ -270,7 +270,7 @@ mod encode {
     ) -> TokenStream2 {
         // The discriminant encode statement is the same for all three field styles.
         let disc_stmt = quote! {
-            total += #krate::Encode::encode(&(#discriminant as u8), writer)?;
+            total += #krate::Encode::encode(&(#discriminant as u8), writer).await?;
         };
 
         match fields {
@@ -284,7 +284,7 @@ mod encode {
                     .map(|f| f.ident.as_ref().unwrap())
                     .collect();
                 let field_stmts = bindings.iter().map(|b| {
-                    quote! { total += #krate::Encode::encode(#b, writer)?; }
+                    quote! { total += #krate::Encode::encode(#b, writer).await?; }
                 });
                 quote! {
                     #enum_name::#variant { #(#bindings),* } => {
@@ -298,7 +298,7 @@ mod encode {
                     .map(|i| syn::Ident::new(&format!("f{i}"), proc_macro2::Span::call_site()))
                     .collect();
                 let field_stmts = vars.iter().map(|v| {
-                    quote! { total += #krate::Encode::encode(#v, writer)?; }
+                    quote! { total += #krate::Encode::encode(#v, writer).await?; }
                 });
                 quote! {
                     #enum_name::#variant(#(#vars),*) => {

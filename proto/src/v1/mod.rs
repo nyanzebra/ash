@@ -44,10 +44,32 @@ pub enum Request {
     Token(token::Request),
 }
 
+impl Request {
+    pub fn correlation_id(&self) -> CorrelationId {
+        match self {
+            Request::Account(req) => req.correlation_id(),
+            Request::Role(req) => req.correlation_id(),
+            Request::Session(req) => req.correlation_id(),
+            Request::Token(req) => req.correlation_id(),
+        }
+    }
+}
+
 #[derive(Debug, Encode, Decode)]
 pub enum Response {
     Account(account::Response),
     Role(role::Response),
     Session(session::Response),
     Token(token::Response),
+}
+
+impl Response {
+    pub fn correlation_id(&self) -> CorrelationId {
+        match self {
+            Response::Account(resp) => resp.correlation_id(),
+            Response::Role(resp) => resp.correlation_id(),
+            Response::Session(resp) => resp.correlation_id(),
+            Response::Token(resp) => resp.correlation_id(),
+        }
+    }
 }

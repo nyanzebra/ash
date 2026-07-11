@@ -33,8 +33,26 @@ pub enum Request {
     Remove(Remove),
 }
 
+impl Request {
+    pub fn correlation_id(&self) -> CorrelationId {
+        match self {
+            Request::Add(req) => req.correlation_id,
+            Request::Remove(req) => req.correlation_id,
+        }
+    }
+}
+
 #[derive(Debug, Encode, Decode)]
 pub enum Response {
     AddAck(AddAck),
     RemoveAck(RemoveAck),
+}
+
+impl Response {
+    pub fn correlation_id(&self) -> CorrelationId {
+        match self {
+            Response::AddAck(resp) => resp.correlation_id,
+            Response::RemoveAck(resp) => resp.correlation_id,
+        }
+    }
 }

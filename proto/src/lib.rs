@@ -1,6 +1,5 @@
-use std::io::{Read, Write};
-
 pub use proto_derive::{Decode, Encode};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 pub mod v1;
 
@@ -8,16 +7,16 @@ mod error;
 pub use error::{Error, Result};
 
 pub trait Encode {
-    fn encode<W>(&self, writer: &mut W) -> Result<usize>
+    async fn encode<W>(&self, writer: &mut W) -> Result<usize>
     where
-        W: Write;
+        W: AsyncWrite + Unpin;
 }
 
 pub trait Decode {
-    fn decode<R>(reader: &mut R) -> Result<Self>
+    async fn decode<R>(reader: &mut R) -> Result<Self>
     where
         Self: Sized,
-        R: Read;
+        R: AsyncRead + Unpin;
 }
 
 #[derive(Debug, Encode, Decode)]
@@ -25,9 +24,25 @@ pub enum Request {
     V1(v1::Request),
 }
 
+impl Request {
+    pub fn correlation_id(&self) -> v1::CorrelationId {
+        match self {
+            Request::V1(v1) => v1.correlation_id(),
+        }
+    }
+}
+
 #[derive(Debug, Encode, Decode)]
 pub enum Response {
     V1(v1::Response),
+}
+
+impl Response {
+    pub fn correlation_id(&self) -> v1::CorrelationId {
+        match self {
+            Response::V1(v1) => v1.correlation_id(),
+        }
+    }
 }
 
 pub enum Version {
@@ -35,23 +50,24 @@ pub enum Version {
 }
 
 mod unit {
-    use std::io::{Read, Write};
+
+    use tokio::io::{AsyncRead, AsyncWrite};
 
     use crate::{Decode, Encode, Result};
 
     impl Decode for () {
-        fn decode<R>(_reader: &mut R) -> Result<Self>
+        async fn decode<R>(_reader: &mut R) -> Result<Self>
         where
-            R: Read,
+            R: AsyncRead + Unpin,
         {
             Ok(())
         }
     }
 
     impl Encode for () {
-        fn encode<W>(&self, _writer: &mut W) -> Result<usize>
+        async fn encode<W>(&self, _writer: &mut W) -> Result<usize>
         where
-            W: Write,
+            W: AsyncWrite + Unpin,
         {
             Ok(0)
         }
@@ -61,11 +77,11 @@ mod unit {
     where
         T: Decode,
     {
-        fn decode<R>(reader: &mut R) -> Result<Self>
+        async fn decode<R>(reader: &mut R) -> Result<Self>
         where
-            R: Read,
+            R: AsyncRead + Unpin,
         {
-            let t = T::decode(reader)?;
+            let t = T::decode(reader).await?;
             Ok((t,))
         }
     }
@@ -74,12 +90,12 @@ mod unit {
     where
         T: Encode,
     {
-        fn encode<W>(&self, writer: &mut W) -> Result<usize>
+        async fn encode<W>(&self, writer: &mut W) -> Result<usize>
         where
-            W: Write,
+            W: AsyncWrite + Unpin,
         {
             let (t,) = self;
-            t.encode(writer)
+            t.encode(writer).await
         }
     }
 
@@ -88,12 +104,12 @@ mod unit {
         T: Decode,
         U: Decode,
     {
-        fn decode<R>(reader: &mut R) -> Result<Self>
+        async fn decode<R>(reader: &mut R) -> Result<Self>
         where
-            R: Read,
+            R: AsyncRead + Unpin,
         {
-            let t = T::decode(reader)?;
-            let u = U::decode(reader)?;
+            let t = T::decode(reader).await?;
+            let u = U::decode(reader).await?;
             Ok((t, u))
         }
     }
@@ -103,235 +119,237 @@ mod unit {
         T: Encode,
         U: Encode,
     {
-        fn encode<W>(&self, writer: &mut W) -> Result<usize>
+        async fn encode<W>(&self, writer: &mut W) -> Result<usize>
         where
-            W: Write,
+            W: AsyncWrite + Unpin,
         {
             let (t, u) = self;
-            t.encode(writer)?;
-            u.encode(writer)
+            t.encode(writer).await?;
+            u.encode(writer).await
         }
     }
 }
 
 mod ints {
     mod unsigned {
-        use std::io::{Read, Write};
+
+        use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
         use crate::{Decode, Encode, Result};
 
         impl Decode for u8 {
-            fn decode<R>(reader: &mut R) -> Result<Self>
+            async fn decode<R>(reader: &mut R) -> Result<Self>
             where
-                R: Read,
+                R: AsyncRead + Unpin,
             {
                 let mut buf = [0u8; 1];
-                reader.read_exact(&mut buf)?;
+                reader.read_exact(&mut buf).await?;
                 Ok(buf[0])
             }
         }
 
         impl Encode for u8 {
-            fn encode<W>(&self, writer: &mut W) -> Result<usize>
+            async fn encode<W>(&self, writer: &mut W) -> Result<usize>
             where
-                W: Write,
+                W: AsyncWrite + Unpin,
             {
-                writer.write_all(&[*self])?;
+                writer.write_all(&[*self]).await?;
                 Ok(1)
             }
         }
 
         impl Decode for u16 {
-            fn decode<R>(reader: &mut R) -> Result<Self>
+            async fn decode<R>(reader: &mut R) -> Result<Self>
             where
-                R: Read,
+                R: AsyncRead + Unpin,
             {
                 let mut buf = [0u8; 2];
-                reader.read_exact(&mut buf)?;
+                reader.read_exact(&mut buf).await?;
                 Ok(u16::from_be_bytes(buf))
             }
         }
 
         impl Encode for u16 {
-            fn encode<W>(&self, writer: &mut W) -> Result<usize>
+            async fn encode<W>(&self, writer: &mut W) -> Result<usize>
             where
-                W: Write,
+                W: AsyncWrite + Unpin,
             {
-                writer.write_all(&self.to_be_bytes())?;
+                writer.write_all(&self.to_be_bytes()).await?;
                 Ok(2)
             }
         }
 
         impl Decode for u32 {
-            fn decode<R>(reader: &mut R) -> Result<Self>
+            async fn decode<R>(reader: &mut R) -> Result<Self>
             where
-                R: Read,
+                R: AsyncRead + Unpin,
             {
                 let mut buf = [0u8; 4];
-                reader.read_exact(&mut buf)?;
+                reader.read_exact(&mut buf).await?;
                 Ok(u32::from_be_bytes(buf))
             }
         }
 
         impl Encode for u32 {
-            fn encode<W>(&self, writer: &mut W) -> Result<usize>
+            async fn encode<W>(&self, writer: &mut W) -> Result<usize>
             where
-                W: Write,
+                W: AsyncWrite + Unpin,
             {
-                writer.write_all(&self.to_be_bytes())?;
+                writer.write_all(&self.to_be_bytes()).await?;
                 Ok(4)
             }
         }
 
         impl Decode for u64 {
-            fn decode<R>(reader: &mut R) -> Result<Self>
+            async fn decode<R>(reader: &mut R) -> Result<Self>
             where
-                R: Read,
+                R: AsyncRead + Unpin,
             {
                 let mut buf = [0u8; 8];
-                reader.read_exact(&mut buf)?;
+                reader.read_exact(&mut buf).await?;
                 Ok(u64::from_be_bytes(buf))
             }
         }
 
         impl Encode for u64 {
-            fn encode<W>(&self, writer: &mut W) -> Result<usize>
+            async fn encode<W>(&self, writer: &mut W) -> Result<usize>
             where
-                W: Write,
+                W: AsyncWrite + Unpin,
             {
-                writer.write_all(&self.to_be_bytes())?;
+                writer.write_all(&self.to_be_bytes()).await?;
                 Ok(8)
             }
         }
 
         impl Decode for u128 {
-            fn decode<R>(reader: &mut R) -> Result<Self>
+            async fn decode<R>(reader: &mut R) -> Result<Self>
             where
-                R: Read,
+                R: AsyncRead + Unpin,
             {
                 let mut buf = [0u8; 16];
-                reader.read_exact(&mut buf)?;
+                reader.read_exact(&mut buf).await?;
                 Ok(u128::from_be_bytes(buf))
             }
         }
 
         impl Encode for u128 {
-            fn encode<W>(&self, writer: &mut W) -> Result<usize>
+            async fn encode<W>(&self, writer: &mut W) -> Result<usize>
             where
-                W: Write,
+                W: AsyncWrite + Unpin,
             {
-                writer.write_all(&self.to_be_bytes())?;
+                writer.write_all(&self.to_be_bytes()).await?;
                 Ok(16)
             }
         }
     }
 
     mod signed {
-        use std::io::{Read, Write};
+
+        use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
         use crate::{Decode, Encode, Result};
 
         impl Decode for i8 {
-            fn decode<R>(reader: &mut R) -> Result<Self>
+            async fn decode<R>(reader: &mut R) -> Result<Self>
             where
-                R: Read,
+                R: AsyncRead + Unpin,
             {
                 let mut buf = [0u8; 1];
-                reader.read_exact(&mut buf)?;
+                reader.read_exact(&mut buf).await?;
                 Ok(buf[0] as i8)
             }
         }
 
         impl Encode for i8 {
-            fn encode<W>(&self, writer: &mut W) -> Result<usize>
+            async fn encode<W>(&self, writer: &mut W) -> Result<usize>
             where
-                W: Write,
+                W: AsyncWrite + Unpin,
             {
-                writer.write_all(&[*self as u8])?;
+                writer.write_all(&[*self as u8]).await?;
                 Ok(1)
             }
         }
 
         impl Decode for i16 {
-            fn decode<R>(reader: &mut R) -> Result<Self>
+            async fn decode<R>(reader: &mut R) -> Result<Self>
             where
-                R: Read,
+                R: AsyncRead + Unpin,
             {
                 let mut buf = [0u8; 2];
-                reader.read_exact(&mut buf)?;
+                reader.read_exact(&mut buf).await?;
                 Ok(i16::from_be_bytes(buf))
             }
         }
 
         impl Encode for i16 {
-            fn encode<W>(&self, writer: &mut W) -> Result<usize>
+            async fn encode<W>(&self, writer: &mut W) -> Result<usize>
             where
-                W: Write,
+                W: AsyncWrite + Unpin,
             {
-                writer.write_all(&self.to_be_bytes())?;
+                writer.write_all(&self.to_be_bytes()).await?;
                 Ok(2)
             }
         }
 
         impl Decode for i32 {
-            fn decode<R>(reader: &mut R) -> Result<Self>
+            async fn decode<R>(reader: &mut R) -> Result<Self>
             where
-                R: Read,
+                R: AsyncRead + Unpin,
             {
                 let mut buf = [0u8; 4];
-                reader.read_exact(&mut buf)?;
+                reader.read_exact(&mut buf).await?;
                 Ok(i32::from_be_bytes(buf))
             }
         }
 
         impl Encode for i32 {
-            fn encode<W>(&self, writer: &mut W) -> Result<usize>
+            async fn encode<W>(&self, writer: &mut W) -> Result<usize>
             where
-                W: Write,
+                W: AsyncWrite + Unpin,
             {
-                writer.write_all(&self.to_be_bytes())?;
+                writer.write_all(&self.to_be_bytes()).await?;
                 Ok(4)
             }
         }
 
         impl Decode for i64 {
-            fn decode<R>(reader: &mut R) -> Result<Self>
+            async fn decode<R>(reader: &mut R) -> Result<Self>
             where
-                R: Read,
+                R: AsyncRead + Unpin,
             {
                 let mut buf = [0u8; 8];
-                reader.read_exact(&mut buf)?;
+                reader.read_exact(&mut buf).await?;
                 Ok(i64::from_be_bytes(buf))
             }
         }
 
         impl Encode for i64 {
-            fn encode<W>(&self, writer: &mut W) -> Result<usize>
+            async fn encode<W>(&self, writer: &mut W) -> Result<usize>
             where
-                W: Write,
+                W: AsyncWrite + Unpin,
             {
-                writer.write_all(&self.to_be_bytes())?;
+                writer.write_all(&self.to_be_bytes()).await?;
                 Ok(8)
             }
         }
 
         impl Decode for i128 {
-            fn decode<R>(reader: &mut R) -> Result<Self>
+            async fn decode<R>(reader: &mut R) -> Result<Self>
             where
-                R: Read,
+                R: AsyncRead + Unpin,
             {
                 let mut buf = [0u8; 16];
-                reader.read_exact(&mut buf)?;
+                reader.read_exact(&mut buf).await?;
                 Ok(i128::from_be_bytes(buf))
             }
         }
 
         impl Encode for i128 {
-            fn encode<W>(&self, writer: &mut W) -> Result<usize>
+            async fn encode<W>(&self, writer: &mut W) -> Result<usize>
             where
-                W: Write,
+                W: AsyncWrite + Unpin,
             {
-                writer.write_all(&self.to_be_bytes())?;
+                writer.write_all(&self.to_be_bytes()).await?;
                 Ok(16)
             }
         }
@@ -339,41 +357,43 @@ mod ints {
 }
 
 mod string {
-    use std::io::{Read, Write};
+
+    use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
     use crate::{Decode, Encode, Result};
 
     impl Decode for String {
-        fn decode<R>(reader: &mut R) -> Result<Self>
+        async fn decode<R>(reader: &mut R) -> Result<Self>
         where
-            R: Read,
+            R: AsyncRead + Unpin,
         {
             let mut buf = [0u8; 2];
-            reader.read_exact(&mut buf)?;
+            reader.read_exact(&mut buf).await?;
             let str_len = u16::from_be_bytes(buf) as usize;
             let mut bytes = vec![0u8; str_len];
-            reader.read_exact(&mut bytes)?;
+            reader.read_exact(&mut bytes).await?;
             let str = String::from_utf8_lossy(&bytes);
             Ok(str.to_string())
         }
     }
 
     impl Encode for String {
-        fn encode<W>(&self, buf: &mut W) -> Result<usize>
+        async fn encode<W>(&self, buf: &mut W) -> Result<usize>
         where
-            W: Write,
+            W: AsyncWrite + Unpin,
         {
             let bytes = self.as_bytes();
             let len = (bytes.len() as u16).to_be_bytes();
-            buf.write_all(&len)?;
-            buf.write_all(bytes)?;
+            buf.write_all(&len).await?;
+            buf.write_all(bytes).await?;
             Ok(2 + bytes.len())
         }
     }
 }
 
 mod options {
-    use std::io::{Read, Write};
+
+    use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
     use crate::{Decode, Encode, Result};
 
@@ -381,16 +401,16 @@ mod options {
     where
         T: Decode,
     {
-        fn decode<R>(reader: &mut R) -> Result<Self>
+        async fn decode<R>(reader: &mut R) -> Result<Self>
         where
-            R: Read,
+            R: AsyncRead + Unpin,
         {
             let mut buf = [0u8; 1];
-            reader.read_exact(&mut buf)?;
+            reader.read_exact(&mut buf).await?;
             if buf[0] == 0 {
                 Ok(None)
             } else {
-                let value = T::decode(reader)?;
+                let value = T::decode(reader).await?;
                 Ok(Some(value))
             }
         }
@@ -400,18 +420,18 @@ mod options {
     where
         T: Encode,
     {
-        fn encode<W>(&self, buf: &mut W) -> Result<usize>
+        async fn encode<W>(&self, buf: &mut W) -> Result<usize>
         where
-            W: Write,
+            W: AsyncWrite + Unpin,
         {
             match self {
                 None => {
-                    buf.write_all(&[0])?;
+                    buf.write_all(&[0]).await?;
                     Ok(1)
                 }
                 Some(value) => {
-                    buf.write_all(&[1])?;
-                    value.encode(buf)
+                    buf.write_all(&[1]).await?;
+                    value.encode(buf).await
                 }
             }
         }
@@ -419,7 +439,8 @@ mod options {
 }
 
 mod result {
-    use std::io::{Read, Write};
+
+    use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
     use crate::{Decode, Encode};
 
@@ -428,17 +449,17 @@ mod result {
         T: Decode,
         E: Decode,
     {
-        fn decode<R>(reader: &mut R) -> crate::Result<Self>
+        async fn decode<R>(reader: &mut R) -> crate::Result<Self>
         where
-            R: Read,
+            R: AsyncRead + Unpin,
         {
             let mut buf = [0u8; 1];
-            reader.read_exact(&mut buf)?;
+            reader.read_exact(&mut buf).await?;
             if buf[0] == 0 {
-                let value = T::decode(reader)?;
+                let value = T::decode(reader).await?;
                 Ok(Ok(value))
             } else {
-                let value = E::decode(reader)?;
+                let value = E::decode(reader).await?;
                 Ok(Err(value))
             }
         }
@@ -449,18 +470,18 @@ mod result {
         T: Encode,
         E: Encode,
     {
-        fn encode<W>(&self, buf: &mut W) -> crate::Result<usize>
+        async fn encode<W>(&self, buf: &mut W) -> crate::Result<usize>
         where
-            W: Write,
+            W: AsyncWrite + Unpin,
         {
             match self {
                 Ok(value) => {
-                    buf.write_all(&[0])?;
-                    value.encode(buf)
+                    buf.write_all(&[0]).await?;
+                    value.encode(buf).await
                 }
                 Err(value) => {
-                    buf.write_all(&[1])?;
-                    value.encode(buf)
+                    buf.write_all(&[1]).await?;
+                    value.encode(buf).await
                 }
             }
         }
@@ -468,33 +489,34 @@ mod result {
 }
 
 mod vec {
-    use std::io::{Read, Write};
+
+    use tokio::io::{AsyncRead, AsyncWrite};
 
     use crate::{Decode, Encode};
 
     impl<T: Encode> Encode for Vec<T> {
-        fn encode<W>(&self, writer: &mut W) -> crate::Result<usize>
+        async fn encode<W>(&self, writer: &mut W) -> crate::Result<usize>
         where
-            W: Write,
+            W: AsyncWrite + Unpin,
         {
             let mut total = 0;
-            total += (self.len() as u64).encode(writer)?;
+            total += (self.len() as u64).encode(writer).await?;
             for item in self {
-                total += item.encode(writer)?;
+                total += item.encode(writer).await?;
             }
             Ok(total)
         }
     }
 
     impl<T: Decode> Decode for Vec<T> {
-        fn decode<R>(reader: &mut R) -> crate::Result<Self>
+        async fn decode<R>(reader: &mut R) -> crate::Result<Self>
         where
-            R: Read,
+            R: AsyncRead + Unpin,
         {
-            let len = u64::decode(reader)? as usize;
+            let len = u64::decode(reader).await? as usize;
             let mut vec = Vec::with_capacity(len);
             for _ in 0..len {
-                vec.push(T::decode(reader)?);
+                vec.push(T::decode(reader).await?);
             }
             Ok(vec)
         }

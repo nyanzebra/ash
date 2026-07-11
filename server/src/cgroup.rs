@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc};
 
+use api::session::SessionId;
 use cgroups::{self, interface::v2::Cgroup};
 
 use log::{info, warn};
@@ -15,7 +16,11 @@ impl Cgroups<'_> {
         Self(Arc::new(Mutex::new(CgroupsInner::default())))
     }
 
-    pub(crate) fn create(&self, session_id: SessionId, config: &cgroups::Config) -> Result<()> {
+    pub(crate) fn create(
+        &self,
+        session_id: SessionId,
+        config: &cgroups::Config,
+    ) -> Result<Cgroup<'_>> {
         self.0.lock().create(session_id, config)
     }
 
@@ -40,13 +45,13 @@ impl<'a> CgroupsInner<'a> {
         self.0.clear();
     }
 
-    fn create(&mut self, session_id: SessionId, config: &cgroups::Config) -> Result<()> {
+    fn create(&mut self, session_id: SessionId, config: &cgroups::Config) -> Result<Cgroup> {
         let pid = unsafe { libc::getpid() };
 
-        let cgroup = Cgroup::build(pid, &session_id.to_string(), config)?;
+        let cgroup = Cgroup::build(&session_id.to_string(), config)?;
 
-        self.0.insert(session_id, cgroup);
-        Ok(())
+        self.0.insert(session_id, cgroup.clone());
+        Ok(cgroup)
     }
 
     fn remove(&mut self, session_id: &SessionId) {

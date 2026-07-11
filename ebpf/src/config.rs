@@ -13,6 +13,26 @@ pub enum PortRange {
     All,
 }
 
+impl From<PortRange> for [u16; 2] {
+    fn from(port_range: PortRange) -> Self {
+        match port_range {
+            PortRange::One(port) => [port, port],
+            PortRange::Range(start, end) => [start, end],
+            PortRange::All => [0, u16::MAX],
+        }
+    }
+}
+
+impl From<&PortRange> for [u16; 2] {
+    fn from(port_range: &PortRange) -> Self {
+        match port_range {
+            PortRange::One(port) => [*port, *port],
+            PortRange::Range(start, end) => [*start, *end],
+            PortRange::All => [0, u16::MAX],
+        }
+    }
+}
+
 impl Display for PortRange {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         match self {
@@ -74,16 +94,26 @@ pub struct Address {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct NetworkConfig {
-    pub allowed_addresses: AllowList<Address>,
+    pub denied_addresses: AllowList<Address>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Config {
-    network: NetworkConfig,
+    pub network: NetworkConfig,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AllowList<T>(pub Vec<T>);
+
+impl<T> AllowList<T> {
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.0.iter()
+    }
+
+    pub fn into_iter(self) -> impl Iterator<Item = T> {
+        self.0.into_iter()
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -1,8 +1,10 @@
 use std::{
     collections::HashMap,
     fs::File,
-    net::{Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
 };
+
+use cgroups::interface::v2::Cgroup;
 
 use aya::{
     Ebpf, include_bytes_aligned,
@@ -13,7 +15,7 @@ use aya::{
 };
 
 mod config;
-pub use config::Config;
+pub use config::{Address, Config, PortRange};
 
 mod error;
 pub use error::{Error, Result};
@@ -69,22 +71,9 @@ impl NetworkFilter {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct CgroupID(u64);
-
-impl CgroupID {
-    pub fn new(id: u64) -> Self {
-        Self(id)
-    }
-
-    pub fn path(&self) -> String {
-        format!("/proc/{}/cgroup", self.0)
-    }
-}
-
 pub struct CgroupSkbIngress {
     ebpf: Ebpf,
-    cgroups: HashMap<CgroupID, CgroupSkbLinkId>,
+    cgroups: HashMap<String, CgroupSkbLinkId>,
 }
 
 impl CgroupSkbIngress {
@@ -114,9 +103,8 @@ impl CgroupSkbIngress {
         Ok(())
     }
 
-    pub fn attach(&mut self, cgroup_id: CgroupID) -> Result<()> {
-        let cgroup_path = cgroup_id.path();
-        let cgroup_file = File::open(&cgroup_path)?;
+    pub fn attach(&mut self, cgroup: Cgroup) -> Result<()> {
+        let cgroup_file = File::open(cgroup.path())?;
 
         let link = self.program()?.attach(
             &cgroup_file,
@@ -124,12 +112,12 @@ impl CgroupSkbIngress {
             CgroupAttachMode::AllowMultiple,
         )?;
 
-        self.cgroups.insert(cgroup_id, link);
+        self.cgroups.insert(cgroup.name().to_owned(), link);
         Ok(())
     }
 
-    pub fn detach(&mut self, cgroup_id: CgroupID) -> Result<()> {
-        if let Some(link) = self.cgroups.remove(&cgroup_id) {
+    pub fn detach(&mut self, name: &str) -> Result<()> {
+        if let Some(link) = self.cgroups.remove(name) {
             self.program()?.detach(link)?;
         }
         Ok(())
@@ -147,7 +135,7 @@ impl CgroupSkbIngress {
 
 pub struct CgroupSkbEgress {
     ebpf: Ebpf,
-    cgroups: HashMap<CgroupID, CgroupSkbLinkId>,
+    cgroups: HashMap<String, CgroupSkbLinkId>,
 }
 
 impl CgroupSkbEgress {
@@ -177,9 +165,8 @@ impl CgroupSkbEgress {
         Ok(())
     }
 
-    pub fn attach(&mut self, cgroup_id: CgroupID) -> Result<()> {
-        let cgroup_path = cgroup_id.path();
-        let cgroup_file = File::open(&cgroup_path)?;
+    pub fn attach(&mut self, cgroup: Cgroup) -> Result<()> {
+        let cgroup_file = File::open(&cgroup.path())?;
 
         let link = self.program()?.attach(
             &cgroup_file,
@@ -187,12 +174,12 @@ impl CgroupSkbEgress {
             CgroupAttachMode::AllowMultiple,
         )?;
 
-        self.cgroups.insert(cgroup_id, link);
+        self.cgroups.insert(cgroup.name().to_owned(), link);
         Ok(())
     }
 
-    pub fn detach(&mut self, cgroup_id: CgroupID) -> Result<()> {
-        if let Some(link) = self.cgroups.remove(&cgroup_id) {
+    pub fn detach(&mut self, name: &str) -> Result<()> {
+        if let Some(link) = self.cgroups.remove(name) {
             self.program()?.detach(link)?;
         }
         Ok(())
@@ -208,25 +195,21 @@ impl CgroupSkbEgress {
     }
 }
 
-macro_rules! firewall {
+macro_rules! firewall_in {
     ($t:ty) => {
         impl $t {
+            pub fn block_in(&mut self, addr: IpAddr, port_range: [u16; 2]) -> Result<()> {
+                match addr {
+                    IpAddr::V4(addr) => self.block_ipv4_in(addr, port_range),
+                    IpAddr::V6(addr) => self.block_ipv6_in(addr, port_range),
+                }
+            }
+
             pub fn block_ipv4_in(&mut self, addr: Ipv4Addr, port_range: [u16; 2]) -> Result<()> {
                 let map = self
                     .ebpf
                     .map_mut("BLOCKED_IN_IPV4")
                     .ok_or(Error::EbpfMapNotFound("BLOCKED_IN_IPV4".to_string()))?;
-                let mut hashmap: aya::maps::HashMap<_, u32, [u16; 2]> =
-                    aya::maps::HashMap::try_from(map)?;
-                hashmap.insert(addr.to_bits(), port_range, 0)?;
-                Ok(())
-            }
-
-            pub fn block_ipv4_out(&mut self, addr: Ipv4Addr, port_range: [u16; 2]) -> Result<()> {
-                let map = self
-                    .ebpf
-                    .map_mut("BLOCKED_OUT_IPV4")
-                    .ok_or(Error::EbpfMapNotFound("BLOCKED_OUT_IPV4".to_string()))?;
                 let mut hashmap: aya::maps::HashMap<_, u32, [u16; 2]> =
                     aya::maps::HashMap::try_from(map)?;
                 hashmap.insert(addr.to_bits(), port_range, 0)?;
@@ -244,33 +227,11 @@ macro_rules! firewall {
                 Ok(())
             }
 
-            pub fn remove_ipv4_out(&mut self, addr: Ipv4Addr) -> Result<()> {
-                let map = self
-                    .ebpf
-                    .map_mut("BLOCKED_OUT_IPV4")
-                    .ok_or(Error::EbpfMapNotFound("BLOCKED_OUT_IPV4".to_string()))?;
-                let mut hashmap: aya::maps::HashMap<_, u32, [u16; 2]> =
-                    aya::maps::HashMap::try_from(map)?;
-                hashmap.remove(&addr.to_bits())?;
-                Ok(())
-            }
-
             pub fn block_ipv6_in(&mut self, addr: Ipv6Addr, port_range: [u16; 2]) -> Result<()> {
                 let map = self
                     .ebpf
                     .map_mut("BLOCKED_IN_IPV6")
                     .ok_or(Error::EbpfMapNotFound("BLOCKED_IN_IPV6".to_string()))?;
-                let mut hashmap: aya::maps::HashMap<_, u128, [u16; 2]> =
-                    aya::maps::HashMap::try_from(map)?;
-                hashmap.insert(addr.to_bits(), port_range, 0)?;
-                Ok(())
-            }
-
-            pub fn block_ipv6_out(&mut self, addr: Ipv6Addr, port_range: [u16; 2]) -> Result<()> {
-                let map = self
-                    .ebpf
-                    .map_mut("BLOCKED_OUT_IPV6")
-                    .ok_or(Error::EbpfMapNotFound("BLOCKED_OUT_IPV6".to_string()))?;
                 let mut hashmap: aya::maps::HashMap<_, u128, [u16; 2]> =
                     aya::maps::HashMap::try_from(map)?;
                 hashmap.insert(addr.to_bits(), port_range, 0)?;
@@ -285,6 +246,52 @@ macro_rules! firewall {
                 let mut hashmap: aya::maps::HashMap<_, u128, [u16; 2]> =
                     aya::maps::HashMap::try_from(map)?;
                 hashmap.remove(&addr.to_bits())?;
+                Ok(())
+            }
+        }
+    };
+}
+
+macro_rules! firewall_out {
+    ($t:ty) => {
+        impl $t {
+            pub fn block_out(&mut self, addr: IpAddr, port_range: [u16; 2]) -> Result<()> {
+                match addr {
+                    IpAddr::V4(addr) => self.block_ipv4_out(addr, port_range),
+                    IpAddr::V6(addr) => self.block_ipv6_out(addr, port_range),
+                }
+            }
+
+            pub fn block_ipv4_out(&mut self, addr: Ipv4Addr, port_range: [u16; 2]) -> Result<()> {
+                let map = self
+                    .ebpf
+                    .map_mut("BLOCKED_OUT_IPV4")
+                    .ok_or(Error::EbpfMapNotFound("BLOCKED_OUT_IPV4".to_string()))?;
+                let mut hashmap: aya::maps::HashMap<_, u32, [u16; 2]> =
+                    aya::maps::HashMap::try_from(map)?;
+                hashmap.insert(addr.to_bits(), port_range, 0)?;
+                Ok(())
+            }
+
+            pub fn remove_ipv4_out(&mut self, addr: Ipv4Addr) -> Result<()> {
+                let map = self
+                    .ebpf
+                    .map_mut("BLOCKED_OUT_IPV4")
+                    .ok_or(Error::EbpfMapNotFound("BLOCKED_OUT_IPV4".to_string()))?;
+                let mut hashmap: aya::maps::HashMap<_, u32, [u16; 2]> =
+                    aya::maps::HashMap::try_from(map)?;
+                hashmap.remove(&addr.to_bits())?;
+                Ok(())
+            }
+
+            pub fn block_ipv6_out(&mut self, addr: Ipv6Addr, port_range: [u16; 2]) -> Result<()> {
+                let map = self
+                    .ebpf
+                    .map_mut("BLOCKED_OUT_IPV6")
+                    .ok_or(Error::EbpfMapNotFound("BLOCKED_OUT_IPV6".to_string()))?;
+                let mut hashmap: aya::maps::HashMap<_, u128, [u16; 2]> =
+                    aya::maps::HashMap::try_from(map)?;
+                hashmap.insert(addr.to_bits(), port_range, 0)?;
                 Ok(())
             }
 
@@ -302,9 +309,10 @@ macro_rules! firewall {
     };
 }
 
-firewall!(CgroupSkbEgress);
-firewall!(CgroupSkbIngress);
-firewall!(NetworkFilter);
+firewall_in!(CgroupSkbIngress);
+firewall_out!(CgroupSkbEgress);
+firewall_in!(NetworkFilter);
+firewall_out!(NetworkFilter);
 
 #[cfg(test)]
 mod tests {
@@ -318,7 +326,7 @@ mod tests {
         let filter = match NetworkFilter::load() {
             Ok(f) => f,
             Err(e) => {
-                println!("⚠️ Skipping test - cannot load: {}", e);
+                println!("Skipping test - cannot load: {}", e);
                 return;
             }
         };
@@ -329,7 +337,7 @@ mod tests {
             "Failed to unload eBPF program: {:?}",
             result
         );
-        println!("✅ Successfully unloaded XDP program");
+        println!("Successfully unloaded XDP program");
     }
 
     #[test]
@@ -337,7 +345,7 @@ mod tests {
         let mut filter = match NetworkFilter::load() {
             Ok(f) => f,
             Err(e) => {
-                println!("⚠️ Skipping test - cannot load: {}", e);
+                println!("Skipping test - cannot load: {}", e);
                 return;
             }
         };
@@ -346,7 +354,7 @@ mod tests {
         let interface = "lo";
         match filter.attach(interface) {
             Ok(()) => {
-                println!("✅ Successfully attached to interface {}", interface);
+                println!("Successfully attached to interface {}", interface);
 
                 // Verify it's tracked
                 assert!(filter.interfaces.contains_key(interface));
@@ -355,10 +363,10 @@ mod tests {
                 let result = filter.detach(interface);
                 assert!(result.is_ok(), "Failed to detach: {:?}", result);
                 assert!(!filter.interfaces.contains_key(interface));
-                println!("✅ Successfully detached from interface {}", interface);
+                println!("Successfully detached from interface {}", interface);
             }
             Err(e) => {
-                println!("⚠️ Failed to attach to {}: {}", interface, e);
+                println!("Failed to attach to {}: {}", interface, e);
             }
         }
 
@@ -375,7 +383,7 @@ mod tests {
         let result = filter.block_ipv4_in(addr, port_range);
         match result {
             Ok(()) => {
-                println!("✅ Successfully added IPv4 ingress block rule");
+                println!("Successfully added IPv4 ingress block rule");
 
                 // Try to remove it
                 let remove_result = filter.remove_ipv4_in(addr);
@@ -384,10 +392,10 @@ mod tests {
                     "Failed to remove rule: {:?}",
                     remove_result
                 );
-                println!("✅ Successfully removed IPv4 ingress block rule");
+                println!("Successfully removed IPv4 ingress block rule");
             }
             Err(e) => {
-                println!("⚠️ Failed to add block rule: {}", e);
+                println!("Failed to add block rule: {}", e);
             }
         }
 
@@ -399,7 +407,7 @@ mod tests {
         let mut filter = match NetworkFilter::load() {
             Ok(f) => f,
             Err(e) => {
-                println!("⚠️ Skipping test - cannot load: {}", e);
+                println!("Skipping test - cannot load: {}", e);
                 return;
             }
         };
@@ -411,7 +419,7 @@ mod tests {
         let result = filter.block_ipv4_out(addr, port_range);
         match result {
             Ok(()) => {
-                println!("✅ Successfully added IPv4 egress block rule");
+                println!("Successfully added IPv4 egress block rule");
 
                 let remove_result = filter.remove_ipv4_out(addr);
                 assert!(
@@ -419,10 +427,10 @@ mod tests {
                     "Failed to remove rule: {:?}",
                     remove_result
                 );
-                println!("✅ Successfully removed IPv4 egress block rule");
+                println!("Successfully removed IPv4 egress block rule");
             }
             Err(e) => {
-                println!("⚠️ Failed to add egress block rule: {}", e);
+                println!("Failed to add egress block rule: {}", e);
             }
         }
 
@@ -434,7 +442,7 @@ mod tests {
         let mut filter = match NetworkFilter::load() {
             Ok(f) => f,
             Err(e) => {
-                println!("⚠️ Skipping test - cannot load: {}", e);
+                println!("Skipping test - cannot load: {}", e);
                 return;
             }
         };
@@ -446,7 +454,7 @@ mod tests {
         let result = filter.block_ipv6_in(addr, port_range);
         match result {
             Ok(()) => {
-                println!("✅ Successfully added IPv6 ingress block rule");
+                println!("Successfully added IPv6 ingress block rule");
 
                 let remove_result = filter.remove_ipv6_in(addr);
                 assert!(
@@ -454,10 +462,10 @@ mod tests {
                     "Failed to remove rule: {:?}",
                     remove_result
                 );
-                println!("✅ Successfully removed IPv6 ingress block rule");
+                println!("Successfully removed IPv6 ingress block rule");
             }
             Err(e) => {
-                println!("⚠️ Failed to add IPv6 block rule: {}", e);
+                println!("Failed to add IPv6 block rule: {}", e);
             }
         }
 
@@ -469,7 +477,7 @@ mod tests {
         let mut filter = match NetworkFilter::load() {
             Ok(f) => f,
             Err(e) => {
-                println!("⚠️ Skipping test - cannot load: {}", e);
+                println!("Skipping test - cannot load: {}", e);
                 return;
             }
         };
@@ -485,14 +493,14 @@ mod tests {
             let result = filter.block_ipv4_in(*addr, *port_range);
             assert!(result.is_ok(), "Failed to add rule: {:?}", result);
         }
-        println!("✅ Successfully added multiple block rules");
+        println!("Successfully added multiple block rules");
 
         // Remove all rules
         for (addr, _) in &rules {
             let result = filter.remove_ipv4_in(*addr);
             assert!(result.is_ok(), "Failed to remove rule: {:?}", result);
         }
-        println!("✅ Successfully removed all block rules");
+        println!("Successfully removed all block rules");
 
         let _ = filter.unload();
     }
@@ -503,11 +511,11 @@ mod tests {
 
         match result {
             Ok(filter) => {
-                println!("✅ Successfully loaded cgroup ingress eBPF program");
+                println!("Successfully loaded cgroup ingress eBPF program");
                 let _ = filter.unload();
             }
             Err(e) => {
-                println!("⚠️ Failed to load cgroup ingress program: {}", e);
+                println!("Failed to load cgroup ingress program: {}", e);
             }
         }
     }
@@ -518,11 +526,11 @@ mod tests {
 
         match result {
             Ok(filter) => {
-                println!("✅ Successfully loaded cgroup egress eBPF program");
+                println!("Successfully loaded cgroup egress eBPF program");
                 let _ = filter.unload();
             }
             Err(e) => {
-                println!("⚠️ Failed to load cgroup egress program: {}", e);
+                println!("Failed to load cgroup egress program: {}", e);
             }
         }
     }
@@ -532,26 +540,25 @@ mod tests {
         let mut filter = match CgroupSkbIngress::load() {
             Ok(f) => f,
             Err(e) => {
-                println!("⚠️ Skipping test - cannot load: {}", e);
+                println!("Skipping test - cannot load: {}", e);
                 return;
             }
         };
 
-        // Try to attach to current process's cgroup
-        let cgroup_id = CgroupID::new(std::process::id() as u64);
+        let cgroup = Cgroup::build("cats", &cgroups::Config::default()).expect("cgroup");
 
-        match filter.attach(cgroup_id) {
+        match filter.attach(cgroup) {
             Ok(()) => {
-                println!("✅ Successfully attached to cgroup");
-                assert!(filter.cgroups.contains_key(&cgroup_id));
+                println!("Successfully attached to cgroup");
+                assert!(filter.cgroups.contains_key("cats"));
 
-                let result = filter.detach(cgroup_id);
+                let result = filter.detach("cats");
                 assert!(result.is_ok(), "Failed to detach: {:?}", result);
-                assert!(!filter.cgroups.contains_key(&cgroup_id));
-                println!("✅ Successfully detached from cgroup");
+                assert!(!filter.cgroups.contains_key("cats"));
+                println!("Successfully detached from cgroup");
             }
             Err(e) => {
-                println!("⚠️ Failed to attach to cgroup: {}", e);
+                println!("Failed to attach to cgroup: {}", e);
             }
         }
 
@@ -565,51 +572,38 @@ mod tests {
         // Load
         let mut filter = match NetworkFilter::load() {
             Ok(f) => {
-                println!("✅ Loaded XDP program");
+                println!("Loaded XDP program");
                 f
             }
             Err(e) => {
-                println!("⚠️ Cannot complete test - load failed: {}", e);
+                println!("Cannot complete test - load failed: {}", e);
                 return;
             }
         };
 
         // Attach
         if let Ok(()) = filter.attach("lo") {
-            println!("✅ Attached to loopback");
+            println!("Attached to loopback");
 
             // Add rules
             if let Ok(()) = filter.block_ipv4_in("192.168.1.1".parse().unwrap(), [8080, 8080]) {
-                println!("✅ Added block rule");
+                println!("Added block rule");
 
                 // Remove rules
                 if let Ok(()) = filter.remove_ipv4_in("192.168.1.1".parse().unwrap()) {
-                    println!("✅ Removed block rule");
+                    println!("Removed block rule");
                 }
             }
 
             // Detach
             let _ = filter.detach("lo");
-            println!("✅ Detached from loopback");
+            println!("Detached from loopback");
         }
 
         // Unload
         if let Ok(()) = filter.unload() {
-            println!("✅ Unloaded XDP program");
+            println!("Unloaded XDP program");
         }
-    }
-
-    #[test]
-    fn test_cgroup_id_api() {
-        let id = CgroupID::new(1234);
-        assert_eq!(id.path(), "/proc/1234/cgroup");
-
-        let id2 = CgroupID::new(1234);
-        assert_eq!(id, id2);
-
-        let id3 = CgroupID::new(5678);
-        assert_ne!(id, id3);
-        assert!(id < id3);
     }
 
     #[test]

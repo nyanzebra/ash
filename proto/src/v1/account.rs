@@ -79,6 +79,18 @@ pub enum Request {
     RemoveRoles(RemoveRoles),
 }
 
+impl Request {
+    pub fn correlation_id(&self) -> CorrelationId {
+        match self {
+            Request::Add(req) => req.correlation_id,
+            Request::AddRoles(req) => req.correlation_id,
+            Request::Get(req) => req.correlation_id,
+            Request::Remove(req) => req.correlation_id,
+            Request::RemoveRoles(req) => req.correlation_id,
+        }
+    }
+}
+
 #[derive(Debug, Encode, Decode)]
 pub enum Response {
     AddAck(AddAck),
@@ -86,4 +98,16 @@ pub enum Response {
     GetAck(GetAck),
     RemoveAck(RemoveAck),
     RemoveRolesAck(RemoveRolesAck),
+}
+
+impl Response {
+    pub fn correlation_id(&self) -> CorrelationId {
+        match self {
+            Response::AddAck(resp) => resp.correlation_id,
+            Response::AddRolesAck(resp) => resp.correlation_id,
+            Response::GetAck(resp) => resp.correlation_id,
+            Response::RemoveAck(resp) => resp.correlation_id,
+            Response::RemoveRolesAck(resp) => resp.correlation_id,
+        }
+    }
 }

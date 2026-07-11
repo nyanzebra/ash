@@ -1,8 +1,8 @@
 use std::{
     borrow::Cow,
-    fs::{OpenOptions, create_dir, create_dir_all, remove_dir},
+    fs::{OpenOptions, create_dir_all, remove_dir},
     io::Write as _,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use libc::pid_t;
@@ -20,17 +20,20 @@ use crate::config::{
     },
 };
 
-use crate::error::Result;
+const CGROUP_BASE: &str = "/sys/fs/cgroup/ash";
 
-const CGROUP_BASE: &str = "/sys/fs/cgroup";
-
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cgroup<'a> {
     name: Cow<'a, String>,
 }
 
 // https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html
 impl Cgroup<'_> {
-    pub fn build(pid: pid_t, name: &str, config: &Config) -> Result<Self> {
+    pub fn path(&self) -> PathBuf {
+        cgroup_path(self.name.as_ref())
+    }
+
+    pub fn build(name: &str, config: &Config) -> crate::Result<Self> {
         let Config {
             cpu,
             cpuset,
@@ -40,8 +43,6 @@ impl Cgroup<'_> {
             hugetlb,
             rdma,
         } = config;
-
-        create_cgroup(pid, name)?;
 
         let mut subtree_control = Vec::new();
 
@@ -58,10 +59,10 @@ impl Cgroup<'_> {
             if let Some(weight) = weight {
                 match weight {
                     CpuWeight::Weight(w) => {
-                        create_full_cgroup_path_and_write("cpu.weight", w)?;
+                        create_full_cgroup_path_and_write(name, "cpu.weight", w)?;
                     }
                     CpuWeight::Nice(n) => {
-                        create_full_cgroup_path_and_write("cpu.weight.nice", n)?;
+                        create_full_cgroup_path_and_write(name, "cpu.weight.nice", n)?;
                     }
                 }
             }
@@ -69,36 +70,42 @@ impl Cgroup<'_> {
             if let Some(max) = max {
                 match max {
                     CpuMax::Limited { quota, period } => {
-                        create_full_cgroup_path_and_write("cpu.max", format!("{quota} {period}"))?;
+                        create_full_cgroup_path_and_write(
+                            name,
+                            "cpu.max",
+                            format!("{quota} {period}"),
+                        )?;
                     }
                     CpuMax::Max => {
-                        create_full_cgroup_path_and_write("cpu.max", "max 100000")?;
+                        create_full_cgroup_path_and_write(name, "cpu.max", "max 100000")?;
                     }
                 }
             }
 
             if let Some(burst) = burst {
-                create_full_cgroup_path_and_write("cpu.max.burst", burst)?;
+                create_full_cgroup_path_and_write(name, "cpu.max.burst", burst)?;
             }
 
             if let Some(idle) = idle {
-                create_full_cgroup_path_and_write("cpu.idle", if *idle { "1" } else { "0" })?;
+                create_full_cgroup_path_and_write(name, "cpu.idle", if *idle { "1" } else { "0" })?;
             }
 
             if let Some(Uclamp { min, max }) = uclamp {
                 match min {
                     UclampMin::Value(val) => {
-                        create_full_cgroup_path_and_write("cpu.uclamp.min", val)?
+                        create_full_cgroup_path_and_write(name, "cpu.uclamp.min", val)?
                     }
-                    UclampMin::Default => create_full_cgroup_path_and_write("cpu.uclamp.min", "0")?,
+                    UclampMin::Default => {
+                        create_full_cgroup_path_and_write(name, "cpu.uclamp.min", "0")?
+                    }
                 }
 
                 match max {
                     UclampMax::Value(val) => {
-                        create_full_cgroup_path_and_write("cpu.uclamp.max", val)?
+                        create_full_cgroup_path_and_write(name, "cpu.uclamp.max", val)?
                     }
                     UclampMax::Default => {
-                        create_full_cgroup_path_and_write("cpu.uclamp.max", "max")?
+                        create_full_cgroup_path_and_write(name, "cpu.uclamp.max", "max")?
                     }
                 }
             }
@@ -120,10 +127,10 @@ impl Cgroup<'_> {
             if let Some(max) = max {
                 match max {
                     MemoryLimit::Max => {
-                        create_full_cgroup_path_and_write("memory.max", "max")?;
+                        create_full_cgroup_path_and_write(name, "memory.max", "max")?;
                     }
                     MemoryLimit::Value(qty) => {
-                        create_full_cgroup_path_and_write("memory.max", qty)?;
+                        create_full_cgroup_path_and_write(name, "memory.max", qty)?;
                     }
                 }
             }
@@ -131,10 +138,10 @@ impl Cgroup<'_> {
             if let Some(high) = high {
                 match high {
                     MemoryLimit::Max => {
-                        create_full_cgroup_path_and_write("memory.high", "max")?;
+                        create_full_cgroup_path_and_write(name, "memory.high", "max")?;
                     }
                     MemoryLimit::Value(qty) => {
-                        create_full_cgroup_path_and_write("memory.high", qty)?;
+                        create_full_cgroup_path_and_write(name, "memory.high", qty)?;
                     }
                 }
             }
@@ -142,10 +149,10 @@ impl Cgroup<'_> {
             if let Some(low) = low {
                 match low {
                     MemoryLimit::Max => {
-                        create_full_cgroup_path_and_write("memory.low", "0")?;
+                        create_full_cgroup_path_and_write(name, "memory.low", "0")?;
                     }
                     MemoryLimit::Value(qty) => {
-                        create_full_cgroup_path_and_write("memory.low", qty)?;
+                        create_full_cgroup_path_and_write(name, "memory.low", qty)?;
                     }
                 }
             }
@@ -153,28 +160,29 @@ impl Cgroup<'_> {
             if let Some(min) = min {
                 match min {
                     MemoryLimit::Max => {
-                        create_full_cgroup_path_and_write("memory.min", "0")?;
+                        create_full_cgroup_path_and_write(name, "memory.min", "0")?;
                     }
                     MemoryLimit::Value(qty) => {
-                        create_full_cgroup_path_and_write("memory.min", qty)?;
+                        create_full_cgroup_path_and_write(name, "memory.min", qty)?;
                     }
                 }
             }
 
             if let Some(swap_max) = swap_max {
-                create_full_cgroup_path_and_write("memory.swap.max", swap_max)?;
+                create_full_cgroup_path_and_write(name, "memory.swap.max", swap_max)?;
             }
 
             if let Some(swap_high) = swap_high {
-                create_full_cgroup_path_and_write("memory.swap.high", swap_high)?;
+                create_full_cgroup_path_and_write(name, "memory.swap.high", swap_high)?;
             }
 
             if let Some(zswap_max) = zswap_max {
-                create_full_cgroup_path_and_write("memory.zswap.max", zswap_max)?;
+                create_full_cgroup_path_and_write(name, "memory.zswap.max", zswap_max)?;
             }
 
             if let Some(oom_group) = oom_group {
                 create_full_cgroup_path_and_write(
+                    name,
                     "memory.oom.group",
                     if *oom_group { "1" } else { "0" },
                 )?;
@@ -185,11 +193,11 @@ impl Cgroup<'_> {
             subtree_control.push("+io");
 
             if let Some(max) = max {
-                create_full_cgroup_path_and_write("io.max", max)?;
+                create_full_cgroup_path_and_write(name, "io.max", max)?;
             }
 
             if let Some(weight) = weight {
-                create_full_cgroup_path_and_write("io.weight", weight)?;
+                create_full_cgroup_path_and_write(name, "io.weight", weight)?;
             }
         }
 
@@ -199,10 +207,10 @@ impl Cgroup<'_> {
             if let Some(max) = max {
                 match max {
                     PidLimit::Max => {
-                        create_full_cgroup_path_and_write("pids.max", "max")?;
+                        create_full_cgroup_path_and_write(name, "pids.max", "max")?;
                     }
                     PidLimit::Value(value) => {
-                        create_full_cgroup_path_and_write("pids.max", value)?;
+                        create_full_cgroup_path_and_write(name, "pids.max", value)?;
                     }
                 }
             }
@@ -218,27 +226,27 @@ impl Cgroup<'_> {
 
             if let Some(Cpus { cpus, exclusive }) = cpus {
                 if let Some(cpus) = cpus {
-                    create_full_cgroup_path_and_write("cpuset.cpus", cpus)?;
+                    create_full_cgroup_path_and_write(name, "cpuset.cpus", cpus)?;
                 }
 
                 if let Some(exclusive) = exclusive {
-                    create_full_cgroup_path_and_write("cpuset.cpus.exclusive", exclusive)?;
+                    create_full_cgroup_path_and_write(name, "cpuset.cpus.exclusive", exclusive)?;
                 }
             }
 
             if let Some(mems) = mems {
-                create_full_cgroup_path_and_write("cpuset.mems", mems)?;
+                create_full_cgroup_path_and_write(name, "cpuset.mems", mems)?;
             }
 
             if let Some(partition) = partition {
-                create_full_cgroup_path_and_write("cpuset.partition", partition)?;
+                create_full_cgroup_path_and_write(name, "cpuset.partition", partition)?;
             }
         }
 
         if let Some(rdma) = rdma {
             subtree_control.push("+rdma");
 
-            create_full_cgroup_path_and_write("rdma.max", rdma)?;
+            create_full_cgroup_path_and_write(name, "rdma.max", rdma)?;
         }
 
         if let Some(HugetlbLimits { limits }) = hugetlb {
@@ -249,12 +257,14 @@ impl Cgroup<'_> {
                     match max {
                         HugetlbLimit::Max => {
                             create_full_cgroup_path_and_write(
+                                name,
                                 &format!("hugetlb.{}.max", page_size),
                                 "max",
                             )?;
                         }
                         HugetlbLimit::Value(qty) => {
                             create_full_cgroup_path_and_write(
+                                name,
                                 &format!("hugetlb.{}.max", page_size),
                                 qty,
                             )?;
@@ -266,8 +276,7 @@ impl Cgroup<'_> {
 
         // Mark all controllers we configured as enabled in subtree_control
         create_full_file_path_and_write(
-            CGROUP_BASE,
-            "cgroup.subtree_control",
+            PathBuf::from(name).join("cgroup.subtree_control"),
             &subtree_control.join(" "),
         )?;
 
@@ -275,47 +284,69 @@ impl Cgroup<'_> {
             name: Cow::Owned(name.to_string()),
         })
     }
+
+    pub fn add(&self, pid: pid_t) -> crate::Result<()> {
+        create_cgroup(pid, self.name.as_ref())
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 impl Drop for Cgroup<'_> {
     fn drop(&mut self) {
-        let result = cleanup_cgroup(&self.name);
+        let result = cleanup_cgroup(self.name.as_ref());
         if let Err(err) = result {
             error!("failed to cleanup cgroup for '{}': '{err}'", self.name);
         }
     }
 }
 
-fn create_cgroup(pid: pid_t, name: &str) -> Result<()> {
-    let path = PathBuf::from(CGROUP_BASE).join(name);
-    create_dir(&path)?;
-    create_full_file_path_and_write(&path, "cgroup.procs", &pid.to_string())?;
+fn create_cgroup<P>(pid: pid_t, name: P) -> crate::Result<()>
+where
+    P: AsRef<Path>,
+{
+    create_full_file_path_and_write(name.as_ref().join("cgroup.procs"), &pid.to_string())?;
     Ok(())
 }
 
-fn cleanup_cgroup(name: &str) -> Result<()> {
-    let path = PathBuf::from(CGROUP_BASE).join(name);
-    create_full_file_path_and_write(&path, "cgroup.kill", "1")?;
-    remove_dir(path)?;
+fn cleanup_cgroup<P>(name: P) -> crate::Result<()>
+where
+    P: AsRef<Path>,
+{
+    create_full_file_path_and_write(name.as_ref().join("cgroup.kill"), "1")?;
+    remove_dir(cgroup_path(name))?;
     Ok(())
 }
 
-fn create_full_cgroup_path_and_write(name: &str, content: impl ToString) -> Result<()> {
-    let path = PathBuf::from(CGROUP_BASE).join(name);
-    create_full_file_path_and_write(&path, name, content)
+fn create_full_cgroup_path_and_write<P, Q, S>(sub: P, name: Q, content: S) -> crate::Result<()>
+where
+    P: AsRef<Path>,
+    Q: AsRef<Path>,
+    S: ToString,
+{
+    create_full_file_path_and_write(sub.as_ref().join(name), content.to_string())
 }
 
-fn create_full_file_path_and_write(
-    path: impl Into<PathBuf>,
-    name: &str,
-    content: impl ToString,
-) -> Result<()> {
-    let path = path.into();
-    create_dir_all(&path)?;
+fn create_full_file_path_and_write<P, S>(path: P, content: S) -> crate::Result<()>
+where
+    P: AsRef<Path>,
+    S: AsRef<str>,
+{
+    let cgroup_path = cgroup_path(path);
+    create_dir_all(&cgroup_path)?;
     let mut file = OpenOptions::new()
         .create_new(true)
         .write(true)
-        .open(path.join(name))?;
-    file.write_all(content.to_string().as_bytes())?;
+        .open(cgroup_path)?;
+    writeln!(file, "{}", content.as_ref())?;
     Ok(())
+}
+
+fn cgroup_path<P>(name: P) -> PathBuf
+where
+    P: AsRef<Path>,
+{
+    PathBuf::from(CGROUP_BASE).join(name.as_ref())
 }

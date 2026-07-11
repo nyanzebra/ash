@@ -59,9 +59,29 @@ pub enum Request {
     Revoke(Revoke),
 }
 
+impl Request {
+    pub fn correlation_id(&self) -> CorrelationId {
+        match self {
+            Request::Auth(req) => req.correlation_id,
+            Request::Get(req) => req.correlation_id,
+            Request::Revoke(req) => req.correlation_id,
+        }
+    }
+}
+
 #[derive(Debug, Encode, Decode)]
 pub enum Response {
     AuthAck(AuthAck),
     GetAck(GetAck),
     RevokeAck(RevokeAck),
+}
+
+impl Response {
+    pub fn correlation_id(&self) -> CorrelationId {
+        match self {
+            Response::AuthAck(resp) => resp.correlation_id,
+            Response::GetAck(resp) => resp.correlation_id,
+            Response::RevokeAck(resp) => resp.correlation_id,
+        }
+    }
 }

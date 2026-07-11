@@ -11,14 +11,8 @@ pub(crate) enum Error {
     #[error("io error: `{0}`")]
     Io(#[from] std::io::Error),
 
-    #[error("no ca found in CA file")]
-    NoCaFound,
-
-    #[error("no certificate found in cert file")]
-    NoCertificateFound,
-
-    #[error("no private key found in key file")]
-    NoPrivateKeyFound,
+    #[error("pem error: '{0}'")]
+    Pem(#[from] rustls_pki_types::pem::Error),
 
     #[error("rustls error: `{0}`")]
     Rustls(#[from] rustls::Error),
