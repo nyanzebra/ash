@@ -16,7 +16,7 @@ use crate::{
     sandbox::Sandbox,
 };
 
-pub(crate) async fn run<'a, A>(addr: A, tls_acceptor: TlsAcceptor) -> Result<()>
+pub(crate) async fn run<A>(addr: A, tls_acceptor: TlsAcceptor) -> Result<()>
 where
     A: ToSocketAddrs,
 {
@@ -115,7 +115,7 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    const SHELL: &'static str = "SHELL";
+    const SHELL: &str = "SHELL";
     const SHELL_BIN: &str = "/bin/sh";
 
     let pty = native_pty_system();

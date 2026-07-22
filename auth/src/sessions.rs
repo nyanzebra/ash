@@ -13,7 +13,8 @@ pub(crate) struct Sessions {
 }
 
 impl Sessions {
-    /// Adds a session for the given account, if a session for a given `Role` already exists, it is replaced.
+    /// Adds a session for the given account, if a session for a given `Role`
+    /// already exists, it is replaced.
     pub(crate) fn add(&mut self, account_id: AccountId, session: Session) {
         let session_id = session.id;
 
@@ -47,7 +48,8 @@ impl Sessions {
         self.inverse.insert(session_id, account_id);
     }
 
-    /// Removes all sessions for the given account ID, cleaning up the session cleanup map as well.
+    /// Removes all sessions for the given account ID, cleaning up the session
+    /// cleanup map as well.
     pub(crate) fn remove_all(&mut self, account_id: AccountId) -> Vec<SessionId> {
         let mut removed = Vec::new();
         if let Some(sessions) = self.sessions.get_mut(&account_id) {
@@ -102,7 +104,8 @@ impl Sessions {
         removed
     }
 
-    /// Removes a session by its ID, returning `true` if the session was found and removed.
+    /// Removes a session by its ID, returning `true` if the session was found
+    /// and removed.
     pub(crate) fn remove(&mut self, session_id: SessionId) -> bool {
         let Some(account_id) = self.inverse.remove(&session_id) else {
             return false;
@@ -132,7 +135,8 @@ impl Sessions {
             .map(|sessions| sessions.values().cloned().collect::<Vec<_>>())
     }
 
-    /// Removes all expired sessions from the store. Returns a list of session IDs that were removed.
+    /// Removes all expired sessions from the store. Returns a list of session
+    /// IDs that were removed.
     pub(crate) fn cleanup(&mut self, now: u64) -> Vec<SessionId> {
         let mut removed = Vec::new();
         for (ttl, sessions) in self.session_cleanup.iter_mut() {

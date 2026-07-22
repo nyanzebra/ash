@@ -1,6 +1,6 @@
 use super::{AccountId, CorrelationId, Role, Token, Ttl};
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Generate {
     pub correlation_id: CorrelationId,
     pub account_id: AccountId,
@@ -8,18 +8,18 @@ pub struct Generate {
     pub ttl: Ttl,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GenerateAck {
     pub correlation_id: CorrelationId,
     pub result: super::Result<Token>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Request {
     Generate(Generate),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Response {
     GenerateAck(GenerateAck),
 }

@@ -2,38 +2,38 @@ use crate::session::SessionId;
 
 use super::{CorrelationId, Role};
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Add {
     pub correlation_id: CorrelationId,
     pub role: Role,
     pub template: Vec<u8>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AddAck {
     pub correlation_id: CorrelationId,
     pub result: super::Result<()>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Remove {
     pub correlation_id: CorrelationId,
     pub role: Role,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RemoveAck {
     pub correlation_id: CorrelationId,
     pub result: super::Result<Vec<SessionId>>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Request {
     Add(Add),
     Remove(Remove),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Response {
     AddAck(AddAck),
     RemoveAck(RemoveAck),

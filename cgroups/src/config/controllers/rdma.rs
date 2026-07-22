@@ -13,7 +13,7 @@ pub struct RdmaLimits {
 impl Display for RdmaLimits {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         for (device, limit) in &self.limits {
-            write!(f, "{} {}\n", device, limit)?;
+            writeln!(f, "{} {}", device, limit)?;
         }
         Ok(())
     }

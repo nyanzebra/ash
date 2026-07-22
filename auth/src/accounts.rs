@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use api::{AccountId, Id, Role, account::Account};
 
 use crate::Error;
@@ -9,8 +11,8 @@ pub(crate) struct Accounts {
 }
 
 impl Accounts {
-    pub(crate) fn new() -> crate::Result<Self> {
-        let db = fjall::Database::builder("/var/lib/ash-auth/.fjall_data").open()?;
+    pub(crate) fn new(db_path: impl AsRef<Path>) -> crate::Result<Self> {
+        let db = fjall::Database::builder(db_path).open()?;
         let accounts = db.keyspace("accounts", fjall::KeyspaceCreateOptions::default)?;
 
         Ok(Self { accounts, db })
@@ -27,28 +29,29 @@ impl Accounts {
         if let Some(account_id) = self.accounts.get(&email)?.map(|id| {
             let id: [u8; size_of::<Id>()] =
                 id[..size_of::<Id>()].try_into().expect("must be id bytes");
-            let id = Id::from_bytes(id);
+            let id = Id::from(id);
             AccountId::from(id)
         }) {
             batch.commit()?;
             return Ok(account_id);
         }
 
-        // If we don't have the account, create a new one and insert it into the database.
+        // If we don't have the account, create a new one and insert it into the
+        // database.
         let account_id = AccountId::generate();
-        batch.insert(&self.accounts, email.clone(), account_id.to_bytes());
-        batch.insert(&self.accounts, account_id.to_bytes(), email);
+        batch.insert::<_, [u8; _]>(&self.accounts, email.clone(), account_id.into());
+        batch.insert::<[u8; _], _>(&self.accounts, account_id.into(), email);
 
         batch.commit()?;
         Ok(account_id)
     }
 
     /// Gets the account for the given `AccountId`.
-    pub(crate) fn get(&self, id: &AccountId) -> crate::Result<Account> {
+    pub(crate) fn get(&self, id: AccountId) -> crate::Result<Account> {
         let email = self
             .accounts
-            .get(id.to_bytes())?
-            .ok_or(Error::AccountNotFound(*id))?
+            .get::<[u8; _]>(id.into())?
+            .ok_or(Error::AccountNotFound(id))?
             .to_vec();
         let email = String::from_utf8(email).expect("email must be valid utf-8");
 
@@ -70,7 +73,7 @@ impl Accounts {
     pub(crate) fn add_roles(&mut self, id: AccountId, roles: &[Role]) -> crate::Result<()> {
         let email = self
             .accounts
-            .get(id.to_bytes())?
+            .get::<[u8; _]>(id.into())?
             .ok_or(Error::AccountNotFound(id))?
             .to_vec();
         let email = String::from_utf8(email).expect("email must be valid utf-8");
@@ -86,7 +89,7 @@ impl Accounts {
     pub(crate) fn remove_roles(&mut self, id: AccountId, roles: &[Role]) -> crate::Result<()> {
         let email = self
             .accounts
-            .get(id.to_bytes())?
+            .get::<[u8; _]>(id.into())?
             .ok_or(Error::AccountNotFound(id))?
             .to_vec();
         let email = String::from_utf8(email).expect("email must be valid utf-8");
@@ -126,10 +129,10 @@ impl Accounts {
             // Strip the ":role" suffix to get the email
             let email = &key_str[..key_str.len() - suffix.len()];
             if let Some(id_bytes) = self.accounts.get(email)? {
-                let id: [u8; size_of::<Id>()] = id_bytes[..size_of::<Id>()]
+                let id: [u8; _] = id_bytes[..size_of::<AccountId>()]
                     .try_into()
                     .expect("must be id bytes");
-                account_ids.push(AccountId::from(Id::from_bytes(id)));
+                account_ids.push(AccountId::from(id));
             }
         }
 
@@ -146,11 +149,11 @@ impl Accounts {
     pub(crate) fn remove(&mut self, id: AccountId) -> crate::Result<()> {
         let email = self
             .accounts
-            .get(id.to_bytes())?
+            .get::<[u8; _]>(id.into())?
             .ok_or(Error::AccountNotFound(id))?
             .to_vec();
         let email = String::from_utf8(email).expect("email must be valid utf-8");
-        self.accounts.remove(id.to_bytes())?;
+        self.accounts.remove::<[u8; _]>(id.into())?;
         self.accounts.remove(email.to_string())?;
         Ok(())
     }

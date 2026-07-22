@@ -15,14 +15,18 @@ pub struct Id(u128);
 
 impl Id {
     pub fn generate() -> Self {
-        Self(uuid::Uuid::new_v4().as_u128())
+        Self(id::id_generator())
     }
+}
 
-    pub fn to_bytes(&self) -> [u8; size_of::<Self>()] {
-        self.0.to_be_bytes()
+impl From<Id> for [u8; size_of::<Id>()] {
+    fn from(value: Id) -> Self {
+        value.0.to_be_bytes()
     }
+}
 
-    pub fn from_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
+impl From<[u8; size_of::<Id>()]> for Id {
+    fn from(bytes: [u8; size_of::<Id>()]) -> Self {
         Self(u128::from_be_bytes(bytes))
     }
 }
@@ -40,13 +44,23 @@ impl CorrelationId {
     pub fn generate() -> Self {
         Self(Id::generate())
     }
+}
 
-    pub fn to_bytes(&self) -> [u8; size_of::<Self>()] {
-        self.0.to_bytes()
+impl From<u128> for CorrelationId {
+    fn from(value: u128) -> Self {
+        value.to_be_bytes().into()
     }
+}
 
-    pub fn from_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
-        Self(Id::from_bytes(bytes))
+impl From<[u8; size_of::<CorrelationId>()]> for CorrelationId {
+    fn from(bytes: [u8; size_of::<CorrelationId>()]) -> Self {
+        Self(Id::from(bytes))
+    }
+}
+
+impl From<CorrelationId> for [u8; size_of::<CorrelationId>()] {
+    fn from(id: CorrelationId) -> Self {
+        id.0.into()
     }
 }
 
@@ -65,7 +79,7 @@ impl Display for Role {
     }
 }
 
-#[derive(Clone, Debug, Furl)]
+#[derive(Clone, Debug, Eq, PartialEq, Furl)]
 pub struct PublicKey(String);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Furl)]
@@ -76,7 +90,7 @@ pub type Result<T> = std::result::Result<T, Reason>;
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Furl)]
 pub struct Token(String);
 
-#[derive(Clone, Debug, Furl)]
+#[derive(Clone, Debug, Eq, PartialEq, Furl)]
 pub struct Cert(String);
 
 #[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Furl)]
@@ -86,17 +100,27 @@ impl AccountId {
     pub fn generate() -> Self {
         Self(Id::generate())
     }
+}
 
-    pub fn to_bytes(&self) -> [u8; size_of::<Self>()] {
-        self.0.to_bytes()
-    }
-
-    pub fn from_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
-        Self(Id::from_bytes(bytes))
+impl From<u128> for AccountId {
+    fn from(value: u128) -> Self {
+        value.to_be_bytes().into()
     }
 }
 
-#[derive(Debug)]
+impl From<[u8; size_of::<AccountId>()]> for AccountId {
+    fn from(bytes: [u8; size_of::<AccountId>()]) -> Self {
+        Self(Id::from(bytes))
+    }
+}
+
+impl From<AccountId> for [u8; size_of::<AccountId>()] {
+    fn from(id: AccountId) -> Self {
+        id.0.into()
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Request {
     Account(account::Request),
     Role(role::Request),
@@ -104,7 +128,7 @@ pub enum Request {
     Token(token::Request),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Response {
     Account(account::Response),
     Role(role::Response),
@@ -294,6 +318,30 @@ mod v1 {
     impl From<Response> for proto::Response {
         fn from(msg: Response) -> Self {
             proto::Response::V1(msg.into())
+        }
+    }
+}
+
+pub mod id {
+    #[cfg(feature = "tests")]
+    pub mod tests {
+        use std::sync::OnceLock;
+
+        pub(super) static GENERATOR: OnceLock<fn() -> u128> = OnceLock::new();
+
+        pub fn init_generator(generator: fn() -> u128) {
+            GENERATOR.get_or_init(|| generator);
+        }
+    }
+
+    pub(super) fn id_generator() -> u128 {
+        #[cfg(not(feature = "tests"))]
+        {
+            uuid::Uuid::new_v4().as_u128()
+        }
+        #[cfg(feature = "tests")]
+        {
+            tests::GENERATOR.get().expect("generator must be set")()
         }
     }
 }

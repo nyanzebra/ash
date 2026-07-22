@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, Permissions, set_permissions},
+    fs::{Permissions, set_permissions},
     os::unix::fs::PermissionsExt as _,
     path::PathBuf,
 };
@@ -13,46 +13,20 @@ use time::{Duration, OffsetDateTime};
 
 mod store;
 pub(crate) use store::Store;
+use tokio::fs::{create_dir_all, read_dir, read_to_string, remove_file, write};
 
 use crate::Error;
 
-const SECRET_DIR: &str = "/var/lib/ash-auth/ca";
-const SECRET_DIR_ROLES: &str = "/var/lib/ash-auth/ca/roles";
-const CERT_DIR: &str = "/etc/ash-auth/certs";
-const CERT_DIR_ROLES: &str = "/etc/ash-auth/certs/roles";
+#[cfg(not(test))]
+const ROOT: &str = "/";
+#[cfg(test)]
+pub const ROOT: &str = "test";
+const SECRET_DIR: &str = "var/lib/ash-auth/ca";
+const SECRET_DIR_ROLES: &str = "var/lib/ash-auth/ca/roles";
+const CERT_DIR: &str = "etc/ash-auth/certs";
+const CERT_DIR_ROLES: &str = "etc/ash-auth/certs/roles";
 
-pub(crate) fn intermediates() -> crate::Result<Vec<IntermediateCA>> {
-    let cert_entries = match fs::read_dir(CERT_DIR_ROLES) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(e) => return Err(e.into()),
-    };
-
-    Ok(cert_entries
-        .filter_map(|entry| {
-            let cert_path = entry.ok()?.path();
-
-            let role = cert_path
-                .file_name()
-                .and_then(|n| n.to_str())?
-                .strip_suffix(".crt")?
-                .to_owned();
-
-            let key_path = PathBuf::from(SECRET_DIR_ROLES).join(format!("{}.pem", role));
-
-            if !key_path.exists() {
-                log::warn!("cert found for role '{role}' but no matching key at {key_path:?}");
-                return None;
-            }
-
-            PermanentCA::load(cert_path, key_path)
-                .map_err(|e| log::error!("failed to load CA for role '{role}': {e}"))
-                .ok()
-                .map(|ca| IntermediateCA { ca, role })
-        })
-        .collect())
-}
-
+#[derive(Debug)]
 pub(crate) struct CA {
     issuer: Issuer<'static, KeyPair>,
     cert_pem: String,
@@ -84,6 +58,7 @@ impl CA {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct PermanentCA {
     ca: CA,
     key_path: PathBuf,
@@ -91,15 +66,15 @@ pub(crate) struct PermanentCA {
 }
 
 impl PermanentCA {
-    fn delete(&self) -> crate::Result<()> {
-        fs::remove_file(&self.key_path)?;
-        fs::remove_file(&self.cert_path)?;
+    async fn delete(&self) -> crate::Result<()> {
+        remove_file(&self.key_path).await?;
+        remove_file(&self.cert_path).await?;
         Ok(())
     }
 
-    fn load(key_path: PathBuf, cert_path: PathBuf) -> crate::Result<Self> {
-        let cert_pem = fs::read_to_string(&cert_path)?;
-        let key_pem = fs::read_to_string(&key_path)?;
+    async fn load(key_path: PathBuf, cert_path: PathBuf) -> crate::Result<Self> {
+        let cert_pem = read_to_string(&cert_path).await?;
+        let key_pem = read_to_string(&key_path).await?;
 
         let key_pair = KeyPair::from_pem(&key_pem)?;
         let issuer = Issuer::from_ca_cert_pem(&cert_pem, key_pair)?;
@@ -111,18 +86,31 @@ impl PermanentCA {
         })
     }
 
-    fn save(&self) -> crate::Result<()> {
+    async fn save(&self) -> crate::Result<()> {
         if let Some(parent) = self.cert_path.parent() {
-            fs::create_dir_all(parent)?;
+            create_dir_all(parent).await.inspect_err(|err| {
+                log::error!("unable to create parent directory '{parent:?}': {err}")
+            })?;
 
-            fs::write(&self.cert_path, &self.ca.cert_pem)?;
-            set_permissions(&self.cert_path, Permissions::from_mode(0o644))?;
+            write(&self.cert_path, &self.ca.cert_pem)
+                .await
+                .inspect_err(|err| {
+                    log::error!("unable to save certificate '{:?}': {err}", self.cert_path)
+                })?;
+            set_permissions(&self.cert_path, Permissions::from_mode(0o644)).inspect_err(|err| {
+                log::error!("unable to set permissions on '{:?}': {err}", self.cert_path)
+            })?;
         }
 
         if let Some(parent) = self.key_path.parent() {
-            fs::create_dir_all(parent)?;
-            fs::write(&self.key_path, self.ca.issuer.key().serialize_pem())?;
-            set_permissions(&self.key_path, Permissions::from_mode(0o600))?;
+            create_dir_all(parent)
+                .await
+                .inspect_err(|err| log::error!("unable to create parent directory: {err}"))?;
+            write(&self.key_path, self.ca.issuer.key().serialize_pem())
+                .await
+                .inspect_err(|err| log::error!("unable to save key: {err}"))?;
+            set_permissions(&self.key_path, Permissions::from_mode(0o600))
+                .inspect_err(|err| log::error!("unable to set permissions: {err}"))?;
         }
 
         Ok(())
@@ -139,34 +127,19 @@ impl PermanentCA {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct RootCA {
     ca: PermanentCA,
 }
 
 impl RootCA {
-    fn root_secret() -> PathBuf {
-        PathBuf::from(SECRET_DIR).join("root.key")
-    }
-
-    fn root_cert() -> PathBuf {
-        PathBuf::from(CERT_DIR).join("root.crt")
-    }
-
-    fn intermediate_secret(role: &str) -> PathBuf {
-        PathBuf::from(SECRET_DIR).join(format!("{}.key", role))
-    }
-
-    fn intermediate_cert(role: &str) -> PathBuf {
-        PathBuf::from(CERT_DIR).join(format!("{}.crt", role))
-    }
-
-    pub(crate) fn load() -> crate::Result<Self> {
-        let ca = PermanentCA::load(Self::root_cert(), Self::root_secret())?;
+    pub(crate) async fn load() -> crate::Result<Self> {
+        let ca = PermanentCA::load(root_cert(), root_secret()).await?;
         Ok(Self { ca })
     }
 
-    pub(crate) fn save(&self) -> crate::Result<()> {
-        self.ca.save()
+    pub(crate) async fn save(&self) -> crate::Result<()> {
+        self.ca.save().await
     }
 
     pub(crate) fn generate() -> crate::Result<Self> {
@@ -184,11 +157,11 @@ impl RootCA {
         let ca = CA::generate(params)?;
         let permanent_ca = PermanentCA {
             ca,
-            key_path: Self::root_secret(),
-            cert_path: Self::root_cert(),
+            key_path: root_secret(),
+            cert_path: root_cert(),
         };
 
-        tracing::info!("root CA generated (ML-DSA-65)");
+        log::info!("root CA generated (ML-DSA-65) {:?}", permanent_ca);
 
         Ok(Self { ca: permanent_ca })
     }
@@ -211,8 +184,8 @@ impl RootCA {
         let ca = self.ca.sign(params)?;
         let permanent_ca = PermanentCA {
             ca,
-            key_path: Self::intermediate_secret(role),
-            cert_path: Self::intermediate_cert(role),
+            key_path: intermediate_secret(role),
+            cert_path: intermediate_cert(role),
         };
 
         log::info!("intermediate CA generated (ML-DSA-44)");
@@ -223,22 +196,23 @@ impl RootCA {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct IntermediateCA {
     ca: PermanentCA,
     role: String,
 }
 
 impl IntermediateCA {
-    pub(crate) fn delete(&self) -> crate::Result<()> {
-        self.ca.delete()
+    pub(crate) async fn delete(&self) -> crate::Result<()> {
+        self.ca.delete().await
     }
 
     pub(crate) fn role(&self) -> &str {
         &self.role
     }
 
-    pub(crate) fn save(&self) -> crate::Result<()> {
-        self.ca.save()
+    pub(crate) async fn save(&self) -> crate::Result<()> {
+        self.ca.save().await
     }
 
     pub(crate) fn session(
@@ -264,4 +238,78 @@ impl IntermediateCA {
 
         self.ca.signed_by(csr)
     }
+}
+
+fn secret_dir() -> PathBuf {
+    PathBuf::from(ROOT).join(SECRET_DIR)
+}
+
+fn secret_dir_roles() -> PathBuf {
+    PathBuf::from(ROOT).join(SECRET_DIR_ROLES)
+}
+
+fn cert_dir() -> PathBuf {
+    PathBuf::from(ROOT).join(CERT_DIR)
+}
+
+fn cert_dir_roles() -> PathBuf {
+    PathBuf::from(ROOT).join(CERT_DIR_ROLES)
+}
+
+async fn intermediates() -> crate::Result<Vec<IntermediateCA>> {
+    let mut cert_entries = match read_dir(cert_dir_roles()).await {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e.into()),
+    };
+
+    let mut res = vec![];
+
+    while let Some(entry) = cert_entries.next_entry().await? {
+        let cert_path = entry.path();
+
+        if let Some(role) = cert_path
+            .clone()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".crt"))
+        {
+            let key_path = secret_dir_roles().join(format!("{}.pem", role));
+
+            if !key_path.exists() {
+                log::warn!("cert found for role '{role}' but no matching key at {key_path:?}");
+            } else {
+                let ca = PermanentCA::load(cert_path, key_path)
+                    .await
+                    .map_err(|e| log::error!("failed to load CA for role '{role}': {e}"))
+                    .ok()
+                    .map(|ca| IntermediateCA {
+                        ca,
+                        role: role.to_owned(),
+                    });
+
+                if let Some(ca) = ca {
+                    res.push(ca);
+                }
+            }
+        }
+    }
+
+    Ok(res)
+}
+
+fn root_secret() -> PathBuf {
+    secret_dir().join("root.key")
+}
+
+fn root_cert() -> PathBuf {
+    cert_dir().join("root.crt")
+}
+
+fn intermediate_secret(role: &str) -> PathBuf {
+    secret_dir().join(format!("{}.key", role))
+}
+
+fn intermediate_cert(role: &str) -> PathBuf {
+    cert_dir().join(format!("{}.crt", role))
 }

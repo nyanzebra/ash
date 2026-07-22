@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 use api::{
     AccountId, Cert, PublicKey, Role, Token, Ttl,
@@ -29,9 +32,9 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    pub(crate) fn new() -> crate::Result<Self> {
-        let accounts = Accounts::new()?;
-        let cas = ca::Store::new()?;
+    pub(crate) async fn new(db_path: impl AsRef<Path>) -> crate::Result<Self> {
+        let accounts = Accounts::new(db_path)?;
+        let cas = ca::Store::new().await?;
         let sessions = Sessions::default();
         let tokens = Tokens::new()?;
 
@@ -48,13 +51,13 @@ impl Store {
 }
 
 impl Store {
-    pub(crate) fn upsert_account(&mut self, account: Account) -> crate::Result<AccountId> {
+    pub(crate) async fn upsert_account(&mut self, account: Account) -> crate::Result<AccountId> {
         let roles = account.roles.clone();
         let account_id = self.accounts.upsert(account)?;
 
         for role in roles {
             if self.cas.get(&role).is_none() {
-                self.cas.add(role)?;
+                self.cas.add(role).await?;
             }
         }
 
@@ -62,7 +65,7 @@ impl Store {
     }
 
     pub(crate) fn get_account(&self, id: AccountId) -> crate::Result<Account> {
-        self.accounts.get(&id)
+        self.accounts.get(id)
     }
 
     pub(crate) fn remove_account(
@@ -74,7 +77,7 @@ impl Store {
         Ok(sessions)
     }
 
-    pub(crate) fn add_account_roles(
+    pub(crate) async fn add_account_roles(
         &mut self,
         account_id: AccountId,
         roles: &[Role],
@@ -84,7 +87,7 @@ impl Store {
         // Ensure an intermediate CA exists for each role
         for role in roles {
             if self.cas.get(role).is_none() {
-                self.cas.add(role.clone())?;
+                self.cas.add(role.clone()).await?;
             }
         }
 
@@ -110,7 +113,7 @@ impl Store {
         ttl: Ttl,
     ) -> crate::Result<Token> {
         // First check if the account has the role
-        if !self.accounts.get(&account_id)?.roles.contains(&role) {
+        if !self.accounts.get(account_id)?.roles.contains(&role) {
             return Err(crate::Error::AccountNoRole(account_id, role));
         }
         let token = self.tokens.generate(ttl);
@@ -176,12 +179,12 @@ impl Store {
 }
 
 impl Store {
-    pub(crate) fn add_role(&mut self, role: Role) -> crate::Result<()> {
-        self.cas.add(role)
+    pub(crate) async fn add_role(&mut self, role: Role) -> crate::Result<()> {
+        self.cas.add(role).await
     }
 
-    pub(crate) fn remove_role(&mut self, role: &Role) -> crate::Result<Vec<SessionId>> {
-        self.cas.remove(role);
+    pub(crate) async fn remove_role(&mut self, role: &Role) -> crate::Result<Vec<SessionId>> {
+        self.cas.remove(role).await;
 
         let mut sessions = vec![];
         let account_ids = self.accounts.remove_role_from_accounts(role)?;

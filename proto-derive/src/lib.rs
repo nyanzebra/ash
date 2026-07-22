@@ -169,8 +169,9 @@ mod decode {
     /// Generates one match arm of `match discriminant` inside `decode`.
     ///
     ///   Unit:    `0 => Ok(Foo::Bar)`
-    ///   Named:   `0 => { let x = Decode::decode(reader)?; Ok(Foo::Bar { x }) }`
-    ///   Unnamed: `0 => { let f0 = Decode::decode(reader)?; Ok(Foo::Bar(f0)) }`
+    ///   Named:   `0 => { let x = Decode::decode(reader)?; Ok(Foo::Bar { x })
+    /// }`   Unnamed: `0 => { let f0 = Decode::decode(reader)?;
+    /// Ok(Foo::Bar(f0)) }`
     pub(crate) fn enum_decode_arm(
         enum_name: &syn::Ident,
         variant: &syn::Ident,
@@ -259,8 +260,9 @@ mod encode {
     /// Generates one match arm of `match self` inside `encode`.
     ///
     ///   Unit:    `Foo::Bar        => { total += (0u8).encode(writer)?; }`
-    ///   Named:   `Foo::Bar { x } => { total += (0u8).encode(writer)?; total += x.encode(writer)?; }`
-    ///   Unnamed: `Foo::Bar(f0)   => { total += (0u8).encode(writer)?; total += f0.encode(writer)?; }`
+    ///   Named:   `Foo::Bar { x } => { total += (0u8).encode(writer)?; total +=
+    /// x.encode(writer)?; }`   Unnamed: `Foo::Bar(f0)   => { total +=
+    /// (0u8).encode(writer)?; total += f0.encode(writer)?; }`
     pub(crate) fn enum_encode_arm(
         enum_name: &syn::Ident,
         variant: &syn::Ident,

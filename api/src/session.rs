@@ -11,13 +11,17 @@ impl SessionId {
     pub fn generate() -> Self {
         Self(Id::generate())
     }
+}
 
-    pub fn to_bytes(&self) -> [u8; size_of::<Self>()] {
-        self.0.to_bytes()
+impl From<SessionId> for [u8; size_of::<SessionId>()] {
+    fn from(id: SessionId) -> Self {
+        id.0.into()
     }
+}
 
-    pub fn from_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
-        Self(Id::from_bytes(bytes))
+impl From<[u8; size_of::<SessionId>()]> for SessionId {
+    fn from(bytes: [u8; size_of::<SessionId>()]) -> Self {
+        Self(Id::from(bytes))
     }
 }
 
@@ -27,7 +31,7 @@ impl Display for SessionId {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Session {
     pub id: SessionId,
     pub role: Role,
@@ -35,51 +39,51 @@ pub struct Session {
     pub ttl: Ttl,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Auth {
     pub correlation_id: CorrelationId,
     pub token: Token,
     pub public_key: PublicKey,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AuthAck {
     pub correlation_id: CorrelationId,
     pub result: super::Result<Session>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Get {
     pub correlation_id: CorrelationId,
     pub account_id: AccountId,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GetAck {
     pub correlation_id: CorrelationId,
     pub result: super::Result<Vec<Session>>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Revoke {
     pub correlation_id: CorrelationId,
     pub session_id: SessionId,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RevokeAck {
     pub correlation_id: CorrelationId,
     pub result: super::Result<()>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Request {
     Auth(Auth),
     Get(Get),
     Revoke(Revoke),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Response {
     AuthAck(AuthAck),
     GetAck(GetAck),

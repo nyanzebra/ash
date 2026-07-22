@@ -7,7 +7,7 @@ use api::{Reason, Request, Response, account, role, session, token};
 use daemon::Daemon;
 
 use clap::Parser as _;
-use log::error;
+use log::{error, warn};
 use proto::{Decode as _, Encode as _};
 
 mod accounts;
@@ -46,7 +46,9 @@ async fn main() -> anyhow::Result<()> {
             daemon.uninstall()?;
         }
         Args::Start => {
-            let store = Arc::new(Mutex::new(Store::new()?));
+            let store = Arc::new(Mutex::new(
+                Store::new("/var/lib/ash-auth/.fjall_data").await?,
+            ));
 
             let listener = UnixListener::bind("/run/ash-auth/authd.sock")?;
 
@@ -79,7 +81,15 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     loop {
-        let response = match Request::from(proto::Request::decode(&mut reader).await?) {
+        let request = match proto::Request::decode(&mut reader).await {
+            Ok(request) => request,
+            Err(proto::Error::IO(err)) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
+                warn!("connection terminated");
+                return Ok(());
+            }
+            Err(err) => anyhow::bail!("{}", err),
+        };
+        let response = match Request::from(request) {
             Request::Account(request) => match request {
                 account::Request::Add(account::Add {
                     correlation_id,
@@ -89,6 +99,7 @@ where
                         .lock()
                         .await
                         .upsert_account(account)
+                        .await
                         .map_err(|e| Reason::new(format!("{}", e)));
                     Response::Account(account::Response::AddAck(account::AddAck {
                         correlation_id,
@@ -104,6 +115,7 @@ where
                         .lock()
                         .await
                         .add_account_roles(account_id, &roles)
+                        .await
                         .map_err(|e| Reason::new(format!("{}", e)));
                     Response::Account(account::Response::AddRolesAck(account::AddRolesAck {
                         correlation_id,
@@ -158,6 +170,7 @@ where
                         .lock()
                         .await
                         .add_role(role)
+                        .await
                         .map_err(|e| Reason::new(format!("{}", e)));
                     Response::Role(role::Response::AddAck(role::AddAck {
                         correlation_id,
@@ -172,6 +185,7 @@ where
                         .lock()
                         .await
                         .remove_role(&role)
+                        .await
                         .map_err(|e| Reason::new(format!("{}", e)));
                     Response::Role(role::Response::RemoveAck(role::RemoveAck {
                         correlation_id,
@@ -250,54 +264,141 @@ where
 
 #[cfg(test)]
 mod tests {
-    use api::{CorrelationId, Role, account::Account};
-    use tokio::sync::mpsc::channel;
+
+    use std::{
+        env::set_current_dir,
+        sync::{
+            Once,
+            atomic::{AtomicU64, Ordering},
+        },
+    };
+
+    use api::{AccountId, CorrelationId, Role, account::Account};
+    use tokio::fs::create_dir_all;
 
     use super::*;
 
-    #[tokio::test]
-    async fn accounts() -> anyhow::Result<()> {
-        let store = Arc::new(Mutex::new(Store::new()?));
+    static LOG_INIT: Once = Once::new();
 
-        let (mut reader, mut writer) = tokio::io::duplex(1024);
-        let requests = [Request::Account(api::account::Request::Add(
+    #[tokio::test]
+    async fn accounts_add() -> anyhow::Result<()> {
+        let requests = vec![Request::Account(api::account::Request::Add(
             api::account::Add {
-                correlation_id: CorrelationId::generate(),
+                correlation_id: CorrelationId::from(1),
                 account: Account {
                     email: "cats@gmail.com".to_string(),
                     roles: vec![Role::from("admin")],
                 },
             },
         ))];
+        let responses = run(&requests).await?;
 
-        for request in requests {
-            proto::Request::from(request).encode(&mut writer).await?;
+        assert_eq!(
+            responses,
+            [api::Response::Account(api::account::Response::AddAck(
+                api::account::AddAck {
+                    correlation_id: CorrelationId::from(1),
+                    result: Ok(AccountId::from(1)),
+                },
+            ))]
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn accounts_update() -> anyhow::Result<()> {
+        let requests = vec![
+            Request::Account(api::account::Request::Add(api::account::Add {
+                correlation_id: CorrelationId::from(1),
+                account: Account {
+                    email: "cats@gmail.com".to_string(),
+                    roles: vec![Role::from("admin")],
+                },
+            })),
+            Request::Account(api::account::Request::Add(api::account::Add {
+                correlation_id: CorrelationId::from(2),
+                account: Account {
+                    email: "cats@gmail.com".to_string(),
+                    roles: vec![Role::from("admin"), Role::from("test")],
+                },
+            })),
+        ];
+        let responses = run(&requests).await?;
+
+        assert_eq!(
+            responses,
+            [
+                api::Response::Account(api::account::Response::AddAck(api::account::AddAck {
+                    correlation_id: CorrelationId::from(1),
+                    result: Ok(AccountId::from(1)),
+                })),
+                api::Response::Account(api::account::Response::AddAck(api::account::AddAck {
+                    correlation_id: CorrelationId::from(2),
+                    result: Ok(AccountId::from(1)),
+                })),
+            ]
+        );
+
+        Ok(())
+    }
+
+    async fn run(requests: &[Request]) -> anyhow::Result<Vec<Response>> {
+        LOG_INIT.call_once(|| {
+            env_logger::init();
+        });
+
+        static COUNTER: AtomicU64 = AtomicU64::new(1);
+        fn generator() -> u128 {
+            let val = COUNTER.fetch_add(1, Ordering::SeqCst);
+            val as u128
         }
 
+        api::id::tests::init_generator(generator);
+
+        let temp_dir = tempfile::tempdir()?;
+        println!("temp_dir: {:?}", temp_dir.path());
+
+        create_dir_all(temp_dir.path().join(ca::ROOT)).await?;
+
+        set_current_dir(temp_dir.path().join(ca::ROOT))?;
+        println!("current_dir: {:?}", std::env::current_dir()?);
+
+        let store = Arc::new(Mutex::new(Store::new(temp_dir.path()).await?));
+        println!("store created");
+        let (request_reader, mut request_writer) = tokio::io::duplex(1024);
+        let (mut response_reader, response_writer) = tokio::io::duplex(1024);
+
         {
-            let reader = reader.clone();
+            let requests = requests.iter().map(|x| x.clone()).collect::<Vec<_>>();
+            tokio::spawn(async move {
+                for request in requests {
+                    _ = proto::Request::from(request)
+                        .encode(&mut request_writer)
+                        .await
+                        .inspect_err(|err| error!("'{err:?}'"));
+                }
+            });
+        }
+
+        println!("requests queued");
+
+        {
             tokio::spawn(async move {
                 // Expect a broken pipe since we just terminate the
                 // stream.
-                //
-                // NOTE:
-                // reader and writer are reversed for testing output of each.
-                _ = handle(store, writer, reader)
+                _ = handle(store, request_reader, response_writer)
                     .await
                     .inspect_err(|err| error!("'{err:?}'"));
             });
         }
 
+        println!("waiting for responses");
         let mut responses = vec![];
-        while let Ok(response) = proto::Response::decode(&mut reader).await {
-            responses.push(response);
+        while let Ok(response) = proto::Response::decode(&mut response_reader).await {
+            responses.push(api::Response::from(response));
         }
 
-        Ok(())
-    }
-
-    fn stream() -> (tokio_util::io::StreamReader, tokio_util::io::StreamWriter) {
-        let (tx, rx) = channel(10);
-        (StreamReader::new(rx), StreamWriter::new(tx))
+        Ok(responses)
     }
 }

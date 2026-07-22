@@ -6,69 +6,69 @@ pub struct Account {
     pub roles: Vec<Role>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Add {
     pub correlation_id: CorrelationId,
     pub account: Account,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AddAck {
     pub correlation_id: CorrelationId,
     pub result: crate::Result<AccountId>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Get {
     pub correlation_id: CorrelationId,
     pub id: AccountId,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GetAck {
     pub correlation_id: CorrelationId,
     pub result: crate::Result<Account>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Remove {
     pub correlation_id: CorrelationId,
     pub id: AccountId,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RemoveAck {
     pub correlation_id: CorrelationId,
     pub result: crate::Result<Vec<SessionId>>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AddRoles {
     pub correlation_id: CorrelationId,
     pub account_id: AccountId,
     pub roles: Vec<Role>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AddRolesAck {
     pub correlation_id: CorrelationId,
     pub result: super::Result<()>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RemoveRoles {
     pub correlation_id: CorrelationId,
     pub account_id: AccountId,
     pub roles: Vec<Role>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RemoveRolesAck {
     pub correlation_id: CorrelationId,
     pub result: super::Result<Vec<SessionId>>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Request {
     Add(Add),
     AddRoles(AddRoles),
@@ -77,7 +77,7 @@ pub enum Request {
     RemoveRoles(RemoveRoles),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Response {
     AddAck(AddAck),
     AddRolesAck(AddRolesAck),

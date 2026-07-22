@@ -13,7 +13,7 @@ network-types = { workspace = true }
 common = { path = "../common" }
 
 [build-dependencies]
-which = { version = "8.0.0", default-features = false, features = ["real-sys"] }
+which = { version = "8.0.4", default-features = false, features = ["real-sys"] }
 
 [[bin]]
 name = "cgroup-skb-egress"

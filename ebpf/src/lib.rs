@@ -9,7 +9,7 @@ use cgroups::interface::v2::Cgroup;
 use aya::{
     Ebpf, include_bytes_aligned,
     programs::{
-        CgroupAttachMode, CgroupSkb, CgroupSkbAttachType, Xdp, XdpFlags,
+        CgroupAttachMode, CgroupSkb, CgroupSkbAttachType, Xdp, XdpMode,
         cgroup_skb::CgroupSkbLinkId, xdp::XdpLinkId,
     },
 };
@@ -49,7 +49,7 @@ impl NetworkFilter {
     }
 
     pub fn attach(&mut self, interface: &str) -> Result<()> {
-        let link = self.program()?.attach(interface, XdpFlags::default())?;
+        let link = self.program()?.attach(interface, XdpMode::Default)?;
         self.interfaces.insert(interface.to_string(), link);
         Ok(())
     }
@@ -166,7 +166,7 @@ impl CgroupSkbEgress {
     }
 
     pub fn attach(&mut self, cgroup: Cgroup) -> Result<()> {
-        let cgroup_file = File::open(&cgroup.path())?;
+        let cgroup_file = File::open(cgroup.path())?;
 
         let link = self.program()?.attach(
             &cgroup_file,

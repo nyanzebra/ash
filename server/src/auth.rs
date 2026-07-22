@@ -8,7 +8,7 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 
-pub(crate) async fn run<'a, A>(addr: A, acceptor: TlsAcceptor) -> anyhow::Result<()>
+pub(crate) async fn run<A>(addr: A, acceptor: TlsAcceptor) -> anyhow::Result<()>
 where
     A: ToSocketAddrs,
 {

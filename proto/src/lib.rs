@@ -7,13 +7,13 @@ mod error;
 pub use error::{Error, Result};
 
 pub trait Encode {
-    async fn encode<W>(&self, writer: &mut W) -> Result<usize>
+    fn encode<W>(&self, writer: &mut W) -> impl Future<Output = Result<usize>>
     where
         W: AsyncWrite + Unpin;
 }
 
 pub trait Decode {
-    async fn decode<R>(reader: &mut R) -> Result<Self>
+    fn decode<R>(reader: &mut R) -> impl Future<Output = Result<Self>>
     where
         Self: Sized,
         R: AsyncRead + Unpin;

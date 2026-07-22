@@ -24,7 +24,7 @@ const CGROUP_BASE: &str = "/sys/fs/cgroup/ash";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cgroup<'a> {
-    name: Cow<'a, String>,
+    name: Cow<'a, str>,
 }
 
 // https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html
@@ -258,14 +258,14 @@ impl Cgroup<'_> {
                         HugetlbLimit::Max => {
                             create_full_cgroup_path_and_write(
                                 name,
-                                &format!("hugetlb.{}.max", page_size),
+                                format!("hugetlb.{}.max", page_size),
                                 "max",
                             )?;
                         }
                         HugetlbLimit::Value(qty) => {
                             create_full_cgroup_path_and_write(
                                 name,
-                                &format!("hugetlb.{}.max", page_size),
+                                format!("hugetlb.{}.max", page_size),
                                 qty,
                             )?;
                         }
@@ -277,7 +277,7 @@ impl Cgroup<'_> {
         // Mark all controllers we configured as enabled in subtree_control
         create_full_file_path_and_write(
             PathBuf::from(name).join("cgroup.subtree_control"),
-            &subtree_control.join(" "),
+            subtree_control.join(" "),
         )?;
 
         Ok(Cgroup {
@@ -307,7 +307,7 @@ fn create_cgroup<P>(pid: pid_t, name: P) -> crate::Result<()>
 where
     P: AsRef<Path>,
 {
-    create_full_file_path_and_write(name.as_ref().join("cgroup.procs"), &pid.to_string())?;
+    create_full_file_path_and_write(name.as_ref().join("cgroup.procs"), pid.to_string())?;
     Ok(())
 }
 

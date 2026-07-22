@@ -1,4 +1,4 @@
-use std::{fmt::Display, ops::Range};
+use std::{fmt::Display, ops::Range, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
@@ -178,8 +178,30 @@ impl<'de> Deserialize<'de> for MemRanges {
 }
 
 impl CpuRanges {
+    /// Create CpuRanges from individual CPU IDs
+    pub fn from_cpus(cpus: &[u8]) -> Self {
+        let ranges = cpus.iter().map(|&cpu| cpu..(cpu + 1)).collect();
+        Self(ranges)
+    }
+}
+
+impl From<Range<u8>> for CpuRanges {
+    fn from(range: Range<u8>) -> Self {
+        Self(vec![range])
+    }
+}
+
+impl From<Vec<Range<u8>>> for CpuRanges {
+    fn from(ranges: Vec<Range<u8>>) -> Self {
+        Self(ranges)
+    }
+}
+
+impl FromStr for CpuRanges {
+    type Err = Box<dyn std::error::Error>;
+
     /// Create CpuRanges from a comma-separated string (e.g., "0-3,6,8-10")
-    pub fn from_str(s: &str) -> Result<Self, Box<dyn std::error::Error>> {
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         let mut ranges = Vec::new();
         for part in s.split(',') {
             let part = part.trim();
@@ -197,22 +219,33 @@ impl CpuRanges {
         }
         Ok(Self(ranges))
     }
-
-    /// Create CpuRanges from individual CPU IDs
-    pub fn from_cpus(cpus: &[u8]) -> Self {
-        let ranges = cpus.iter().map(|&cpu| cpu..(cpu + 1)).collect();
-        Self(ranges)
-    }
-
-    /// Create CpuRanges from a single range
-    pub fn from_range(start: u8, end: u8) -> Self {
-        Self(vec![start..(end + 1)])
-    }
 }
 
 impl MemRanges {
+    /// Create MemRanges from individual memory node IDs
+    pub fn from_nodes(nodes: &[u8]) -> Self {
+        let ranges = nodes.iter().map(|&node| node..(node + 1)).collect();
+        Self(ranges)
+    }
+}
+
+impl From<Range<u8>> for MemRanges {
+    fn from(range: Range<u8>) -> Self {
+        Self(vec![range])
+    }
+}
+
+impl From<Vec<Range<u8>>> for MemRanges {
+    fn from(ranges: Vec<Range<u8>>) -> Self {
+        Self(ranges)
+    }
+}
+
+impl FromStr for MemRanges {
+    type Err = Box<dyn std::error::Error>;
+
     /// Create MemRanges from a comma-separated string (e.g., "0-1,3")
-    pub fn from_str(s: &str) -> Result<Self, Box<dyn std::error::Error>> {
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         let mut ranges = Vec::new();
         for part in s.split(',') {
             let part = part.trim();
@@ -229,17 +262,6 @@ impl MemRanges {
             }
         }
         Ok(Self(ranges))
-    }
-
-    /// Create MemRanges from individual memory node IDs
-    pub fn from_nodes(nodes: &[u8]) -> Self {
-        let ranges = nodes.iter().map(|&node| node..(node + 1)).collect();
-        Self(ranges)
-    }
-
-    /// Create MemRanges from a single range
-    pub fn from_range(start: u8, end: u8) -> Self {
-        Self(vec![start..(end + 1)])
     }
 }
 
@@ -293,7 +315,7 @@ mod tests {
 
     #[test]
     fn test_from_range() {
-        let ranges = CpuRanges::from_range(1, 4);
+        let ranges = CpuRanges::from(1..4);
         let serialized = serde_json::to_string(&ranges).unwrap();
         assert_eq!(serialized, "\"1-4\"");
     }

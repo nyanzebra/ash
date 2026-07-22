@@ -10,10 +10,11 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    pub(crate) fn new() -> crate::Result<Self> {
-        match RootCA::load() {
+    pub(crate) async fn new() -> crate::Result<Self> {
+        match RootCA::load().await {
             Ok(root) => {
                 let roles = intermediates()
+                    .await
                     .inspect_err(|err| {
                         log::debug!("unable to load intermediate CAs due to '{err}'")
                     })
@@ -25,8 +26,11 @@ impl Store {
             }
             Err(err) => {
                 log::debug!("unable to load root CA due to '{err}', generating");
-                let root = RootCA::generate()?;
-                root.save()?;
+                let root = RootCA::generate()
+                    .inspect_err(|err| log::error!("unable to generate root CA: {err}"))?;
+                root.save()
+                    .await
+                    .inspect_err(|err| log::error!("unable to save root CA: {err}"))?;
                 Ok(Self {
                     root,
                     roles: Default::default(),
@@ -35,9 +39,9 @@ impl Store {
         }
     }
 
-    pub(crate) fn add(&mut self, role: Role) -> crate::Result<()> {
+    pub(crate) async fn add(&mut self, role: Role) -> crate::Result<()> {
         let ca = self.root.intermediate(role.as_ref())?;
-        ca.save()?;
+        ca.save().await?;
         self.roles.insert(role, ca);
         Ok(())
     }
@@ -46,9 +50,9 @@ impl Store {
         self.roles.get(role)
     }
 
-    pub(crate) fn remove(&mut self, role: &Role) {
+    pub(crate) async fn remove(&mut self, role: &Role) {
         if let Some(ca) = self.roles.remove(role)
-            && let Err(err) = ca.delete()
+            && let Err(err) = ca.delete().await
         {
             log::error!("unable to delete CA for role '{role}': {err}");
         }

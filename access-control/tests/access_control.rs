@@ -37,12 +37,12 @@ fn current_user() -> String {
 }
 
 fn current_group() -> String {
-    if let Ok(output) = Command::new("id").arg("-gn").output() {
-        if output.status.success() {
-            let group = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !group.is_empty() {
-                return group;
-            }
+    if let Ok(output) = Command::new("id").arg("-gn").output()
+        && output.status.success()
+    {
+        let group = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !group.is_empty() {
+            return group;
         }
     }
     std::env::var("USER").unwrap_or_else(|_| "root".to_string())
@@ -61,8 +61,7 @@ fn test_set_perms_allows_user_read() {
             name: user.clone(),
             perms: Perm::READ,
             flags: None::<Flag>,
-        })]
-        .into_iter(),
+        })],
     )
     .unwrap();
 
@@ -90,8 +89,7 @@ fn test_set_perms_denies_user_read() {
             name: user.clone(),
             perms: Perm::READ,
             flags: None::<Flag>,
-        })]
-        .into_iter(),
+        })],
     )
     .unwrap();
 
@@ -120,8 +118,7 @@ fn test_group_write_and_get_perms_filtering() {
             name: group.clone(),
             perms: Perm::WRITE,
             flags: None::<Flag>,
-        })]
-        .into_iter(),
+        })],
     )
     .unwrap();
 

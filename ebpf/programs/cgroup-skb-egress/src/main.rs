@@ -1,6 +1,8 @@
 #![no_std]
 #![no_main]
 
+use core::mem::transmute;
+
 use aya_ebpf::{
     bindings::sk_action::{SK_DROP, SK_PASS},
     macros::cgroup_skb,
@@ -38,24 +40,25 @@ fn try_firewall(ctx: &SkBuffContext) -> Result<u32, i64> {
             let source_address = unsafe { (*ipv4_header).src_addr() };
             let destination_address = unsafe { (*ipv4_header).dst_addr() };
 
-            let (source_port, destination_port) = match unsafe { (*ipv4_header).proto } {
-                IpProto::Tcp => {
-                    let mut buffer = [0; TcpHdr::LEN];
-                    ctx.load_bytes(EthHdr::LEN + Ipv4Hdr::LEN, &mut buffer)?;
-                    let tcp_header: *const TcpHdr = buffer.as_ptr() as *const TcpHdr;
-                    (
-                        u16::from_be_bytes(unsafe { (*tcp_header).source }),
-                        u16::from_be_bytes(unsafe { (*tcp_header).dest }),
-                    )
-                }
-                IpProto::Udp => {
-                    let mut buffer = [0; UdpHdr::LEN];
-                    ctx.load_bytes(EthHdr::LEN + Ipv4Hdr::LEN, &mut buffer)?;
-                    let udp_header: *const UdpHdr = buffer.as_ptr() as *const UdpHdr;
-                    unsafe { ((*udp_header).src_port(), (*udp_header).dst_port()) }
-                }
-                _ => return Ok(SK_PASS),
-            };
+            let (source_port, destination_port) =
+                match unsafe { transmute::<u8, IpProto>((*ipv4_header).proto) } {
+                    IpProto::Tcp => {
+                        let mut buffer = [0; TcpHdr::LEN];
+                        ctx.load_bytes(EthHdr::LEN + Ipv4Hdr::LEN, &mut buffer)?;
+                        let tcp_header: *const TcpHdr = buffer.as_ptr() as *const TcpHdr;
+                        (
+                            u16::from_be_bytes(unsafe { (*tcp_header).source }),
+                            u16::from_be_bytes(unsafe { (*tcp_header).dest }),
+                        )
+                    }
+                    IpProto::Udp => {
+                        let mut buffer = [0; UdpHdr::LEN];
+                        ctx.load_bytes(EthHdr::LEN + Ipv4Hdr::LEN, &mut buffer)?;
+                        let udp_header: *const UdpHdr = buffer.as_ptr() as *const UdpHdr;
+                        unsafe { ((*udp_header).src_port(), (*udp_header).dst_port()) }
+                    }
+                    _ => return Ok(SK_PASS),
+                };
 
             if firewall_should_block_ipv4(
                 ctx,
@@ -74,24 +77,25 @@ fn try_firewall(ctx: &SkBuffContext) -> Result<u32, i64> {
             let source_address = unsafe { (*ipv6_header).src_addr() };
             let destination_address = unsafe { (*ipv6_header).dst_addr() };
 
-            let (source_port, destination_port) = match unsafe { (*ipv6_header).next_hdr } {
-                IpProto::Tcp => {
-                    let mut buffer = [0; TcpHdr::LEN];
-                    ctx.load_bytes(EthHdr::LEN + Ipv6Hdr::LEN, &mut buffer)?;
-                    let tcp_header: *const TcpHdr = buffer.as_ptr() as *const TcpHdr;
-                    (
-                        u16::from_be_bytes(unsafe { (*tcp_header).source }),
-                        u16::from_be_bytes(unsafe { (*tcp_header).dest }),
-                    )
-                }
-                IpProto::Udp => {
-                    let mut buffer = [0; UdpHdr::LEN];
-                    ctx.load_bytes(EthHdr::LEN + Ipv6Hdr::LEN, &mut buffer)?;
-                    let udp_header: *const UdpHdr = buffer.as_ptr() as *const UdpHdr;
-                    unsafe { ((*udp_header).src_port(), (*udp_header).dst_port()) }
-                }
-                _ => return Ok(SK_PASS),
-            };
+            let (source_port, destination_port) =
+                match unsafe { transmute::<u8, IpProto>((*ipv6_header).next_hdr) } {
+                    IpProto::Tcp => {
+                        let mut buffer = [0; TcpHdr::LEN];
+                        ctx.load_bytes(EthHdr::LEN + Ipv6Hdr::LEN, &mut buffer)?;
+                        let tcp_header: *const TcpHdr = buffer.as_ptr() as *const TcpHdr;
+                        (
+                            u16::from_be_bytes(unsafe { (*tcp_header).source }),
+                            u16::from_be_bytes(unsafe { (*tcp_header).dest }),
+                        )
+                    }
+                    IpProto::Udp => {
+                        let mut buffer = [0; UdpHdr::LEN];
+                        ctx.load_bytes(EthHdr::LEN + Ipv6Hdr::LEN, &mut buffer)?;
+                        let udp_header: *const UdpHdr = buffer.as_ptr() as *const UdpHdr;
+                        unsafe { ((*udp_header).src_port(), (*udp_header).dst_port()) }
+                    }
+                    _ => return Ok(SK_PASS),
+                };
 
             if firewall_should_block_ipv6(
                 ctx,

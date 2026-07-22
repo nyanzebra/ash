@@ -5,8 +5,11 @@ edition.workspace = true
 authors.workspace = true
 repository.workspace = true
 
+[features]
+tests = []
+
 [dependencies]
 proto = { path = "../proto" }
 furl = { path = "../furl" }
 
-uuid = { workspace = true }
+uuid = { workspace = true,  features = ["v4", "serde"] }

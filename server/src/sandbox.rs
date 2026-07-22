@@ -25,7 +25,7 @@ impl<'a> Sandbox<'a> {
                 ebpf: ebpf::Config { network },
             } = &role;
 
-            let cgroup = Cgroup::build("test", &cgroup_config)?;
+            let cgroup = Cgroup::build("test", cgroup_config)?;
 
             let mut ingress = CgroupSkbIngress::load()?;
             let mut egress = CgroupSkbEgress::load()?;
@@ -49,9 +49,8 @@ impl<'a> Sandbox<'a> {
                     &path,
                     None,
                     permissions
-                        .into_iter()
-                        .map(|perm| perm.clone().try_into().ok())
-                        .flatten(),
+                        .iter()
+                        .flat_map(|perm| perm.clone().try_into().ok()),
                 )?;
             }
 
