@@ -7,9 +7,9 @@ pub struct CpuSet {
     /// CPU configuration
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpus: Option<Cpus>,
-    /// Memory node configuration
+    /// Memory node configuration (cpuset.mems)
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mems: Option<Mems>,
+    pub mems: Option<MemRanges>,
     /// Partition type configuration
     #[serde(skip_serializing_if = "Option::is_none")]
     pub partition: Option<PartitionType>,
@@ -23,23 +23,6 @@ pub struct Cpus {
     /// The list of exclusive CPUs (cpuset.cpus.exclusive)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exclusive: Option<CpuRanges>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub struct Mems {
-    /// The list of requested memory nodes (cpuset.mems)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mems: Option<MemRanges>,
-}
-
-impl Display for Mems {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(mems) = &self.mems {
-            write!(f, "{}", mems)
-        } else {
-            Ok(())
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

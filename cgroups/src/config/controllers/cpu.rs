@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 
 /// CPU weight
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(untagged)]
 pub enum CpuWeight {
     /// Nice cpu weight, range -20 to 19
     Nice(i8),
@@ -12,7 +11,6 @@ pub enum CpuWeight {
 
 /// CPU bandwidth limit
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(untagged)]
 pub enum CpuMax {
     /// Maximum CPU ("max")
     #[default]

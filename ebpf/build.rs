@@ -1,7 +1,8 @@
-use anyhow::{Context as _, Result};
-use aya_build::{Toolchain, build_ebpf};
 use std::env;
 use std::path::Path;
+
+use anyhow::{Context as _, Result};
+use aya_build::{Toolchain, build_ebpf};
 
 fn main() -> Result<()> {
     println!("cargo:rerun-if-changed=programs");

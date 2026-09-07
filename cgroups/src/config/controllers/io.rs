@@ -2,6 +2,8 @@ use std::fmt::Display;
 
 use serde::{Deserialize, Serialize};
 
+use crate::CountLimit;
+
 /// IO controller configuration for cgroup v2
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct IoLimits {
@@ -21,15 +23,6 @@ pub struct IoMax {
     pub devices: Vec<IoDeviceLimit>,
 }
 
-impl Display for IoMax {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for device_limit in &self.devices {
-            write!(f, "{} ", device_limit)?;
-        }
-        Ok(())
-    }
-}
-
 /// IO limits for a specific device
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct IoDeviceLimit {
@@ -37,21 +30,25 @@ pub struct IoDeviceLimit {
     pub device: String,
     /// Read bytes per second limit ("max" for unlimited)
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub rbps: Option<IoLimit>,
+    pub rbps: Option<CountLimit>,
     /// Write bytes per second limit ("max" for unlimited)
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub wbps: Option<IoLimit>,
+    pub wbps: Option<CountLimit>,
     /// Read IOPS limit ("max" for unlimited)
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub riops: Option<IoLimit>,
+    pub riops: Option<CountLimit>,
     /// Write IOPS limit ("max" for unlimited)
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub wiops: Option<IoLimit>,
+    pub wiops: Option<CountLimit>,
 }
 
 impl Display for IoDeviceLimit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}:", self.device)?;
+        // Matches the kernel's expected format for a single write to
+        // io.max, e.g. "8:16 rbps=2097152 wbps=1048576" — note no colon
+        // after the device, and each device must be written separately
+        // (io.max is a nested-keyed file, one line/write per device).
+        write!(f, "{}", self.device)?;
         if let Some(rbps) = &self.rbps {
             write!(f, " rbps={}", rbps)?;
         }
@@ -68,100 +65,27 @@ impl Display for IoDeviceLimit {
     }
 }
 
-/// IO limit value
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum IoLimit {
-    /// Specific limit value
-    Value(u64),
-    /// Unlimited
-    Max,
-}
-
-impl Display for IoLimit {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            IoLimit::Value(v) => write!(f, "{}", v),
-            IoLimit::Max => write!(f, "max"),
-        }
-    }
-}
-
-impl Serialize for IoLimit {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            IoLimit::Value(v) => serializer.serialize_u64(*v),
-            IoLimit::Max => serializer.serialize_str("max"),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for IoLimit {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        struct IoLimitVisitor;
-
-        impl<'de> serde::de::Visitor<'de> for IoLimitVisitor {
-            type Value = IoLimit;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                formatter.write_str("a u64 or the string \"max\"")
-            }
-
-            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                Ok(IoLimit::Value(value))
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                if value == "max" {
-                    Ok(IoLimit::Max)
-                } else {
-                    Err(serde::de::Error::unknown_variant(value, &["max"]))
-                }
-            }
-        }
-
-        deserializer.deserialize_any(IoLimitVisitor)
-    }
-}
-
-impl From<u64> for IoLimit {
-    fn from(value: u64) -> Self {
-        Self::Value(value)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn test_io_limit_max_serialization() {
-        let limit = IoLimit::Max;
+        let limit = CountLimit::Max;
         let serialized = serde_json::to_string(&limit).unwrap();
         assert_eq!(serialized, "\"max\"");
 
-        let deserialized: IoLimit = serde_json::from_str(&serialized).unwrap();
+        let deserialized: CountLimit = serde_json::from_str(&serialized).unwrap();
         assert_eq!(limit, deserialized);
     }
 
     #[test]
     fn test_io_limit_value_serialization() {
-        let limit = IoLimit::Value(1000000);
+        let limit = CountLimit::Value(1000000);
         let serialized = serde_json::to_string(&limit).unwrap();
         assert_eq!(serialized, "1000000");
 
-        let deserialized: IoLimit = serde_json::from_str(&serialized).unwrap();
+        let deserialized: CountLimit = serde_json::from_str(&serialized).unwrap();
         assert_eq!(limit, deserialized);
     }
 

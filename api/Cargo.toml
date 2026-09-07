@@ -2,14 +2,31 @@
 name = "api"
 version.workspace = true
 edition.workspace = true
-authors.workspace = true
 repository.workspace = true
 
-[features]
-tests = []
+[lib]
+name = "api"
 
 [dependencies]
 proto = { path = "../proto" }
-furl = { path = "../furl" }
 
-uuid = { workspace = true,  features = ["v4", "serde"] }
+derive_more = {
+  workspace = true,
+  features = ["as_ref", "constructor", "display", "from", "into"]
+}
+
+uuid = { workspace = true, features = ["serde", "v4"] }
+
+[build-dependencies]
+broto-buff = {
+  git = "https://github.com/nyanzebra/broto-buff.git",
+  branch = "main",
+  default-features = false,
+  features = ["async"]
+}
+serde = { workspace = true }
+yaml_serde = "0.10"
+
+
+[features]
+tests = []

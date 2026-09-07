@@ -9,7 +9,7 @@ use aya_ebpf::{
     programs::XdpContext,
 };
 use aya_log_ebpf::debug;
-use common::{firewall_should_block_ipv4, firewall_should_block_ipv6};
+use common::{GLOBAL_CGROUP_ID, firewall_should_block_ipv4, firewall_should_block_ipv6};
 use network_types::{
     eth::{EthHdr, EtherType},
     ip::{IpProto, Ipv4Hdr, Ipv6Hdr},
@@ -56,6 +56,7 @@ fn try_firewall(ctx: XdpContext) -> Result<u32, ()> {
 
             if firewall_should_block_ipv4(
                 &ctx,
+                GLOBAL_CGROUP_ID,
                 source_address,
                 source_port,
                 destination_address,
@@ -90,6 +91,7 @@ fn try_firewall(ctx: XdpContext) -> Result<u32, ()> {
 
             if firewall_should_block_ipv6(
                 &ctx,
+                GLOBAL_CGROUP_ID,
                 source_address,
                 source_port,
                 destination_address,
@@ -115,4 +117,10 @@ unsafe fn ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
     }
 
     Ok((start + offset) as *const T)
+}
+
+#[cfg(not(test))]
+#[panic_handler]
+pub fn panic(_info: &core::panic::PanicInfo) -> ! {
+    unsafe { core::hint::unreachable_unchecked() }
 }

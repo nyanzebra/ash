@@ -9,3 +9,10 @@ aya-ebpf = { workspace = true }
 aya-log-ebpf = { workspace = true }
 libc = { workspace = true }
 network-types = { workspace = true }
+aya = { workspace = true, optional = true }
+
+[features]
+# Enabled only by the userspace `ebpf` crate, never by the eBPF-target
+# program crates — pulls in `aya::Pod` impls for the map key types so
+# userspace can use aya::maps::HashMap<Ipv4Key, ...> etc. directly.
+user = ["dep:aya"]

@@ -78,6 +78,26 @@ impl Quantity {
             power,
         })
     }
+
+    /// Resolve to an absolute byte count.
+    pub fn to_bytes(&self) -> Result<i64> {
+        let multiplier: i64 = match self.power {
+            0 => 1,
+            3 => 1_000,
+            6 => 1_000_000,
+            9 => 1_000_000_000,
+            12 => 1_000_000_000_000,
+            10 => 1i64 << 10,
+            20 => 1i64 << 20,
+            30 => 1i64 << 30,
+            40 => 1i64 << 40,
+            _ => return Err(Error::InvalidQuantity(self.to_string())),
+        };
+
+        (self.base as i64)
+            .checked_mul(multiplier)
+            .ok_or_else(|| Error::InvalidQuantity(self.to_string()))
+    }
 }
 
 impl Display for Quantity {
@@ -99,6 +119,171 @@ impl Display for Quantity {
             };
             write!(f, "{}{}", self.base, suffix)
         }
+    }
+}
+
+/// A cgroup v2 limit expressed as a byte quantity: either a specific
+/// [`Quantity`], or the literal "max" (unlimited). Used by any controller
+/// whose interface files take a size — `memory.max`/`high`/`low`/`min`/
+/// `swap.max`/`swap.high`/`zswap.max`, and `hugetlb.<size>.max`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum QuantityLimit {
+    /// Specific limit
+    Value(Quantity),
+    /// Unlimited
+    Max,
+}
+
+impl Display for QuantityLimit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            QuantityLimit::Value(q) => write!(f, "{q}"),
+            QuantityLimit::Max => write!(f, "max"),
+        }
+    }
+}
+
+impl Serialize for QuantityLimit {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self {
+            QuantityLimit::Value(q) => q.serialize(serializer),
+            QuantityLimit::Max => serializer.serialize_str("max"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for QuantityLimit {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct QuantityLimitVisitor;
+
+        impl<'de> de::Visitor<'de> for QuantityLimitVisitor {
+            type Value = QuantityLimit;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a quantity string or \"max\"")
+            }
+
+            fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                if value == "max" {
+                    Ok(QuantityLimit::Max)
+                } else {
+                    Quantity::parse(value)
+                        .map(QuantityLimit::Value)
+                        .map_err(de::Error::custom)
+                }
+            }
+        }
+
+        deserializer.deserialize_str(QuantityLimitVisitor)
+    }
+}
+
+impl From<Quantity> for QuantityLimit {
+    fn from(value: Quantity) -> Self {
+        Self::Value(value)
+    }
+}
+
+impl QuantityLimit {
+    /// Render this limit for writing directly to a cgroup v2 interface
+    /// file. Those files take raw byte counts (or the literal string
+    /// "max"), never the human-readable suffixed form ("4G") that
+    /// `Display` produces.
+    pub fn to_cgroup_value(&self) -> Result<String> {
+        match self {
+            QuantityLimit::Max => Ok("max".to_string()),
+            QuantityLimit::Value(q) => Ok(q.to_bytes()?.to_string()),
+        }
+    }
+}
+
+/// A cgroup v2 limit expressed as a plain count: either a specific `u64`,
+/// or the literal "max" (unlimited). Used by any controller whose
+/// interface files take a bare count rather than a byte quantity —
+/// `pids.max`, `io.max`'s `rbps`/`wbps`/`riops`/`wiops`, and `rdma.max`'s
+/// `hca_handle`/`hca_object`.
+///
+/// Distinct from [`QuantityLimit`] because these deserialize from a bare
+/// number *or* the string "max" — never from quantity text like "4G" —
+/// so a plain `u64` in config stays a plain, unquoted number.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CountLimit {
+    /// Specific limit
+    Value(u64),
+    /// Unlimited
+    Max,
+}
+
+impl Display for CountLimit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CountLimit::Value(v) => write!(f, "{v}"),
+            CountLimit::Max => write!(f, "max"),
+        }
+    }
+}
+
+impl Serialize for CountLimit {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self {
+            CountLimit::Value(v) => serializer.serialize_u64(*v),
+            CountLimit::Max => serializer.serialize_str("max"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CountLimit {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct CountLimitVisitor;
+
+        impl<'de> de::Visitor<'de> for CountLimitVisitor {
+            type Value = CountLimit;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a u64 or the string \"max\"")
+            }
+
+            fn visit_u64<E>(self, value: u64) -> std::result::Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(CountLimit::Value(value))
+            }
+
+            fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                if value == "max" {
+                    Ok(CountLimit::Max)
+                } else {
+                    Err(de::Error::unknown_variant(value, &["max"]))
+                }
+            }
+        }
+
+        deserializer.deserialize_any(CountLimitVisitor)
+    }
+}
+
+impl From<u64> for CountLimit {
+    fn from(value: u64) -> Self {
+        Self::Value(value)
     }
 }
 
@@ -168,6 +353,24 @@ mod tests {
         assert_eq!(Quantity::parse("4G").unwrap().to_string(), "4G");
         assert_eq!(Quantity::parse("2Gi").unwrap().to_string(), "2Gi");
         assert_eq!(Quantity::parse("1T").unwrap().to_string(), "1T");
+    }
+
+    #[test]
+    fn quantity_to_bytes() {
+        assert_eq!(Quantity::parse("100").unwrap().to_bytes().unwrap(), 100);
+        assert_eq!(Quantity::parse("4K").unwrap().to_bytes().unwrap(), 4_000);
+        assert_eq!(
+            Quantity::parse("512M").unwrap().to_bytes().unwrap(),
+            512_000_000
+        );
+        assert_eq!(
+            Quantity::parse("4G").unwrap().to_bytes().unwrap(),
+            4_000_000_000
+        );
+        assert_eq!(
+            Quantity::parse("2Gi").unwrap().to_bytes().unwrap(),
+            2 * (1i64 << 30)
+        );
     }
 
     #[test]

@@ -20,7 +20,7 @@ impl Store {
                     })
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|ca| (ca.role().into(), ca))
+                    .map(|ca| (ca.role().to_string().into(), ca))
                     .collect::<HashMap<_, _>>();
                 Ok(Self { root, roles })
             }

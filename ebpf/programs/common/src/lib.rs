@@ -6,20 +6,53 @@ use core::net::{Ipv4Addr, Ipv6Addr};
 use aya_ebpf::{EbpfContext, macros::map, maps::HashMap};
 use aya_log_ebpf::{debug, warn};
 
-#[map]
-static BLOCKED_OUT_IPV4: HashMap<u32, [u16; 2]> = HashMap::with_max_entries(1024, 0);
+/// Sentinel `cgroup_id` used for rules that aren't scoped to any particular
+/// container — currently only the XDP program, which runs before a packet
+/// has any association with a socket/cgroup and so has no real cgroup id to
+/// key on. `0` is never a real cgroup id (cgroupfs inode numbers start above
+/// zero), so it can't collide with an actual container's rules.
+pub const GLOBAL_CGROUP_ID: u64 = 0;
+
+/// Map key: a rule scoped to a specific cgroup (container/session) plus an
+/// IPv4 address. `cgroup_id` is the cgroup's inode number — the same value
+/// `bpf_skb_cgroup_id()` returns in-kernel, and what `stat()`-ing the
+/// cgroup's path returns from userspace.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ipv4Key {
+    pub cgroup_id: u64,
+    pub address: u32,
+}
+
+/// Same as [`Ipv4Key`], for IPv6.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ipv6Key {
+    pub cgroup_id: u64,
+    pub address: u128,
+}
+
+#[cfg(feature = "user")]
+unsafe impl aya::Pod for Ipv4Key {}
+
+#[cfg(feature = "user")]
+unsafe impl aya::Pod for Ipv6Key {}
 
 #[map]
-static BLOCKED_IN_IPV4: HashMap<u32, [u16; 2]> = HashMap::with_max_entries(1024, 0);
+static BLOCKED_OUT_IPV4: HashMap<Ipv4Key, [u16; 2]> = HashMap::with_max_entries(4096, 0);
 
 #[map]
-static BLOCKED_OUT_IPV6: HashMap<u128, [u16; 2]> = HashMap::with_max_entries(1024, 0);
+static BLOCKED_IN_IPV4: HashMap<Ipv4Key, [u16; 2]> = HashMap::with_max_entries(4096, 0);
 
 #[map]
-static BLOCKED_IN_IPV6: HashMap<u128, [u16; 2]> = HashMap::with_max_entries(1024, 0);
+static BLOCKED_OUT_IPV6: HashMap<Ipv6Key, [u16; 2]> = HashMap::with_max_entries(4096, 0);
+
+#[map]
+static BLOCKED_IN_IPV6: HashMap<Ipv6Key, [u16; 2]> = HashMap::with_max_entries(4096, 0);
 
 pub fn firewall_should_block_ipv4<C>(
     ctx: &C,
+    cgroup_id: u64,
     source_address: Ipv4Addr,
     source_port: u16,
     destination_address: Ipv4Addr,
@@ -30,30 +63,45 @@ where
 {
     debug!(
         ctx,
-        "IPv4 SRC ({}:{}), DST ({}:{})",
+        "IPv4 SRC ({}:{}), DST ({}:{}), cgroup {}",
         source_address,
         source_port,
         destination_address,
-        destination_port
+        destination_port,
+        cgroup_id
     );
 
-    if let Some(port_range) = unsafe { BLOCKED_IN_IPV4.get(&source_address.to_bits()) } {
-        if source_port >= port_range[0] && source_port <= port_range[1] {
-            warn!(
-                ctx,
-                "blocking IPv4 packet from {}:{}", source_address, source_port
-            );
-            return true;
-        }
+    let in_key = Ipv4Key {
+        cgroup_id,
+        address: source_address.to_bits(),
+    };
+    if let Some(port_range) = unsafe { BLOCKED_IN_IPV4.get(in_key) }
+        && source_port >= port_range[0]
+        && source_port <= port_range[1]
+    {
+        warn!(
+            ctx,
+            "blocking IPv4 packet from {}:{} (cgroup {})", source_address, source_port, cgroup_id
+        );
+        return true;
     }
-    if let Some(port_range) = unsafe { BLOCKED_OUT_IPV4.get(&destination_address.to_bits()) } {
-        if destination_port >= port_range[0] && destination_port <= port_range[1] {
-            warn!(
-                ctx,
-                "blocking IPv4 packet to {}:{}", destination_address, destination_port
-            );
-            return true;
-        }
+
+    let out_key = Ipv4Key {
+        cgroup_id,
+        address: destination_address.to_bits(),
+    };
+    if let Some(port_range) = unsafe { BLOCKED_OUT_IPV4.get(out_key) }
+        && destination_port >= port_range[0]
+        && destination_port <= port_range[1]
+    {
+        warn!(
+            ctx,
+            "blocking IPv4 packet to {}:{} (cgroup {})",
+            destination_address,
+            destination_port,
+            cgroup_id
+        );
+        return true;
     }
 
     false
@@ -61,6 +109,7 @@ where
 
 pub fn firewall_should_block_ipv6<C>(
     ctx: &C,
+    cgroup_id: u64,
     source_address: Ipv6Addr,
     source_port: u16,
     destination_address: Ipv6Addr,
@@ -71,37 +120,46 @@ where
 {
     debug!(
         ctx,
-        "IPv6 SRC ({}:{}), DST ({}:{})",
+        "IPv6 SRC ({}:{}), DST ({}:{}), cgroup {}",
         source_address,
         source_port,
         destination_address,
-        destination_port
+        destination_port,
+        cgroup_id
     );
 
-    if let Some(port_range) = unsafe { BLOCKED_IN_IPV6.get(&source_address.to_bits()) } {
-        if source_port >= port_range[0] && source_port <= port_range[1] {
-            warn!(
-                ctx,
-                "blocking IPv6 packet from {}:{}", source_address, source_port
-            );
-            return true;
-        }
+    let in_key = Ipv6Key {
+        cgroup_id,
+        address: source_address.to_bits(),
+    };
+    if let Some(port_range) = unsafe { BLOCKED_IN_IPV6.get(in_key) }
+        && source_port >= port_range[0]
+        && source_port <= port_range[1]
+    {
+        warn!(
+            ctx,
+            "blocking IPv6 packet from {}:{} (cgroup {})", source_address, source_port, cgroup_id
+        );
+        return true;
     }
-    if let Some(port_range) = unsafe { BLOCKED_OUT_IPV6.get(&destination_address.to_bits()) } {
-        if destination_port >= port_range[0] && destination_port <= port_range[1] {
-            warn!(
-                ctx,
-                "blocking IPv6 packet to {}:{}", destination_address, destination_port
-            );
-            return true;
-        }
+
+    let out_key = Ipv6Key {
+        cgroup_id,
+        address: destination_address.to_bits(),
+    };
+    if let Some(port_range) = unsafe { BLOCKED_OUT_IPV6.get(out_key) }
+        && destination_port >= port_range[0]
+        && destination_port <= port_range[1]
+    {
+        warn!(
+            ctx,
+            "blocking IPv6 packet to {}:{} (cgroup {})",
+            destination_address,
+            destination_port,
+            cgroup_id
+        );
+        return true;
     }
 
     false
-}
-
-#[cfg(not(test))]
-#[panic_handler]
-pub fn panic(_info: &core::panic::PanicInfo) -> ! {
-    unsafe { core::hint::unreachable_unchecked() }
 }

@@ -6,9 +6,12 @@ use std::{
 use api::{Reason, Request, Response, account, role, session, token};
 use daemon::Daemon;
 
+use broto::{Decode as _, Encode as _};
 use clap::Parser as _;
+use futures_util::io::AsyncReadExt as _;
 use log::{error, warn};
-use proto::{Decode as _, Encode as _};
+use tokio::{net::UnixListener, sync::Mutex};
+use tokio_util::compat::TokioAsyncReadCompatExt as _;
 
 mod accounts;
 mod ca;
@@ -19,11 +22,6 @@ use error::{Error, Result};
 mod sessions;
 mod store;
 use store::Store;
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    net::UnixListener,
-    sync::Mutex,
-};
 
 mod tokens;
 
@@ -55,7 +53,7 @@ async fn main() -> anyhow::Result<()> {
             loop {
                 let store = store.clone();
                 let (socket, _peer_addr) = listener.accept().await?;
-                let (reader, writer) = tokio::io::split(socket);
+                let (reader, writer) = socket.compat().split();
                 tokio::spawn(async move {
                     _ = handle(store, reader, writer)
                         .await
@@ -77,13 +75,13 @@ pub(crate) fn unix_now() -> u64 {
 
 async fn handle<R, W>(store: Arc<Mutex<Store>>, mut reader: R, mut writer: W) -> anyhow::Result<()>
 where
-    R: AsyncRead + Unpin + Send + 'static,
-    W: AsyncWrite + Unpin + Send + 'static,
+    R: broto::AsyncRead + Unpin + Send + 'static,
+    W: broto::AsyncWrite + Unpin + Send + 'static,
 {
     loop {
         let request = match proto::Request::decode(&mut reader).await {
             Ok(request) => request,
-            Err(proto::Error::IO(err)) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
+            Err(broto::Error::IO(err)) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
                 warn!("connection terminated");
                 return Ok(());
             }

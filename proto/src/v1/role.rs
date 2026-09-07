@@ -1,33 +1,31 @@
-use crate::{Decode, Encode};
-
 use super::{CorrelationId, Role, session::SessionId};
 
-#[derive(Debug, Encode, Decode)]
+#[derive(Debug, broto::Encode, broto::Decode)]
 pub struct Add {
     pub correlation_id: CorrelationId,
     pub role: Role,
     pub template: Vec<u8>,
 }
 
-#[derive(Debug, Encode, Decode)]
+#[derive(Debug, broto::Encode, broto::Decode)]
 pub struct AddAck {
     pub correlation_id: CorrelationId,
     pub result: super::Result<()>,
 }
 
-#[derive(Debug, Encode, Decode)]
+#[derive(Debug, broto::Encode, broto::Decode)]
 pub struct Remove {
     pub correlation_id: CorrelationId,
     pub role: Role,
 }
 
-#[derive(Debug, Encode, Decode)]
+#[derive(Debug, broto::Encode, broto::Decode)]
 pub struct RemoveAck {
     pub correlation_id: CorrelationId,
     pub result: super::Result<Vec<SessionId>>,
 }
 
-#[derive(Debug, Encode, Decode)]
+#[derive(Debug, broto::Encode, broto::Decode)]
 pub enum Request {
     Add(Add),
     Remove(Remove),
@@ -42,7 +40,7 @@ impl Request {
     }
 }
 
-#[derive(Debug, Encode, Decode)]
+#[derive(Debug, broto::Encode, broto::Decode)]
 pub enum Response {
     AddAck(AddAck),
     RemoveAck(RemoveAck),

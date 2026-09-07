@@ -1,39 +1,35 @@
 [workspace]
 resolver = "3"
 members = [
-    "api",
-    "access-control",
-    "auth",
-    "cgroups",
-    "client",
-    "daemon",
-    "ebpf",
-    "ebpf/programs/cgroup-skb-egress",
-    "ebpf/programs/cgroup-skb-ingress",
-    "ebpf/programs/xdp",
-    "proto",
-    "server",
-    "fifo","furl"
+  "access-control",
+  "api",
+  "auth",
+  "cgroups",
+  "client",
+  "ebpf",
+  "ebpf/programs/cgroup-skb-egress",
+  "ebpf/programs/cgroup-skb-ingress",
+  "ebpf/programs/xdp",
+
+  "proto",
+  "server"
 ]
 
 # Exclude eBPF programs from default builds - they're built by ebpf/build.rs
 default-members = [
-    "api",
-    "access-control",
-    "auth",
-    "cgroups",
-    "client",
-    "daemon",
-    "ebpf",
-    "proto",
-    "server",
-    "fifo"
+  "access-control",
+  "api",
+  "auth",
+  "cgroups",
+  "client",
+  "ebpf",
+  "proto",
+  "server"
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-authors = ["Robert Jang <robjang95@gmail.com>"]
 repository = "https://github.com/nyanzebra/ash"
 
 [workspace.dependencies]
@@ -43,12 +39,23 @@ aya = "0.14"
 aya-ebpf = "0.2"
 aya-log-ebpf = "0.2"
 base32 = "0.5"
+broto = {
+  git = "https://github.com/nyanzebra/broto.git",
+  branch = "main",
+  default-features = false,
+  features = ["async"]
+}
 clap = { version = "4", features = ["derive"] }
-dashmap="6"
+daemon = {
+  git = "https://github.com/nyanzebra/daemon.git",
+  branch = "main",
+}
+dashmap = "6"
+derive_more = "2"
 env_logger = "0.11"
 exacl = "0.13"
 fjall = "3.1"
-iocraft = "0.8"
+futures-util = "0.3"
 libc = "0.2"
 log = "0.4"
 network-types = "0.2"
@@ -58,7 +65,11 @@ portable-pty = "0"
 proc-macro2 = "1"
 quote = "1"
 rand = "0.10"
-rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "crypto", "x509-parser"] }
+rcgen = {
+  version = "0.14",
+  default-features = false,
+  features = ["aws_lc_rs", "crypto", "pem", "x509-parser"]
+}
 rstest = "*"
 rustix = { version = "1", features = ["termios"] }
 rustls-pki-types = "1"
@@ -79,5 +90,5 @@ totp-rs = "5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = { version = "2", features = ["serde"] }
-uuid = { version = "1.23.4" }
+uuid = { version = "1.24" }
 x509-parser = "0.18"

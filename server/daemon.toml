@@ -1,3 +1,5 @@
+#:schema https://raw.githubusercontent.com/nyanzebra/daemon/main/schemas/daemon-schema.json
+
 help = "todo"
 groups = ["bpf"]
 

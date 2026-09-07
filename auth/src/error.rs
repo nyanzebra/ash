@@ -17,9 +17,6 @@ pub(crate) enum Error {
     #[error("IO err: '{0}'")]
     Io(#[from] std::io::Error),
 
-    #[error("FIFO err: '{0}'")]
-    Fifo(#[from] fifo::Error),
-
     #[error("Proto err: '{0}'")]
     Proto(#[from] proto::Error),
 

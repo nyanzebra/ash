@@ -2,9 +2,11 @@ use std::{
     collections::HashMap,
     fs::File,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    os::unix::fs::MetadataExt as _,
 };
 
 use cgroups::interface::v2::Cgroup;
+use common::{GLOBAL_CGROUP_ID, Ipv4Key, Ipv6Key};
 
 use aya::{
     Ebpf, include_bytes_aligned,
@@ -71,9 +73,28 @@ impl NetworkFilter {
     }
 }
 
+/// A cgroup attached to a scoped filter, along with the cgroup id needed to
+/// key rules for it (the same id the eBPF side gets from
+/// `bpf_skb_cgroup_id()`).
+struct AttachedCgroup {
+    link: CgroupSkbLinkId,
+    cgroup_id: u64,
+}
+
+/// Rules currently scoped to one cgroup id, tracked purely so `detach` can
+/// remove them from the shared maps — BPF hashmaps have no "delete every
+/// entry matching this cgroup_id" operation, so this side-table is what
+/// makes that possible without leaking entries across sessions.
+#[derive(Default)]
+struct CgroupRules {
+    ipv4: Vec<Ipv4Addr>,
+    ipv6: Vec<Ipv6Addr>,
+}
+
 pub struct CgroupSkbIngress {
     ebpf: Ebpf,
-    cgroups: HashMap<String, CgroupSkbLinkId>,
+    cgroups: HashMap<String, AttachedCgroup>,
+    rules: HashMap<u64, CgroupRules>,
 }
 
 impl CgroupSkbIngress {
@@ -95,6 +116,7 @@ impl CgroupSkbIngress {
         Ok(Self {
             ebpf,
             cgroups: HashMap::new(),
+            rules: HashMap::new(),
         })
     }
 
@@ -103,8 +125,13 @@ impl CgroupSkbIngress {
         Ok(())
     }
 
-    pub fn attach(&mut self, cgroup: Cgroup) -> Result<()> {
+    /// Attaches to the given cgroup and returns its cgroup id. Pass that id
+    /// to `block_ipv4_in`/`block_ipv6_in`/`block_in` to scope rules to this
+    /// specific container/session rather than any other cgroup attached to
+    /// this same filter.
+    pub fn attach(&mut self, cgroup: Cgroup) -> Result<u64> {
         let cgroup_file = File::open(cgroup.path())?;
+        let cgroup_id = cgroup_file.metadata()?.ino();
 
         let link = self.program()?.attach(
             &cgroup_file,
@@ -112,12 +139,23 @@ impl CgroupSkbIngress {
             CgroupAttachMode::AllowMultiple,
         )?;
 
-        self.cgroups.insert(cgroup.name().to_owned(), link);
-        Ok(())
+        self.cgroups
+            .insert(cgroup.name().to_owned(), AttachedCgroup { link, cgroup_id });
+        Ok(cgroup_id)
     }
 
+    /// Detaches the given cgroup and removes every rule scoped to it, so the
+    /// shared maps don't accumulate dead entries once the session ends.
     pub fn detach(&mut self, name: &str) -> Result<()> {
-        if let Some(link) = self.cgroups.remove(name) {
+        if let Some(AttachedCgroup { link, cgroup_id }) = self.cgroups.remove(name) {
+            if let Some(rules) = self.rules.remove(&cgroup_id) {
+                for addr in rules.ipv4 {
+                    self.remove_ipv4_in(cgroup_id, addr)?;
+                }
+                for addr in rules.ipv6 {
+                    self.remove_ipv6_in(cgroup_id, addr)?;
+                }
+            }
             self.program()?.detach(link)?;
         }
         Ok(())
@@ -135,7 +173,8 @@ impl CgroupSkbIngress {
 
 pub struct CgroupSkbEgress {
     ebpf: Ebpf,
-    cgroups: HashMap<String, CgroupSkbLinkId>,
+    cgroups: HashMap<String, AttachedCgroup>,
+    rules: HashMap<u64, CgroupRules>,
 }
 
 impl CgroupSkbEgress {
@@ -157,6 +196,7 @@ impl CgroupSkbEgress {
         Ok(Self {
             ebpf,
             cgroups: HashMap::new(),
+            rules: HashMap::new(),
         })
     }
 
@@ -165,8 +205,13 @@ impl CgroupSkbEgress {
         Ok(())
     }
 
-    pub fn attach(&mut self, cgroup: Cgroup) -> Result<()> {
+    /// Attaches to the given cgroup and returns its cgroup id. Pass that id
+    /// to `block_ipv4_out`/`block_ipv6_out`/`block_out` to scope rules to
+    /// this specific container/session rather than any other cgroup
+    /// attached to this same filter.
+    pub fn attach(&mut self, cgroup: Cgroup) -> Result<u64> {
         let cgroup_file = File::open(cgroup.path())?;
+        let cgroup_id = cgroup_file.metadata()?.ino();
 
         let link = self.program()?.attach(
             &cgroup_file,
@@ -174,12 +219,23 @@ impl CgroupSkbEgress {
             CgroupAttachMode::AllowMultiple,
         )?;
 
-        self.cgroups.insert(cgroup.name().to_owned(), link);
-        Ok(())
+        self.cgroups
+            .insert(cgroup.name().to_owned(), AttachedCgroup { link, cgroup_id });
+        Ok(cgroup_id)
     }
 
+    /// Detaches the given cgroup and removes every rule scoped to it, so the
+    /// shared maps don't accumulate dead entries once the session ends.
     pub fn detach(&mut self, name: &str) -> Result<()> {
-        if let Some(link) = self.cgroups.remove(name) {
+        if let Some(AttachedCgroup { link, cgroup_id }) = self.cgroups.remove(name) {
+            if let Some(rules) = self.rules.remove(&cgroup_id) {
+                for addr in rules.ipv4 {
+                    self.remove_ipv4_out(cgroup_id, addr)?;
+                }
+                for addr in rules.ipv6 {
+                    self.remove_ipv6_out(cgroup_id, addr)?;
+                }
+            }
             self.program()?.detach(link)?;
         }
         Ok(())
@@ -195,124 +251,206 @@ impl CgroupSkbEgress {
     }
 }
 
-macro_rules! firewall_in {
-    ($t:ty) => {
+/// Shared map manipulation, used by both the cgroup-scoped and global
+/// (XDP) rule methods below — the only difference between "a rule for this
+/// specific container" and "a global rule" is which `cgroup_id` goes into
+/// the key (a real one, or [`GLOBAL_CGROUP_ID`]).
+fn insert_ipv4_rule(
+    ebpf: &mut Ebpf,
+    map_name: &str,
+    cgroup_id: u64,
+    addr: Ipv4Addr,
+    port_range: [u16; 2],
+) -> Result<()> {
+    let map = ebpf
+        .map_mut(map_name)
+        .ok_or_else(|| Error::EbpfMapNotFound(map_name.to_string()))?;
+    let mut hashmap: aya::maps::HashMap<_, Ipv4Key, [u16; 2]> = aya::maps::HashMap::try_from(map)?;
+    let key = Ipv4Key {
+        cgroup_id,
+        address: addr.to_bits(),
+    };
+    hashmap.insert(key, port_range, 0)?;
+    Ok(())
+}
+
+fn remove_ipv4_rule(ebpf: &mut Ebpf, map_name: &str, cgroup_id: u64, addr: Ipv4Addr) -> Result<()> {
+    let map = ebpf
+        .map_mut(map_name)
+        .ok_or_else(|| Error::EbpfMapNotFound(map_name.to_string()))?;
+    let mut hashmap: aya::maps::HashMap<_, Ipv4Key, [u16; 2]> = aya::maps::HashMap::try_from(map)?;
+    let key = Ipv4Key {
+        cgroup_id,
+        address: addr.to_bits(),
+    };
+    hashmap.remove(&key)?;
+    Ok(())
+}
+
+fn insert_ipv6_rule(
+    ebpf: &mut Ebpf,
+    map_name: &str,
+    cgroup_id: u64,
+    addr: Ipv6Addr,
+    port_range: [u16; 2],
+) -> Result<()> {
+    let map = ebpf
+        .map_mut(map_name)
+        .ok_or_else(|| Error::EbpfMapNotFound(map_name.to_string()))?;
+    let mut hashmap: aya::maps::HashMap<_, Ipv6Key, [u16; 2]> = aya::maps::HashMap::try_from(map)?;
+    let key = Ipv6Key {
+        cgroup_id,
+        address: addr.to_bits(),
+    };
+    hashmap.insert(key, port_range, 0)?;
+    Ok(())
+}
+
+fn remove_ipv6_rule(ebpf: &mut Ebpf, map_name: &str, cgroup_id: u64, addr: Ipv6Addr) -> Result<()> {
+    let map = ebpf
+        .map_mut(map_name)
+        .ok_or_else(|| Error::EbpfMapNotFound(map_name.to_string()))?;
+    let mut hashmap: aya::maps::HashMap<_, Ipv6Key, [u16; 2]> = aya::maps::HashMap::try_from(map)?;
+    let key = Ipv6Key {
+        cgroup_id,
+        address: addr.to_bits(),
+    };
+    hashmap.remove(&key)?;
+    Ok(())
+}
+
+/// Rule methods scoped to a specific cgroup id — used by `CgroupSkbIngress`
+/// (`BLOCKED_IN_*`) and `CgroupSkbEgress` (`BLOCKED_OUT_*`). Every insert is
+/// also recorded in `self.rules` so `detach` can clean it up later.
+macro_rules! firewall_scoped {
+    ($t:ty, $block_dir:ident, $block_ipv4_dir:ident, $remove_ipv4_dir:ident, $block_ipv6_dir:ident, $remove_ipv6_dir:ident, $map_v4:literal, $map_v6:literal) => {
         impl $t {
-            pub fn block_in(&mut self, addr: IpAddr, port_range: [u16; 2]) -> Result<()> {
+            pub fn $block_dir(
+                &mut self,
+                cgroup_id: u64,
+                addr: IpAddr,
+                port_range: [u16; 2],
+            ) -> Result<()> {
                 match addr {
-                    IpAddr::V4(addr) => self.block_ipv4_in(addr, port_range),
-                    IpAddr::V6(addr) => self.block_ipv6_in(addr, port_range),
+                    IpAddr::V4(addr) => self.$block_ipv4_dir(cgroup_id, addr, port_range),
+                    IpAddr::V6(addr) => self.$block_ipv6_dir(cgroup_id, addr, port_range),
                 }
             }
 
-            pub fn block_ipv4_in(&mut self, addr: Ipv4Addr, port_range: [u16; 2]) -> Result<()> {
-                let map = self
-                    .ebpf
-                    .map_mut("BLOCKED_IN_IPV4")
-                    .ok_or(Error::EbpfMapNotFound("BLOCKED_IN_IPV4".to_string()))?;
-                let mut hashmap: aya::maps::HashMap<_, u32, [u16; 2]> =
-                    aya::maps::HashMap::try_from(map)?;
-                hashmap.insert(addr.to_bits(), port_range, 0)?;
+            pub fn $block_ipv4_dir(
+                &mut self,
+                cgroup_id: u64,
+                addr: Ipv4Addr,
+                port_range: [u16; 2],
+            ) -> Result<()> {
+                insert_ipv4_rule(&mut self.ebpf, $map_v4, cgroup_id, addr, port_range)?;
+                self.rules.entry(cgroup_id).or_default().ipv4.push(addr);
                 Ok(())
             }
 
-            pub fn remove_ipv4_in(&mut self, addr: Ipv4Addr) -> Result<()> {
-                let map = self
-                    .ebpf
-                    .map_mut("BLOCKED_IN_IPV4")
-                    .ok_or(Error::EbpfMapNotFound("BLOCKED_IN_IPV4".to_string()))?;
-                let mut hashmap: aya::maps::HashMap<_, u32, [u16; 2]> =
-                    aya::maps::HashMap::try_from(map)?;
-                hashmap.remove(&addr.to_bits())?;
+            pub fn $remove_ipv4_dir(&mut self, cgroup_id: u64, addr: Ipv4Addr) -> Result<()> {
+                remove_ipv4_rule(&mut self.ebpf, $map_v4, cgroup_id, addr)?;
+                if let Some(rules) = self.rules.get_mut(&cgroup_id) {
+                    rules.ipv4.retain(|a| *a != addr);
+                }
                 Ok(())
             }
 
-            pub fn block_ipv6_in(&mut self, addr: Ipv6Addr, port_range: [u16; 2]) -> Result<()> {
-                let map = self
-                    .ebpf
-                    .map_mut("BLOCKED_IN_IPV6")
-                    .ok_or(Error::EbpfMapNotFound("BLOCKED_IN_IPV6".to_string()))?;
-                let mut hashmap: aya::maps::HashMap<_, u128, [u16; 2]> =
-                    aya::maps::HashMap::try_from(map)?;
-                hashmap.insert(addr.to_bits(), port_range, 0)?;
+            pub fn $block_ipv6_dir(
+                &mut self,
+                cgroup_id: u64,
+                addr: Ipv6Addr,
+                port_range: [u16; 2],
+            ) -> Result<()> {
+                insert_ipv6_rule(&mut self.ebpf, $map_v6, cgroup_id, addr, port_range)?;
+                self.rules.entry(cgroup_id).or_default().ipv6.push(addr);
                 Ok(())
             }
 
-            pub fn remove_ipv6_in(&mut self, addr: Ipv6Addr) -> Result<()> {
-                let map = self
-                    .ebpf
-                    .map_mut("BLOCKED_IN_IPV6")
-                    .ok_or(Error::EbpfMapNotFound("BLOCKED_IN_IPV6".to_string()))?;
-                let mut hashmap: aya::maps::HashMap<_, u128, [u16; 2]> =
-                    aya::maps::HashMap::try_from(map)?;
-                hashmap.remove(&addr.to_bits())?;
+            pub fn $remove_ipv6_dir(&mut self, cgroup_id: u64, addr: Ipv6Addr) -> Result<()> {
+                remove_ipv6_rule(&mut self.ebpf, $map_v6, cgroup_id, addr)?;
+                if let Some(rules) = self.rules.get_mut(&cgroup_id) {
+                    rules.ipv6.retain(|a| *a != addr);
+                }
                 Ok(())
             }
         }
     };
 }
 
-macro_rules! firewall_out {
-    ($t:ty) => {
+/// Rule methods for global (host-wide) rules — used only by `NetworkFilter`
+/// (XDP), which has no cgroup context to scope by. Always keys with
+/// [`GLOBAL_CGROUP_ID`]; no per-attachment cleanup needed since these
+/// aren't tied to any particular container's lifecycle.
+macro_rules! firewall_global {
+    ($t:ty, $block_dir:ident, $block_ipv4_dir:ident, $remove_ipv4_dir:ident, $block_ipv6_dir:ident, $remove_ipv6_dir:ident, $map_v4:literal, $map_v6:literal) => {
         impl $t {
-            pub fn block_out(&mut self, addr: IpAddr, port_range: [u16; 2]) -> Result<()> {
+            pub fn $block_dir(&mut self, addr: IpAddr, port_range: [u16; 2]) -> Result<()> {
                 match addr {
-                    IpAddr::V4(addr) => self.block_ipv4_out(addr, port_range),
-                    IpAddr::V6(addr) => self.block_ipv6_out(addr, port_range),
+                    IpAddr::V4(addr) => self.$block_ipv4_dir(addr, port_range),
+                    IpAddr::V6(addr) => self.$block_ipv6_dir(addr, port_range),
                 }
             }
 
-            pub fn block_ipv4_out(&mut self, addr: Ipv4Addr, port_range: [u16; 2]) -> Result<()> {
-                let map = self
-                    .ebpf
-                    .map_mut("BLOCKED_OUT_IPV4")
-                    .ok_or(Error::EbpfMapNotFound("BLOCKED_OUT_IPV4".to_string()))?;
-                let mut hashmap: aya::maps::HashMap<_, u32, [u16; 2]> =
-                    aya::maps::HashMap::try_from(map)?;
-                hashmap.insert(addr.to_bits(), port_range, 0)?;
-                Ok(())
+            pub fn $block_ipv4_dir(&mut self, addr: Ipv4Addr, port_range: [u16; 2]) -> Result<()> {
+                insert_ipv4_rule(&mut self.ebpf, $map_v4, GLOBAL_CGROUP_ID, addr, port_range)
             }
 
-            pub fn remove_ipv4_out(&mut self, addr: Ipv4Addr) -> Result<()> {
-                let map = self
-                    .ebpf
-                    .map_mut("BLOCKED_OUT_IPV4")
-                    .ok_or(Error::EbpfMapNotFound("BLOCKED_OUT_IPV4".to_string()))?;
-                let mut hashmap: aya::maps::HashMap<_, u32, [u16; 2]> =
-                    aya::maps::HashMap::try_from(map)?;
-                hashmap.remove(&addr.to_bits())?;
-                Ok(())
+            pub fn $remove_ipv4_dir(&mut self, addr: Ipv4Addr) -> Result<()> {
+                remove_ipv4_rule(&mut self.ebpf, $map_v4, GLOBAL_CGROUP_ID, addr)
             }
 
-            pub fn block_ipv6_out(&mut self, addr: Ipv6Addr, port_range: [u16; 2]) -> Result<()> {
-                let map = self
-                    .ebpf
-                    .map_mut("BLOCKED_OUT_IPV6")
-                    .ok_or(Error::EbpfMapNotFound("BLOCKED_OUT_IPV6".to_string()))?;
-                let mut hashmap: aya::maps::HashMap<_, u128, [u16; 2]> =
-                    aya::maps::HashMap::try_from(map)?;
-                hashmap.insert(addr.to_bits(), port_range, 0)?;
-                Ok(())
+            pub fn $block_ipv6_dir(&mut self, addr: Ipv6Addr, port_range: [u16; 2]) -> Result<()> {
+                insert_ipv6_rule(&mut self.ebpf, $map_v6, GLOBAL_CGROUP_ID, addr, port_range)
             }
 
-            pub fn remove_ipv6_out(&mut self, addr: Ipv6Addr) -> Result<()> {
-                let map = self
-                    .ebpf
-                    .map_mut("BLOCKED_OUT_IPV6")
-                    .ok_or(Error::EbpfMapNotFound("BLOCKED_OUT_IPV6".to_string()))?;
-                let mut hashmap: aya::maps::HashMap<_, u128, [u16; 2]> =
-                    aya::maps::HashMap::try_from(map)?;
-                hashmap.remove(&addr.to_bits())?;
-                Ok(())
+            pub fn $remove_ipv6_dir(&mut self, addr: Ipv6Addr) -> Result<()> {
+                remove_ipv6_rule(&mut self.ebpf, $map_v6, GLOBAL_CGROUP_ID, addr)
             }
         }
     };
 }
 
-firewall_in!(CgroupSkbIngress);
-firewall_out!(CgroupSkbEgress);
-firewall_in!(NetworkFilter);
-firewall_out!(NetworkFilter);
+firewall_scoped!(
+    CgroupSkbIngress,
+    block_in,
+    block_ipv4_in,
+    remove_ipv4_in,
+    block_ipv6_in,
+    remove_ipv6_in,
+    "BLOCKED_IN_IPV4",
+    "BLOCKED_IN_IPV6"
+);
+firewall_scoped!(
+    CgroupSkbEgress,
+    block_out,
+    block_ipv4_out,
+    remove_ipv4_out,
+    block_ipv6_out,
+    remove_ipv6_out,
+    "BLOCKED_OUT_IPV4",
+    "BLOCKED_OUT_IPV6"
+);
+firewall_global!(
+    NetworkFilter,
+    block_in,
+    block_ipv4_in,
+    remove_ipv4_in,
+    block_ipv6_in,
+    remove_ipv6_in,
+    "BLOCKED_IN_IPV4",
+    "BLOCKED_IN_IPV6"
+);
+firewall_global!(
+    NetworkFilter,
+    block_out,
+    block_ipv4_out,
+    remove_ipv4_out,
+    block_ipv6_out,
+    remove_ipv6_out,
+    "BLOCKED_OUT_IPV4",
+    "BLOCKED_OUT_IPV6"
+);
 
 #[cfg(test)]
 mod tests {
@@ -548,14 +686,23 @@ mod tests {
         let cgroup = Cgroup::build("cats", &cgroups::Config::default()).expect("cgroup");
 
         match filter.attach(cgroup) {
-            Ok(()) => {
-                println!("Successfully attached to cgroup");
+            Ok(cgroup_id) => {
+                println!("Successfully attached to cgroup (id {cgroup_id})");
                 assert!(filter.cgroups.contains_key("cats"));
 
+                // Scoped rule insertion should work with the returned id...
+                let addr = "192.168.1.1".parse().unwrap();
+                let result = filter.block_ipv4_in(cgroup_id, addr, [22, 22]);
+                assert!(result.is_ok(), "Failed to add scoped rule: {:?}", result);
+                assert!(filter.rules.get(&cgroup_id).unwrap().ipv4.contains(&addr));
+
+                // ...and detach should clean it up automatically, not just
+                // remove the link.
                 let result = filter.detach("cats");
                 assert!(result.is_ok(), "Failed to detach: {:?}", result);
                 assert!(!filter.cgroups.contains_key("cats"));
-                println!("Successfully detached from cgroup");
+                assert!(!filter.rules.contains_key(&cgroup_id));
+                println!("Successfully detached from cgroup and cleaned up its rules");
             }
             Err(e) => {
                 println!("Failed to attach to cgroup: {}", e);

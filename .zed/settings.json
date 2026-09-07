@@ -3,6 +3,19 @@
     "inlay_hints": {
         "enabled": true
     },
+    "file_types": {
+        "TOML": ["toml"]
+    },
+    "languages": {
+        "TOML": {
+            "language_servers": ["tombi"],
+            "formatter": {
+                "language_server": {
+                    "name": "tombi"
+                }
+            }
+        }
+    },
     "lsp": {
         "rust-analyzer": {
             "binary": {
@@ -23,6 +36,12 @@
                 "rustfmt": {
                     "extraArgs": ["+nightly"]
                 }
+            }
+        },
+        "tombi": {
+            "binary": {
+                "path": "/home/vscode/.local/bin/tombi",
+                "arguments": ["lsp"]
             }
         }
     }

@@ -2,12 +2,11 @@
 name = "ebpf"
 version.workspace = true
 edition.workspace = true
-authors.workspace = true
 repository.workspace = true
 
 [dependencies]
 cgroups = { path = "../cgroups" }
-
+common = { path = "programs/common", features = ["user"] }
 
 aya = { workspace = true }
 anyhow = { workspace = true }

@@ -2,13 +2,11 @@
 name = "ash"
 version.workspace = true
 edition.workspace = true
-authors.workspace = true
 repository.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true }
-iocraft = { workspace = true }
 log = { workspace = true }
 portable-pty = { workspace = true }
 rustix = { workspace = true }

@@ -13,10 +13,10 @@ use crate::config::{
     controllers::{
         cpu::{CpuLimits, CpuMax, CpuWeight, Uclamp, UclampMax, UclampMin},
         cpuset::{CpuSet, Cpus},
-        hugetlb::{HugetlbLimit, HugetlbLimits, HugetlbPageLimit},
+        hugetlb::{HugetlbLimits, HugetlbPageLimit},
         io::IoLimits,
-        mem::{MemoryLimit, MemoryLimits},
-        pid::{PidLimit, PidsLimits},
+        mem::MemoryLimits,
+        pid::PidsLimits,
     },
 };
 
@@ -43,6 +43,14 @@ impl Cgroup<'_> {
             hugetlb,
             rdma,
         } = config;
+
+        // Constructed up front, not at the end: if any write below fails and
+        // this function returns early via `?`, this local value still goes
+        // out of scope and its `Drop` impl cleans up whatever was already
+        // written, instead of leaking a half-configured cgroup.
+        let cgroup = Cgroup {
+            name: Cow::Owned(name.to_string()),
+        };
 
         let mut subtree_control = Vec::new();
 
@@ -125,59 +133,43 @@ impl Cgroup<'_> {
             subtree_control.push("+memory");
 
             if let Some(max) = max {
-                match max {
-                    MemoryLimit::Max => {
-                        create_full_cgroup_path_and_write(name, "memory.max", "max")?;
-                    }
-                    MemoryLimit::Value(qty) => {
-                        create_full_cgroup_path_and_write(name, "memory.max", qty)?;
-                    }
-                }
+                create_full_cgroup_path_and_write(name, "memory.max", max.to_cgroup_value()?)?;
             }
 
             if let Some(high) = high {
-                match high {
-                    MemoryLimit::Max => {
-                        create_full_cgroup_path_and_write(name, "memory.high", "max")?;
-                    }
-                    MemoryLimit::Value(qty) => {
-                        create_full_cgroup_path_and_write(name, "memory.high", qty)?;
-                    }
-                }
+                create_full_cgroup_path_and_write(name, "memory.high", high.to_cgroup_value()?)?;
             }
 
             if let Some(low) = low {
-                match low {
-                    MemoryLimit::Max => {
-                        create_full_cgroup_path_and_write(name, "memory.low", "0")?;
-                    }
-                    MemoryLimit::Value(qty) => {
-                        create_full_cgroup_path_and_write(name, "memory.low", qty)?;
-                    }
-                }
+                create_full_cgroup_path_and_write(name, "memory.low", low.to_cgroup_value()?)?;
             }
 
             if let Some(min) = min {
-                match min {
-                    MemoryLimit::Max => {
-                        create_full_cgroup_path_and_write(name, "memory.min", "0")?;
-                    }
-                    MemoryLimit::Value(qty) => {
-                        create_full_cgroup_path_and_write(name, "memory.min", qty)?;
-                    }
-                }
+                create_full_cgroup_path_and_write(name, "memory.min", min.to_cgroup_value()?)?;
             }
 
             if let Some(swap_max) = swap_max {
-                create_full_cgroup_path_and_write(name, "memory.swap.max", swap_max)?;
+                create_full_cgroup_path_and_write(
+                    name,
+                    "memory.swap.max",
+                    swap_max.to_cgroup_value()?,
+                )?;
             }
 
             if let Some(swap_high) = swap_high {
-                create_full_cgroup_path_and_write(name, "memory.swap.high", swap_high)?;
+                create_full_cgroup_path_and_write(
+                    name,
+                    "memory.swap.high",
+                    swap_high.to_cgroup_value()?,
+                )?;
             }
 
             if let Some(zswap_max) = zswap_max {
-                create_full_cgroup_path_and_write(name, "memory.zswap.max", zswap_max)?;
+                create_full_cgroup_path_and_write(
+                    name,
+                    "memory.zswap.max",
+                    zswap_max.to_cgroup_value()?,
+                )?;
             }
 
             if let Some(oom_group) = oom_group {
@@ -193,7 +185,9 @@ impl Cgroup<'_> {
             subtree_control.push("+io");
 
             if let Some(max) = max {
-                create_full_cgroup_path_and_write(name, "io.max", max)?;
+                for device in &max.devices {
+                    create_full_cgroup_path_and_write(name, "io.max", device)?;
+                }
             }
 
             if let Some(weight) = weight {
@@ -205,14 +199,7 @@ impl Cgroup<'_> {
             subtree_control.push("+pids");
 
             if let Some(max) = max {
-                match max {
-                    PidLimit::Max => {
-                        create_full_cgroup_path_and_write(name, "pids.max", "max")?;
-                    }
-                    PidLimit::Value(value) => {
-                        create_full_cgroup_path_and_write(name, "pids.max", value)?;
-                    }
-                }
+                create_full_cgroup_path_and_write(name, "pids.max", max)?;
             }
         }
 
@@ -246,7 +233,9 @@ impl Cgroup<'_> {
         if let Some(rdma) = rdma {
             subtree_control.push("+rdma");
 
-            create_full_cgroup_path_and_write(name, "rdma.max", rdma)?;
+            for (device, limit) in &rdma.limits {
+                create_full_cgroup_path_and_write(name, "rdma.max", format!("{device} {limit}"))?;
+            }
         }
 
         if let Some(HugetlbLimits { limits }) = hugetlb {
@@ -254,22 +243,11 @@ impl Cgroup<'_> {
 
             for HugetlbPageLimit { page_size, max } in limits {
                 if let Some(max) = max {
-                    match max {
-                        HugetlbLimit::Max => {
-                            create_full_cgroup_path_and_write(
-                                name,
-                                format!("hugetlb.{}.max", page_size),
-                                "max",
-                            )?;
-                        }
-                        HugetlbLimit::Value(qty) => {
-                            create_full_cgroup_path_and_write(
-                                name,
-                                format!("hugetlb.{}.max", page_size),
-                                qty,
-                            )?;
-                        }
-                    }
+                    create_full_cgroup_path_and_write(
+                        name,
+                        format!("hugetlb.{}.max", page_size),
+                        max.to_cgroup_value()?,
+                    )?;
                 }
             }
         }
@@ -280,9 +258,7 @@ impl Cgroup<'_> {
             subtree_control.join(" "),
         )?;
 
-        Ok(Cgroup {
-            name: Cow::Owned(name.to_string()),
-        })
+        Ok(cgroup)
     }
 
     pub fn add(&self, pid: pid_t) -> crate::Result<()> {
@@ -334,12 +310,17 @@ where
     P: AsRef<Path>,
     S: AsRef<str>,
 {
-    let cgroup_path = cgroup_path(path);
-    create_dir_all(&cgroup_path)?;
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(cgroup_path)?;
+    let file_path = cgroup_path(path);
+
+    // Only the cgroup directory itself needs to be created — the kernel
+    // auto-populates every control file (memory.max, cgroup.procs, etc.) as
+    // soon as the directory exists. `create_dir_all` must never be called on
+    // `file_path` itself, or it turns the control file into a directory.
+    if let Some(parent) = file_path.parent() {
+        create_dir_all(parent)?;
+    }
+
+    let mut file = OpenOptions::new().write(true).open(&file_path)?;
     writeln!(file, "{}", content.as_ref())?;
     Ok(())
 }

@@ -1,0 +1,51 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/nyanzebra/broto-buff/refs/heads/main/schemas/spec-schema.json
+
+types:
+    - kind: Tuple
+      name: Ttl
+      types:
+          - u64
+    - kind: Tuple
+      name: Id
+      types:
+          - u128
+
+requests:
+    name: Request
+    types:
+        - kind: Tuple
+          name: Account
+          types:
+              - Account
+        - kind: Tuple
+          name: Role
+          types:
+              - Role
+        - kind: Tuple
+          name: Session
+          types:
+              - Session
+        - kind: Tuple
+          name: Token
+          types:
+              - Token
+
+responses:
+    name: Response
+    types:
+        - kind: Tuple
+          name: Account
+          types:
+              - Account
+        - kind: Tuple
+          name: Role
+          types:
+              - Role
+        - kind: Tuple
+          name: Session
+          types:
+              - Session
+        - kind: Tuple
+          name: Token
+          types:
+              - Token

@@ -1,3 +1,5 @@
+#:schema https://raw.githubusercontent.com/nyanzebra/daemon/main/schemas/daemon-schema.json
+
 help = """
 The authentication server for managing all certificates and secrets on behalf of the ash daemon.
 """
@@ -83,10 +85,13 @@ WantedBy=multi-user.target
 [binary]
 name = "ash-authd"
 src = "ash-authd"
-dest = "/usr/local/bin/ash-authd"
+dst = "/usr/local/bin/ash-authd"
 
-[bootstrap]
-path = "/etc/ash/auth/config.toml"
+[bootstrap.path]
+Configuration = "ash/auth"
+
+[[bootstrap.configs]]
+filename = "config.toml"
 content = """
 address = "0.0.0.0"
 port = 23

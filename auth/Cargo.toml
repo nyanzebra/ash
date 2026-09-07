@@ -1,20 +1,20 @@
 [package]
 name = "authd"
 version.workspace = true
-authors.workspace = true
 edition.workspace = true
 repository.workspace = true
 
 [dependencies]
 api = { path = "../api" }
-daemon = { path = "../daemon" }
-fifo = { path = "../fifo" }
 proto = { path = "../proto" }
 
+daemon = { workspace = true }
+broto = { workspace = true }
 anyhow = { workspace = true }
 aws-lc-rs = { workspace = true }
 clap = { workspace = true }
 fjall = { workspace = true }
+futures-util = { workspace = true }
 log = { workspace = true }
 rcgen = {
   workspace = true,
@@ -24,12 +24,9 @@ rcgen = {
 thiserror = { workspace = true }
 time = { workspace = true }
 tokio = { workspace = true }
-tokio-stream = { workspace = true }
-tokio-util = { workspace = true, features = ["io"] }
+tokio-util = { workspace = true, features = ["io", "compat"] }
 toml = { workspace = true }
 totp-rs = { workspace = true, features = ["gen_secret"] }
-tracing = { workspace = true }
-uuid = { workspace = true, features = ["serde", "v4"] }
 
 [dev-dependencies]
 api = { path = "../api", features = ["tests"] }

@@ -2,12 +2,10 @@
 name = "proto"
 version.workspace = true
 edition.workspace = true
-authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-proto-derive = { path = "../proto-derive" }
-furl = { path = "../furl" }
+broto = { workspace = true, features = ["async"] }
+derive_more = { workspace = true, features = ["as_ref", "from", "into"] }
 
 thiserror = { workspace = true }
-tokio = { workspace = true }

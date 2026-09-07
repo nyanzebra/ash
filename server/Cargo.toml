@@ -2,7 +2,6 @@
 name = "ashd"
 version.workspace = true
 edition.workspace = true
-authors.workspace = true
 repository.workspace = true
 
 [[bin]]
@@ -14,14 +13,14 @@ access-control = { path="../access-control" }
 api = { path = "../api" }
 cgroups = { path = "../cgroups" }
 ebpf = { path = "../ebpf" }
-daemon = { path = "../daemon" }
 proto = { path = "../proto" }
 
+daemon = {workspace=true }
 anyhow = { workspace = true }
 aya = { workspace = true }
+broto = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 dashmap = { workspace = true }
-iocraft = { workspace = true }
 libc = { workspace = true }
 log = { workspace = true }
 parking_lot = { workspace = true }
