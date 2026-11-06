@@ -1,16 +1,16 @@
 use std::fmt::Display;
 
-use furl::Furl;
+use derive_more::{AsRef, Constructor, From, Into};
 
 pub mod account;
 pub mod role;
 pub mod session;
 pub mod token;
 
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Furl)]
+#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into)]
 pub struct Ttl(u64);
 
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Furl)]
+#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into)]
 pub struct Id(u128);
 
 impl Id {
@@ -37,7 +37,7 @@ impl Display for Id {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Furl)]
+#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into)]
 pub struct CorrelationId(Id);
 
 impl CorrelationId {
@@ -70,8 +70,9 @@ impl Display for CorrelationId {
     }
 }
 
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Furl)]
-pub struct Role(String);
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, AsRef, Constructor, From, Into)]
+#[from(String, &str)]
+pub struct Role(#[as_ref(str)] String);
 
 impl Display for Role {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -79,21 +80,25 @@ impl Display for Role {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Furl)]
-pub struct PublicKey(String);
+#[derive(Clone, Debug, Eq, PartialEq, AsRef, Constructor, From, Into)]
+#[from(String, &str)]
+pub struct PublicKey(#[as_ref(str)] String);
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Furl)]
-pub struct Reason(String);
+#[derive(Clone, Debug, Eq, Hash, PartialEq, AsRef, Constructor, From, Into)]
+#[from(String, &str)]
+pub struct Reason(#[as_ref(str)] String);
 
 pub type Result<T> = std::result::Result<T, Reason>;
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Furl)]
-pub struct Token(String);
+#[derive(Clone, Debug, Eq, Hash, PartialEq, AsRef, Constructor, From, Into)]
+#[from(String, &str)]
+pub struct Token(#[as_ref(str)] String);
 
-#[derive(Clone, Debug, Eq, PartialEq, Furl)]
-pub struct Cert(String);
+#[derive(Clone, Debug, Eq, PartialEq, AsRef, Constructor, From, Into)]
+#[from(String, &str)]
+pub struct Cert(#[as_ref(str)] String);
 
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Furl)]
+#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into)]
 pub struct AccountId(Id);
 
 impl AccountId {
@@ -179,31 +184,31 @@ mod v1 {
 
     impl From<v1::Role> for Role {
         fn from(role: v1::Role) -> Self {
-            Self(role.as_ref().to_string())
+            Self(role.into())
         }
     }
 
     impl From<Role> for v1::Role {
         fn from(role: Role) -> Self {
-            v1::Role::from(role.as_ref())
+            Self::from(role.0)
         }
     }
 
     impl From<v1::PublicKey> for PublicKey {
         fn from(key: v1::PublicKey) -> Self {
-            Self(key.as_ref().to_string())
+            Self(key.into())
         }
     }
 
     impl From<PublicKey> for v1::PublicKey {
         fn from(key: PublicKey) -> Self {
-            v1::PublicKey::from(key.as_ref())
+            Self::from(key.0)
         }
     }
 
     impl From<v1::Cert> for Cert {
         fn from(msg: v1::Cert) -> Self {
-            Self(msg.as_ref().to_string())
+            Self(msg.into())
         }
     }
 
@@ -215,7 +220,7 @@ mod v1 {
 
     impl From<v1::Token> for Token {
         fn from(msg: v1::Token) -> Self {
-            Self(msg.as_ref().to_string())
+            Self(msg.into())
         }
     }
 
@@ -227,25 +232,25 @@ mod v1 {
 
     impl From<v1::AccountId> for AccountId {
         fn from(msg: v1::AccountId) -> Self {
-            Self(msg.into_inner().into())
+            Self(v1::Id::from(msg).into())
         }
     }
 
     impl From<AccountId> for v1::AccountId {
         fn from(msg: AccountId) -> Self {
-            Self::new(msg.into_inner().into())
+            Self::from(v1::Id::from(msg.0))
         }
     }
 
     impl From<v1::Reason> for Reason {
         fn from(reason: v1::Reason) -> Self {
-            Self(reason.into_inner())
+            Self(reason.into())
         }
     }
 
     impl From<Reason> for v1::Reason {
         fn from(reason: Reason) -> Self {
-            Self::new(reason.0)
+            Self::from(reason.0)
         }
     }
 

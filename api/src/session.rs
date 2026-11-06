@@ -1,10 +1,10 @@
 use std::fmt::Display;
 
-use furl::Furl;
+use derive_more::{Constructor, From, Into};
 
 use crate::{AccountId, Cert, CorrelationId, Id, PublicKey, Role, Token, Ttl};
 
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Furl)]
+#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into)]
 pub struct SessionId(Id);
 
 impl SessionId {
@@ -97,13 +97,13 @@ mod v1 {
 
     impl From<SessionId> for session::SessionId {
         fn from(value: SessionId) -> Self {
-            Self::new(value.into_inner().into())
+            Self::from(proto::v1::Id::from(value.0))
         }
     }
 
     impl From<session::SessionId> for SessionId {
         fn from(value: session::SessionId) -> Self {
-            Self::new(value.into_inner().into())
+            Self(proto::v1::Id::from(value).into())
         }
     }
 
