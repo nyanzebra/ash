@@ -15,7 +15,6 @@ mod auth;
 mod config;
 mod error;
 mod sandbox;
-mod server;
 mod session;
 
 use crate::{
