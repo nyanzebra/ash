@@ -3,6 +3,7 @@ use std::fmt::Display;
 use derive_more::{AsRef, Constructor, From, Into};
 
 pub mod account;
+pub mod admin;
 pub mod identity;
 pub mod role;
 pub mod session;
@@ -132,9 +133,43 @@ impl From<AccountId> for [u8; size_of::<AccountId>()] {
     }
 }
 
+#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into)]
+pub struct AdminId(Id);
+
+impl Display for AdminId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl AdminId {
+    pub fn generate() -> Self {
+        Self(Id::generate())
+    }
+}
+
+impl From<u128> for AdminId {
+    fn from(value: u128) -> Self {
+        value.to_be_bytes().into()
+    }
+}
+
+impl From<[u8; size_of::<AdminId>()]> for AdminId {
+    fn from(bytes: [u8; size_of::<AdminId>()]) -> Self {
+        Self(Id::from(bytes))
+    }
+}
+
+impl From<AdminId> for [u8; size_of::<AdminId>()] {
+    fn from(id: AdminId) -> Self {
+        id.0.into()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Request {
     Account(account::Request),
+    Admin(admin::Request),
     Role(role::Request),
     Session(session::Request),
     Token(token::Request),
@@ -143,6 +178,7 @@ pub enum Request {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Response {
     Account(account::Response),
+    Admin(admin::Response),
     Role(role::Response),
     Session(session::Response),
     Token(token::Response),
@@ -249,6 +285,18 @@ mod v1 {
         }
     }
 
+    impl From<v1::AdminId> for AdminId {
+        fn from(msg: v1::AdminId) -> Self {
+            Self(v1::Id::from(msg).into())
+        }
+    }
+
+    impl From<AdminId> for v1::AdminId {
+        fn from(msg: AdminId) -> Self {
+            Self::from(v1::Id::from(msg.0))
+        }
+    }
+
     impl From<v1::Reason> for Reason {
         fn from(reason: v1::Reason) -> Self {
             Self(reason.into())
@@ -265,6 +313,7 @@ mod v1 {
         fn from(msg: v1::Request) -> Self {
             match msg {
                 v1::Request::Account(account) => Self::Account(account.into()),
+                v1::Request::Admin(admin) => Self::Admin(admin.into()),
                 v1::Request::Role(role) => Self::Role(role.into()),
                 v1::Request::Session(session) => Self::Session(session.into()),
                 v1::Request::Token(token) => Self::Token(token.into()),
@@ -276,6 +325,7 @@ mod v1 {
         fn from(msg: Request) -> Self {
             match msg {
                 Request::Account(account) => Self::Account(account.into()),
+                Request::Admin(admin) => Self::Admin(admin.into()),
                 Request::Role(role) => Self::Role(role.into()),
                 Request::Session(session) => Self::Session(session.into()),
                 Request::Token(token) => Self::Token(token.into()),
@@ -301,6 +351,7 @@ mod v1 {
         fn from(msg: v1::Response) -> Self {
             match msg {
                 v1::Response::Account(account) => Self::Account(account.into()),
+                v1::Response::Admin(admin) => Self::Admin(admin.into()),
                 v1::Response::Role(role) => Self::Role(role.into()),
                 v1::Response::Session(session) => Self::Session(session.into()),
                 v1::Response::Token(token) => Self::Token(token.into()),
@@ -312,6 +363,7 @@ mod v1 {
         fn from(msg: Response) -> Self {
             match msg {
                 Response::Account(account) => Self::Account(account.into()),
+                Response::Admin(admin) => Self::Admin(admin.into()),
                 Response::Role(role) => Self::Role(role.into()),
                 Response::Session(session) => Self::Session(session.into()),
                 Response::Token(token) => Self::Token(token.into()),

@@ -6,6 +6,8 @@ pub struct Generate {
     pub account_id: AccountId,
     pub role: Role,
     pub ttl: Ttl,
+    /// Boolean on the wire (0 = false, non-zero = true); `broto` has no `bool` support.
+    pub additional_device: u8,
 }
 
 #[derive(Debug, broto::Encode, broto::Decode)]

@@ -6,6 +6,7 @@ pub struct Generate {
     pub account_id: AccountId,
     pub role: Role,
     pub ttl: Ttl,
+    pub additional_device: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -36,6 +37,7 @@ mod v1 {
                 account_id: value.account_id.into(),
                 role: value.role.into(),
                 ttl: value.ttl.into(),
+                additional_device: u8::from(value.additional_device),
             }
         }
     }
@@ -47,6 +49,7 @@ mod v1 {
                 account_id: value.account_id.into(),
                 role: value.role.into(),
                 ttl: value.ttl.into(),
+                additional_device: value.additional_device != 0,
             }
         }
     }
