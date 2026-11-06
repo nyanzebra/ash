@@ -193,6 +193,15 @@ impl Store {
         self.cas.paths()
     }
 
+    /// See [`ca::Store::renew_server_cert`].
+    pub(crate) async fn renew_server_cert(
+        &self,
+        within: std::time::Duration,
+        force: bool,
+    ) -> crate::Result<Option<i64>> {
+        self.cas.renew_server_cert(within, force).await
+    }
+
     /// Creates the TLS server certificate for `names` unless one exists.
     pub(crate) async fn ensure_server_cert(&self, names: &[String]) -> crate::Result<bool> {
         self.cas.ensure_server_cert(names).await
@@ -340,6 +349,22 @@ impl Store {
         self.session_log.remove(&[session_id])
     }
 
+    /// Drops expired tokens and sessions, from memory and from the database.
+    /// Returns how many sessions went. Run it periodically, nothing else
+    /// removes them.
+    pub(crate) fn purge_expired(&mut self) -> usize {
+        self.purge_expired_at(unix_now())
+    }
+
+    fn purge_expired_at(&mut self, now: u64) -> usize {
+        self.tokens.cleanup(now);
+        let gone = self.sessions.cleanup(now);
+        if !gone.is_empty() {
+            self.forget(&gone);
+        }
+        gone.len()
+    }
+
     /// Drops sessions that have been removed from memory from the disk too.
     fn forget(&mut self, ids: &[SessionId]) {
         if let Err(err) = self.session_log.remove(ids) {
@@ -465,6 +490,74 @@ mod tests {
         assert_eq!(live.len(), 1);
         assert_eq!(live[0].id, ids[1]);
         assert_eq!(store.session_log.load().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_server_certificate_is_renewed_in_place_with_its_names() {
+        use std::time::Duration;
+
+        use crate::ca::ServerCertInfo;
+
+        let (_dir, store) = store().await;
+        let names = vec!["authd.example".to_owned(), "10.0.0.7".to_owned()];
+        assert!(store.ensure_server_cert(&names).await.unwrap());
+        let (cert, key) = (
+            store.ca_paths().server_cert(),
+            store.ca_paths().server_key(),
+        );
+        let before = ServerCertInfo::read(&cert).unwrap();
+        assert_eq!(before.names, names);
+        let old_key = std::fs::read(&key).unwrap();
+
+        // a fresh certificate is left alone
+        let day = Duration::from_secs(86_400);
+        assert_eq!(
+            store.renew_server_cert(30 * day, false).await.unwrap(),
+            None
+        );
+        assert_eq!(std::fs::read(&key).unwrap(), old_key);
+
+        // one that expires within the window is replaced, same names
+        let renewed = store.renew_server_cert(400 * day, false).await.unwrap();
+        assert!(renewed.is_some());
+        assert_ne!(std::fs::read(&key).unwrap(), old_key);
+        let after = ServerCertInfo::read(&cert).unwrap();
+        assert_eq!(after.names, names);
+        assert!(after.not_after >= before.not_after);
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            std::fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // and it can be forced
+        assert!(store.renew_server_cert(day, true).await.unwrap().is_some());
+        // no leftovers
+        assert!(!cert.with_extension("crt.new").exists());
+    }
+
+    #[tokio::test]
+    async fn expired_sessions_and_tokens_are_purged() {
+        let (_dir, mut store) = store().await;
+        let id = account(&mut store, "a@x.com", &["ro", "rw"]).await;
+        let token = |store: &mut Store, role: &str| {
+            store
+                .generate_token_for_account(id, Role::from(role), Ttl::from(60), false)
+                .unwrap()
+        };
+        let t = token(&mut store, "ro");
+        store.create_session(t, csr(), None).unwrap();
+        let unredeemed = token(&mut store, "rw");
+
+        assert_eq!(store.purge_expired(), 0, "nothing has expired yet");
+        assert!(store.get_sessions(id).is_some());
+
+        // a day later: the session and the token are gone, in the database too
+        let later = unix_now() + 24 * 60 * 60;
+        assert_eq!(store.purge_expired_at(later), 1);
+        assert!(store.get_sessions(id).is_none());
+        assert!(store.session_log.load().unwrap().is_empty());
+        assert!(store.create_session(unredeemed, csr(), None).is_err());
     }
 
     #[tokio::test]

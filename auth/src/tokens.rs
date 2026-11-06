@@ -144,7 +144,7 @@ impl Tokens {
     }
 
     /// Removes expired tokens from the internal state.
-    fn cleanup(&mut self, now: u64) {
+    pub(crate) fn cleanup(&mut self, now: u64) {
         let live = self.expire_map.split_off(&now);
         for hashes in std::mem::replace(&mut self.expire_map, live).into_values() {
             for h in hashes {

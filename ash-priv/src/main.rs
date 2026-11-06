@@ -130,11 +130,31 @@ async fn main() -> anyhow::Result<()> {
             }
             tokio::select! {
                 res = server.serve(listener, Peer::Ashd(ashd.uid.as_raw())) => res?,
-                _ = tokio::signal::ctrl_c() => log::info!("shutting down"),
+                () = shutdown() => log::info!("shutting down"),
             }
         }
     }
     Ok(())
+}
+
+/// Resolves on SIGINT or SIGTERM (what systemd sends).
+async fn shutdown() {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    match (
+        signal(SignalKind::terminate()),
+        signal(SignalKind::interrupt()),
+    ) {
+        (Ok(mut term), Ok(mut int)) => {
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = int.recv() => {}
+            }
+        }
+        _ => {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
 }
 
 /// Binds the socket for `ashd`'s group only; the peer credentials are checked

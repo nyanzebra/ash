@@ -341,7 +341,94 @@ pub(crate) struct ServerCert {
     pub(crate) key_pem: String,
 }
 
+/// What a server certificate on disk says about itself.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ServerCertInfo {
+    /// DNS names and IP addresses, as given when it was issued.
+    pub(crate) names: Vec<String>,
+    /// Unix time.
+    pub(crate) not_after: i64,
+}
+
+impl ServerCertInfo {
+    pub(crate) fn read(path: &Path) -> crate::Result<Self> {
+        use x509_parser::{
+            extensions::{GeneralName, ParsedExtension},
+            pem::parse_x509_pem,
+        };
+
+        let bad = |what: &str| Error::Tls(format!("{}: {what}", path.display()));
+        let pem = std::fs::read(path)?;
+        let (_, pem) = parse_x509_pem(&pem).map_err(|_| bad("not a PEM certificate"))?;
+        let cert = pem.parse_x509().map_err(|_| bad("not a certificate"))?;
+        let mut names = vec![];
+        for ext in cert.extensions() {
+            if let ParsedExtension::SubjectAlternativeName(san) = ext.parsed_extension() {
+                for name in &san.general_names {
+                    match name {
+                        GeneralName::DNSName(dns) => names.push((*dns).to_owned()),
+                        GeneralName::IPAddress(ip) => match ip.len() {
+                            4 => names.push(
+                                std::net::Ipv4Addr::from(
+                                    <[u8; 4]>::try_from(*ip).expect("4 bytes"),
+                                )
+                                .to_string(),
+                            ),
+                            16 => names.push(
+                                std::net::Ipv6Addr::from(
+                                    <[u8; 16]>::try_from(*ip).expect("16 bytes"),
+                                )
+                                .to_string(),
+                            ),
+                            _ => return Err(bad("odd IP address in the SAN")),
+                        },
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if names.is_empty() {
+            return Err(bad("no names in the certificate"));
+        }
+        Ok(Self {
+            names,
+            not_after: cert.validity().not_after.timestamp(),
+        })
+    }
+}
+
 impl ServerCert {
+    /// Replaces the certificate and key below `paths` atomically (the files
+    /// are written next to them and renamed), keeping their owner. Used to
+    /// renew: a reader sees the old pair or the new one, never half of one.
+    pub(crate) async fn replace(&self, paths: &Paths) -> crate::Result<()> {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let (cert_path, key_path) = (paths.server_cert(), paths.server_key());
+        let (cert, key) = (self.cert_pem.clone(), self.key_pem.clone());
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            // The key goes first: a key without its certificate is only
+            // a failed start, the other way round could serve a bad pair.
+            for (path, contents, mode) in [
+                (&key_path, key.as_bytes(), 0o600),
+                (&cert_path, cert.as_bytes(), 0o644),
+            ] {
+                let owner = std::fs::metadata(path)?;
+                let mut tmp = path.clone().into_os_string();
+                tmp.push(".new");
+                let tmp = PathBuf::from(tmp);
+                let _ = std::fs::remove_file(&tmp);
+                write_new(&tmp, contents, mode)?;
+                std::os::unix::fs::chown(&tmp, Some(owner.uid()), Some(owner.gid()))?;
+                std::fs::rename(&tmp, path)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(std::io::Error::other)??;
+        Ok(())
+    }
+
     /// Writes the certificate and key below `paths`, never overwriting.
     pub(crate) async fn save(&self, paths: &Paths) -> crate::Result<()> {
         let (cert_path, key_path) = (paths.server_cert(), paths.server_key());

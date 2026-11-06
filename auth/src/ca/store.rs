@@ -97,6 +97,30 @@ impl Store {
         Ok(true)
     }
 
+    /// Issues a new TLS server certificate with the names of the current
+    /// one if that expires within `within`, or always with `force`. Returns
+    /// the new expiry (unix time). The running daemon keeps serving the old
+    /// one until it is restarted.
+    pub(crate) async fn renew_server_cert(
+        &self,
+        within: std::time::Duration,
+        force: bool,
+    ) -> crate::Result<Option<i64>> {
+        let current = super::ServerCertInfo::read(&self.paths.server_cert())?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or_default();
+        if !force && current.not_after - now > within.as_secs() as i64 {
+            return Ok(None);
+        }
+        let cert = self.root.server_cert(&current.names)?;
+        cert.replace(&self.paths).await?;
+        Ok(Some(
+            super::ServerCertInfo::read(&self.paths.server_cert())?.not_after,
+        ))
+    }
+
     pub(crate) fn get(&self, role: &Role) -> Option<&IntermediateCA> {
         self.roles.get(role)
     }

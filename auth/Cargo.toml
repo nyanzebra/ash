@@ -30,6 +30,7 @@ rcgen = {
 }
 thiserror = { workspace = true }
 time = { workspace = true }
+x509-parser = { workspace = true }
 tokio = { workspace = true }
 tokio-rustls = { workspace = true }
 tokio-util = { workspace = true, features = ["io", "compat"] }

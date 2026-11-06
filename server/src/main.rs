@@ -83,17 +83,39 @@ async fn main() -> anyhow::Result<()> {
                 grace: std::time::Duration::from_secs(backends.outage_grace_secs),
             });
 
-            session::run(
-                format!("{}:{}", session.bind_address, session.port),
-                session_tls,
-                session.max_connections,
-                ctx,
-            )
-            .await?;
+            tokio::select! {
+                res = session::run(
+                    format!("{}:{}", session.bind_address, session.port),
+                    session_tls,
+                    session.max_connections,
+                    ctx,
+                ) => res?,
+                () = shutdown() => info!("shutting down"),
+            }
         }
     }
 
     Ok(())
+}
+
+/// Resolves on SIGINT or SIGTERM (what systemd sends).
+async fn shutdown() {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    match (
+        signal(SignalKind::terminate()),
+        signal(SignalKind::interrupt()),
+    ) {
+        (Ok(mut term), Ok(mut int)) => {
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = int.recv() => {}
+            }
+        }
+        _ => {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
 }
 
 /// Builds an acceptor that requires a client certificate chaining to

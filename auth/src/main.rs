@@ -84,6 +84,17 @@ enum Args {
         admin_dir: PathBuf,
     },
     Uninstall,
+    /// Issue a new TLS server certificate (same names) when the current one
+    /// is close to expiry. Restart authd afterwards, it reads the
+    /// certificate at start. Run as the owner of the state (or root).
+    RenewServerCert {
+        /// Renew if it expires within this many days.
+        #[arg(long, default_value_t = 30)]
+        within_days: u64,
+        /// Renew whatever its expiry.
+        #[arg(long)]
+        force: bool,
+    },
     Start {
         /// TLS listener for enrolment and administration.
         #[arg(long, default_value = "0.0.0.0:2223")]
@@ -159,6 +170,21 @@ async fn main() -> anyhow::Result<()> {
         Args::Uninstall => {
             daemon()?.uninstall()?;
         }
+        Args::RenewServerCert { within_days, force } => {
+            let store = Store::new(&db_path, &root).await?;
+            let within = std::time::Duration::from_secs(within_days * 86_400);
+            match store.renew_server_cert(within, force).await? {
+                Some(not_after) => {
+                    println!(
+                        "Issued a new server certificate, valid until {}. Restart authd.",
+                        unix_to_utc(not_after)
+                    );
+                }
+                None => {
+                    println!("The server certificate is good for more than {within_days} days.")
+                }
+            }
+        }
         Args::Start {
             listen,
             socket,
@@ -172,6 +198,7 @@ async fn main() -> anyhow::Result<()> {
                 log::warn!("no user '{server_user}', ashd will not be able to query sessions");
             }
             let store = Store::new(&db_path, &root).await?;
+            warn_if_expiring(store.ca_paths());
             let acceptor = tls::acceptor(store.ca_paths())?;
             // Refuses to start on a log that does not verify.
             let audit = audit::Audit::open_with(
@@ -197,10 +224,12 @@ async fn main() -> anyhow::Result<()> {
             let unix = bind_unix(&socket)?;
             log::info!("listening on {listen} and {}", socket.display());
 
+            tokio::spawn(service::purge_loop(shared.clone()));
+
             tokio::select! {
                 res = service::serve_tls(shared.clone(), tcp, acceptor) => res?,
                 res = service::serve_unix(shared, unix, server_uid) => res?,
-                _ = tokio::signal::ctrl_c() => log::info!("shutting down"),
+                () = shutdown() => log::info!("shutting down"),
             }
         }
     }
@@ -219,6 +248,51 @@ fn print_bootstrapped(done: &bootstrap::Bootstrapped) {
 
 /// Binds the Unix socket, replacing a stale socket from a previous run but
 /// nothing else.
+fn unix_to_utc(secs: i64) -> String {
+    time::OffsetDateTime::from_unix_timestamp(secs)
+        .map(|t| t.to_string())
+        .unwrap_or_else(|_| secs.to_string())
+}
+
+/// Clients stop trusting the server the day its certificate expires, so say
+/// so early (`authd renew-server-cert`).
+fn warn_if_expiring(paths: &ca::Paths) {
+    match ca::ServerCertInfo::read(&paths.server_cert()) {
+        Ok(info) => {
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+            let left = (info.not_after - now) / 86_400;
+            if left < 0 {
+                log::error!("the TLS server certificate expired, run `authd renew-server-cert`");
+            } else if left < 30 {
+                log::warn!(
+                    "the TLS server certificate expires in {left} days, run `authd renew-server-cert`"
+                );
+            }
+        }
+        Err(err) => log::warn!("unable to read the TLS server certificate: {err}"),
+    }
+}
+
+/// Resolves on SIGINT or SIGTERM (what systemd sends).
+async fn shutdown() {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    match (
+        signal(SignalKind::terminate()),
+        signal(SignalKind::interrupt()),
+    ) {
+        (Ok(mut term), Ok(mut int)) => {
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = int.recv() => {}
+            }
+        }
+        _ => {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+}
+
 fn bind_unix(path: &std::path::Path) -> anyhow::Result<UnixListener> {
     use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 

@@ -368,6 +368,18 @@ pub(crate) async fn dispatch(shared: &Shared, caller: &Caller, request: Request)
     response
 }
 
+/// Removes expired sessions and tokens once a minute.
+pub(crate) async fn purge_loop(shared: Arc<Shared>) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(60));
+    loop {
+        ticker.tick().await;
+        let gone = shared.store.lock().await.purge_expired();
+        if gone > 0 {
+            info!("{gone} expired session(s) removed");
+        }
+    }
+}
+
 /// What a successful request takes away from the host.
 enum Removal {
     Account(String),
