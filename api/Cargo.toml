@@ -28,7 +28,7 @@ x509-parser = { workspace = true }
 [build-dependencies]
 broto-buff = {
   git = "https://github.com/nyanzebra/broto-buff.git",
-  branch = "main",
+  rev = "9c177a39ea6b1876c8471eff708802f5c42bbefa",
   default-features = false,
   features = ["async"]
 }

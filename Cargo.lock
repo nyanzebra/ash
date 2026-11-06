@@ -7,7 +7,7 @@ name = "access-control"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "aya-build 0.2.1 (git+https://github.com/aya-rs/aya)",
+ "aya-build 0.2.1 (git+https://github.com/aya-rs/aya?rev=be4f54471271c295379a0c3a336a2ab3535e8bbd)",
  "cargo_metadata",
  "exacl",
  "serde",
@@ -104,7 +104,7 @@ dependencies = [
  "anyhow",
  "api",
  "base64 0.22.1",
- "broto",
+ "broto 0.1.0 (git+https://github.com/nyanzebra/broto.git?rev=f5a8977637380f34c7cf5c902b0d8f03e1ba06b2)",
  "clap",
  "env_logger",
  "futures-util",
@@ -156,7 +156,7 @@ dependencies = [
  "anyhow",
  "api",
  "audit",
- "broto",
+ "broto 0.1.0 (git+https://github.com/nyanzebra/broto.git?rev=f5a8977637380f34c7cf5c902b0d8f03e1ba06b2)",
  "clap",
  "daemon",
  "env_logger",
@@ -242,7 +242,7 @@ dependencies = [
  "api",
  "audit",
  "aws-lc-rs",
- "broto",
+ "broto 0.1.0 (git+https://github.com/nyanzebra/broto.git?rev=f5a8977637380f34c7cf5c902b0d8f03e1ba06b2)",
  "clap",
  "daemon",
  "env_logger",
@@ -254,12 +254,10 @@ dependencies = [
  "priv-api",
  "proto",
  "rcgen",
- "rstest",
  "rustls-pki-types",
  "serde",
  "serde_json",
  "tempfile",
- "test-case",
  "thiserror",
  "time",
  "tokio",
@@ -332,7 +330,7 @@ dependencies = [
 [[package]]
 name = "aya-build"
 version = "0.2.1"
-source = "git+https://github.com/aya-rs/aya#be4f54471271c295379a0c3a336a2ab3535e8bbd"
+source = "git+https://github.com/aya-rs/aya?rev=be4f54471271c295379a0c3a336a2ab3535e8bbd#be4f54471271c295379a0c3a336a2ab3535e8bbd"
 dependencies = [
  "anyhow",
  "cargo_metadata",
@@ -476,7 +474,19 @@ name = "broto"
 version = "0.1.0"
 source = "git+https://github.com/nyanzebra/broto.git?branch=main#f5a8977637380f34c7cf5c902b0d8f03e1ba06b2"
 dependencies = [
- "broto-derive",
+ "broto-derive 0.1.0 (git+https://github.com/nyanzebra/broto.git?branch=main)",
+ "futures",
+ "futures-io",
+ "futures-util",
+ "thiserror",
+]
+
+[[package]]
+name = "broto"
+version = "0.1.0"
+source = "git+https://github.com/nyanzebra/broto.git?rev=f5a8977637380f34c7cf5c902b0d8f03e1ba06b2#f5a8977637380f34c7cf5c902b0d8f03e1ba06b2"
+dependencies = [
+ "broto-derive 0.1.0 (git+https://github.com/nyanzebra/broto.git?rev=f5a8977637380f34c7cf5c902b0d8f03e1ba06b2)",
  "futures",
  "futures-io",
  "futures-util",
@@ -486,9 +496,9 @@ dependencies = [
 [[package]]
 name = "broto-buff"
 version = "0.1.0"
-source = "git+https://github.com/nyanzebra/broto-buff.git?branch=main#9c177a39ea6b1876c8471eff708802f5c42bbefa"
+source = "git+https://github.com/nyanzebra/broto-buff.git?rev=9c177a39ea6b1876c8471eff708802f5c42bbefa#9c177a39ea6b1876c8471eff708802f5c42bbefa"
 dependencies = [
- "broto",
+ "broto 0.1.0 (git+https://github.com/nyanzebra/broto.git?branch=main)",
  "schemars",
  "serde",
  "thiserror",
@@ -499,6 +509,16 @@ dependencies = [
 name = "broto-derive"
 version = "0.1.0"
 source = "git+https://github.com/nyanzebra/broto.git?branch=main#f5a8977637380f34c7cf5c902b0d8f03e1ba06b2"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "broto-derive"
+version = "0.1.0"
+source = "git+https://github.com/nyanzebra/broto.git?rev=f5a8977637380f34c7cf5c902b0d8f03e1ba06b2#f5a8977637380f34c7cf5c902b0d8f03e1ba06b2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -613,7 +633,7 @@ dependencies = [
 [[package]]
 name = "cgroups"
 version = "0.1.0"
-source = "git+https://github.com/nyanzebra/cgroups.git?branch=main#6f009e84c03686291e40dfd41cbf8daa778998fe"
+source = "git+https://github.com/nyanzebra/cgroups.git?rev=6f009e84c03686291e40dfd41cbf8daa778998fe#6f009e84c03686291e40dfd41cbf8daa778998fe"
 dependencies = [
  "libc",
  "log",
@@ -740,7 +760,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 [[package]]
 name = "daemon"
 version = "0.1.0"
-source = "git+https://github.com/nyanzebra/daemon.git?branch=main#ab3b84c9145107cd7b333b1f392b6da2dcf3b8cc"
+source = "git+https://github.com/nyanzebra/daemon.git?rev=ab3b84c9145107cd7b333b1f392b6da2dcf3b8cc#ab3b84c9145107cd7b333b1f392b6da2dcf3b8cc"
 dependencies = [
  "libc",
  "log",
@@ -906,7 +926,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "aya",
- "aya-build 0.2.1 (git+https://github.com/aya-rs/aya)",
+ "aya-build 0.2.1 (git+https://github.com/aya-rs/aya?rev=be4f54471271c295379a0c3a336a2ab3535e8bbd)",
  "cargo_metadata",
  "cgroups",
  "common",
@@ -1103,12 +1123,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd"
 
 [[package]]
-name = "futures-timer"
-version = "3.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af43fadb8a98512d547e37b4e92e0ced13e205c061b87b4623eff01d918d6968"
-
-[[package]]
 name = "futures-util"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1146,12 +1160,6 @@ dependencies = [
  "libc",
  "r-efi",
 ]
-
-[[package]]
-name = "glob"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "hashbrown"
@@ -1601,15 +1609,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "proc-macro-crate"
-version = "3.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f"
-dependencies = [
- "toml_edit",
-]
-
-[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1634,7 +1633,7 @@ dependencies = [
 name = "proto"
 version = "0.1.0"
 dependencies = [
- "broto",
+ "broto 0.1.0 (git+https://github.com/nyanzebra/broto.git?rev=f5a8977637380f34c7cf5c902b0d8f03e1ba06b2)",
  "derive_more",
  "futures",
  "thiserror",
@@ -1738,12 +1737,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
-name = "relative-path"
-version = "1.9.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba39f3699c378cd8970968dcbff9c43159ea4cfbd88d43c00b22f2ef10a435d2"
-
-[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1755,35 +1748,6 @@ dependencies = [
  "libc",
  "untrusted 0.9.0",
  "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "rstest"
-version = "0.28.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b376e512f30a7686a8dbc6aeaace99b3ade1c26c1c63473473a817ade226dafc"
-dependencies = [
- "futures-timer",
- "futures-util",
- "rstest_macros",
-]
-
-[[package]]
-name = "rstest_macros"
-version = "0.28.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88512dbfb5b73a0dfa38aef7bc73b5657035fce477b923faf12d332dd83051ea"
-dependencies = [
- "cfg-if",
- "glob",
- "proc-macro-crate",
- "proc-macro2",
- "quote",
- "regex",
- "relative-path",
- "rustc_version",
- "syn 2.0.119",
- "unicode-ident",
 ]
 
 [[package]]
@@ -2117,39 +2081,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "test-case"
-version = "3.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae6e80608d2037173d7d59a09089d249e43352c182f6dde6b00d138bcb7cfdbe"
-dependencies = [
- "test-case-macros",
-]
-
-[[package]]
-name = "test-case-core"
-version = "3.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29b8e1f65819001927b8cdcbb5560f2428212f2e5ab5684e3c6815a4d80e72db"
-dependencies = [
- "cfg-if",
- "proc-macro2",
- "quote",
- "syn 3.0.9",
-]
-
-[[package]]
-name = "test-case-macros"
-version = "3.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "802d6165a14df1598b7290a8c546df402940d3cfbe82d15c0fd35de176771693"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.9",
- "test-case-core",
-]
-
-[[package]]
 name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2273,18 +2204,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b86d767906c6c42421dcba507eb9d203e779497710a47782a224bb871653053"
 dependencies = [
  "serde_core",
-]
-
-[[package]]
-name = "toml_edit"
-version = "0.25.18+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ec6e78bd70db9420d8d212fa9dc97f116448a1ceff5d00eabb991d407e21396"
-dependencies = [
- "indexmap",
- "toml_datetime",
- "toml_parser",
- "winnow",
 ]
 
 [[package]]
@@ -2564,9 +2483,6 @@ name = "winnow"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
-dependencies = [
- "memchr",
-]
 
 [[package]]
 name = "x509-parser"

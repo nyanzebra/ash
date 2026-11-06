@@ -15,6 +15,6 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 
 [build-dependencies]
-aya-build = { git = "https://github.com/aya-rs/aya" }
+aya-build = { git = "https://github.com/aya-rs/aya", rev = "be4f54471271c295379a0c3a336a2ab3535e8bbd" }
 anyhow = "1"
 cargo_metadata = "0.23.1"

@@ -1,6 +1,5 @@
 [build]
 target-dir = "target"
-rustflags = ["-C", "target-cpu=native"]
 
 [target.bpfel-unknown-none]
 rustflags = [

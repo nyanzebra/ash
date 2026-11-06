@@ -162,8 +162,13 @@ impl<T> AllowList<T> {
     pub fn iter(&self) -> impl Iterator<Item = &T> {
         self.0.iter()
     }
+}
 
-    pub fn into_iter(self) -> impl Iterator<Item = T> {
+impl<T> IntoIterator for AllowList<T> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+
+    fn into_iter(self) -> Self::IntoIter {
         self.0.into_iter()
     }
 }

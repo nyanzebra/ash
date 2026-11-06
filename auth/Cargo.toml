@@ -39,6 +39,4 @@ toml = { workspace = true }
 pem = "4"
 x509-parser = { version = "0.18", features = ["verify-aws"] }
 
-rstest = { workspace = true }
 tempfile = { workspace = true }
-test-case = { workspace = true }

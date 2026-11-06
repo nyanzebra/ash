@@ -1,0 +1,48 @@
+# Not yet run on GitHub (written without access to a runner), check the first
+# run. The eBPF programs need a nightly toolchain with rust-src and bpf-linker,
+# see ebpf/build.rs and .devcontainer/Dockerfile.
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: System packages
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libacl1-dev
+
+      # rust-toolchain.toml picks the stable toolchain; nightly is for the
+      # nested eBPF build only.
+      - name: Toolchains
+        run: |
+          rustup toolchain install nightly --component rust-src --profile minimal
+          rustup show
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: bpf-linker
+        run: cargo install bpf-linker --locked
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      # The ebpf lib tests load programs into the kernel, and access-control
+      # needs a filesystem with ACLs; both are skipped here and belong in a
+      # privileged job (tracker P-12).
+      - name: Test
+        run: cargo test --workspace --exclude ebpf --exclude access-control
+
+      - name: Test (ebpf config only)
+        run: cargo test -p ebpf --lib config::
