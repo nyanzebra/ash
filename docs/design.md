@@ -2,7 +2,7 @@
 
 ASH is an SSH alternative that offers mTLS and mechanisms for limited-access terminals. In addition to limited-access terminals through authorization rules, ASH provides monitoring of networking and syscalls to ensure bad actions are caught.
 
-> **Status: DRAFT v3.**
+> **Status: v3, implemented except where §10 says otherwise.**
 > Decisions from review are incorporated. Items marked ✅ were explicitly confirmed. Items marked 🔶 are recommendations accepted as the "most robust and secure" option but not individually confirmed, so object if you disagree.
 > Deviations between this design and the current code are tracked in `docs/TRACKER.md`.
 
@@ -330,7 +330,7 @@ flowchart TD
     RoleLevel --> AccountRole --> SessionLevel
 ```
 
-**Role file** (`/etc/ash/roles/<role>`, root-owned), a `server::config::Role`:
+**Role file** (`/etc/ash/roles/<role>.toml`, root-owned), an `ash_priv::rolefile::RoleConfig`:
 
 ```toml
 role = "read-only"
@@ -478,34 +478,43 @@ flowchart LR
 
 ---
 
-## 10. Mapping to current code and known gaps
+## 10. Implementation status
 
-| Design element                               | Where it lives                         | State                                                                              |
-| -------------------------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------- |
-| authd TLS listener + unix socket             | `auth/src/main.rs`                     | Only a Unix socket today. TLS listener, admin authz and revocation stream are new. |
-| Multiple admins, Admin CA, install bootstrap | none                                   | New.                                                                               |
-| `ashd` auth proxy                            | `server/src/auth.rs`                   | **To be removed.**                                                                 |
-| Role identity in cert                        | `auth/src/ca`, `server/src/session.rs` | Mismatch today (CN vs O). Moves to SAN URIs.                                       |
-| Chain delivery, persisted cert records       | `auth/src/store.rs`                    | Leaf only, in memory only.                                                         |
-| `ash-priv` helper                            | none                                   | New. Absorbs `server/src/sandbox.rs` and `cgroup.rs` logic.                        |
-| Per-account-role Unix users                  | none                                   | New.                                                                               |
-| Role-level ACL provisioning                  | `access-control`                       | Wrong deny semantics and append-only. To be redone.                                |
-| Network policy                               | `ebpf`                                 | Deny-list only. Allow-list/default mode is new.                                    |
-| Syscall logging                              | none                                   | New.                                                                               |
-| Audit log                                    | `audit_log` config field (unused)      | New.                                                                               |
-| Revocation + expiry enforcement              | none                                   | New.                                                                               |
-| Client enrolment and cert storage            | none                                   | New.                                                                               |
-| TOTP                                         | `auth` deps and error variants         | **Remove.**                                                                        |
+| Design element                               | Where it lives                              | State                                                                                                                                                                  |
+| -------------------------------------------- | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| authd TLS listener + Unix socket             | `auth/src/{tls,service}.rs`                 | Done and tested with real handshakes. Unix socket admits root and the daemon user as `Local`, and the `ash` user as `Server` (may only call `Session.Get`).             |
+| Multiple admins, Admin CA, bootstrap         | `auth/src/{admins,bootstrap,ca}`            | Done. `authd bootstrap` (no root needed, `--root DIR`) and `authd install` (root, also installs the unit and chowns state). Last-admin guard, root break-glass.       |
+| Role identity in cert                        | `api::identity`, `api::identity::x509`      | Done. One definition of the cert format, used by authd, ashd and the client.                                                                                           |
+| Chain delivery, persisted cert records       | `auth/src/{store,sessionlog}.rs`            | Done. Certs and admins survive a restart. Tokens are in memory only, so a restart invalidates unredeemed invites.                                                      |
+| Tokens                                       | `auth/src/tokens.rs`, `ratelimit.rs`        | Done: SHA-256 only, 10 min, single use, burned after issue, rate limit per source IP. Role certs capped at 24 h, admin certs 90 days.                                  |
+| `ashd` as an unprivileged relay              | `server/`                                   | Done: one mTLS listener, claims from the cert, authd check on connect and every 30 s, 5 min outage grace, expiry timer, audit log, async PTY relay.                    |
+| `ash-priv` helper                            | `ash-priv/`, protocol in `priv-api/`        | Written, **not yet run as root** (see tracker P-12). One connection per session, the connection is the lease.                                                          |
+| Per-account-role Unix users                  | `ash-priv/src/{names,users}.rs`             | Written. `ash-<12 hex>`, uid range enforced, existing users only touched if the GECOS label matches. Lock/purge on removal is open (P-04, P-06).                       |
+| Role-level ACL provisioning                  | `access-control`, `ash-priv`                | Idempotent (replace per user/group). Applied on every open, not once per role (S-08). `Deny` grants an empty set because POSIX ACLs have no deny entries.              |
+| Network policy                               | `ebpf`                                      | Deny-list only. Allow-list/default mode is open (X-14).                                                                                                                |
+| Syscall logging                              | none                                        | Open (X-10, S-33).                                                                                                                                                     |
+| Audit log                                    | `audit/`                                    | Done for authd, ashd and ash-priv: hash chained, verified at start, fails closed. Rotation and `chattr +a` are open (L-05, L-06).                                      |
+| Revocation + expiry enforcement              | `server/src/{authd,watch,session}.rs`       | Polling (30 s) instead of a push stream. A revocation ends the session at the next check.                                                                              |
+| Client enrolment and cert storage            | `client/`                                   | Done: `ash enrol`, `ash connect`, `ash admin ...`; profiles under `~/.config/ash/`.                                                                                    |
+| TOTP                                         | removed                                     | Done.                                                                                                                                                                  |
+
+**Where the implementation differs from the text above**
+
+- Role names are limited to **24** characters (`[a-z][a-z0-9_-]{0,23}`) so that the Unix group `ashr-<role>` fits in 32.
+- Audit logs live **per daemon** so each daemon owns its file: `/var/log/ash-auth/audit.jsonl`, `/var/log/ash/audit.jsonl`, `/var/log/ash-priv/audit.jsonl`, not one shared directory.
+- The role file is `/etc/ash/roles/<role>.toml` and is only trusted when owned by root and not writable by group or others. See `docs/role.example.toml`.
+- `Session.Get` returns an empty list (not an error) for an account without certificates.
+- Mutating requests are written to the audit log **before** they run (outcome `attempt`) and again with the result.
+- `ashd` and `ash-priv` have no terminal framing yet: fixed 24x80 terminal, no resize, no exit status for the client (D-01..D-05).
 
 ---
 
 ## Open questions
 
-Everything else is decided (✅ or 🔶 above). Remaining, with my recommendation for each:
+Everything else is decided (✅ or 🔶 above). Remaining:
 
-1. **Object to any 🔶 item?** In particular: opaque usernames, one active cert per (account, role) with `additional_device` opt-in, 8-hour default cert TTL, 90-day admin certs, 5-minute outage grace. _Silence = accepted._
-2. **`ash-priv` as a new workspace crate?** Recommend **yes**. Small, no tokio, no TLS, minimal deps, so the root attack surface is auditable.
-3. **Audit rotation.** Recommend **in-process size-based rotation** with hash-chain continuity (first record of the new file carries the previous file's last hash), plus `ash audit verify`. Logrotate's `copytruncate` would break append-only and the chain. Retention and off-host shipping are the operator's job; the daemons never delete audit files.
-4. **`cgroups` repo.** `nyanzebra/cgroups` has only `LICENSE` and `.gitignore`. The code exists only in the local `cgroups/` directory and must be pushed before the git dependency works. I can do this if you tell me to, but it is a push to your remote, so I won't without a go-ahead.
-5. **`furl`.** It was a local crate (`furl/`) deleted in commit `ad00f0d`; the `#[derive(Furl)]` uses remain in `api`. Options: (a) restore it from `ad00f0d^`, (b) publish it as its own repo and use a git dep (matches how you handled `cgroups`), (c) drop the derive if it is no longer needed. Which?
-6. ✅ **Framing protocol** (resize, exit status, exec): deferred until after cleanup. Tracked as D-01..D-05 in `TRACKER.md`.
+1. **Object to any 🔶 item?** _Silence = accepted._
+2. ✅ `ash-priv` is a separate crate (implemented that way).
+3. **Audit rotation** is not implemented. Recommendation unchanged: in-process, size based, with the last hash carried into the new file.
+4. **First run on a real host.** `ash-priv` (users, cgroups, eBPF, ACLs) has only been tested for its pure parts and the PTY plumbing. It needs a run as root before it is trusted.
+5. ✅ Framing protocol (resize, exit status, exec) is deferred, tracked as D-01..D-11.

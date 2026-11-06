@@ -156,3 +156,18 @@ denied_addresses = []
         assert!(load(dir.path(), &api::Role::from("ro"), me()).is_err());
     }
 }
+
+#[cfg(test)]
+mod example_tests {
+    use super::*;
+
+    /// The documented example must keep parsing.
+    #[test]
+    fn the_example_role_file_is_valid() {
+        let text = include_str!("../../docs/role.example.toml");
+        let config: RoleConfig = toml::from_str(text).expect("docs/role.example.toml parses");
+        assert_eq!(config.role, "read-only");
+        assert_eq!(config.acl.rules.len(), 1);
+        assert_eq!(config.ebpf.network.denied_addresses.0.len(), 1);
+    }
+}

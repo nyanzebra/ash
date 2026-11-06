@@ -1,0 +1,26 @@
+# /etc/ash/roles/read-only.toml
+#
+# Must be owned by root and not writable by group or others, or ash-priv
+# refuses the role. The file name (without .toml) must equal `role`.
+# Role names are lowercase, [a-z][a-z0-9_-], at most 24 characters.
+role = "read-only"
+
+# The login shell of the role's users. Optional, default /bin/sh.
+shell = "/bin/sh"
+
+# ACLs are applied to the Unix users/groups named here. Every account in this
+# role is a user whose primary group is `ashr-<role>`, so grant that group.
+[acl]
+rules = [
+  { path = "/srv/data", permissions = [{ Group = { name = "ashr-read-only", flags = 0, perms = "r-x" } }] },
+]
+
+# Resource limits of every session of this role (cgroup v2).
+[cgroup]
+
+# Network: addresses the role may not reach, in both directions.
+# Ports are "80", "1000-2000" or "*".
+[ebpf.network]
+denied_addresses = [
+  { ip = "169.254.169.254", port = "*" },
+]
