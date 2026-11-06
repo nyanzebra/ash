@@ -301,10 +301,10 @@ fn warn_if_expiring(paths: &ca::Paths) {
             let now = time::OffsetDateTime::now_utc().unix_timestamp();
             let left = (info.not_after - now) / 86_400;
             if left < 0 {
-                log::error!("the TLS server certificate expired, run `authd renew-server-cert`");
+                log::error!("the TLS server certificate expired, run `renew-server-cert`");
             } else if left < 30 {
                 log::warn!(
-                    "the TLS server certificate expires in {left} days, run `authd renew-server-cert`"
+                    "the TLS server certificate expires in {left} days, run `renew-server-cert`"
                 );
             }
         }

@@ -25,10 +25,10 @@ verifier log on failure), and `test_whitelist_rules_are_stored_and_cleared`.
 ## 1. Install
 
 ```sh
-sudo ./target/release/authd install --server-name <host>
+sudo ./target/release/authd install --server-name <host>   # installs /usr/local/bin/ash-authd
 sudo ./target/release/ash-priv install
 sudo ./target/release/ashd install
-sudo authd issue-server-cert --server-name <host>
+sudo ash-authd issue-server-cert --server-name <host>
 sudo install -m 0644 docs/role.example.toml /etc/ash/roles/read-only.toml   # root owned
 ```
 
@@ -38,8 +38,8 @@ others), `getent passwd ash ash-auth`.
 ## 2. Start in this order, watch the logs
 
 ```sh
-sudo systemctl start ash-auth ash-priv ashd
-journalctl -u ash-priv -u ashd -u ash-auth -f
+sudo systemctl start ash-authd ash-priv ashd
+journalctl -u ash-priv -u ashd -u ash-authd -f
 ```
 
 Look for: `ash-priv` creating `/sys/fs/cgroup/ash` and enabling controllers
@@ -59,7 +59,7 @@ Then, in order, and what each one exercises in `ash-priv`:
 | in the shell: `sudo -n true`, `su`, `id`   | no way back to root                                    | fails, uid is the managed one, `NoNewPrivs: 1` in `/proc/self/status` |
 | in the shell: reach a denied address       | cgroup-skb filters (deny list)                         | dropped, in both directions |
 | a role with `mode = "whitelist"`           | `NET_MODE`, allow maps                                 | only listed addresses work; DNS and loopback are *not* implied |
-| `ash admin revoke ...` while connected     | revocation reaching the live session                   | the session ends within ~30 s with "certificate revoked" |
+| `ash admin session-revoke ...` while connected | revocation reaching the live session               | the session ends within ~30 s with "certificate revoked" |
 | `ash admin account-remove` / `role-remove` | `authd` to `ash-priv` removal                          | users locked (`passwd -S`), processes gone, `/var/lib/ash/home/.removed/<user>` written, `privilege.deprovision` in authd's audit log |
 
 ## 4. Things to look at because they are likely to be wrong

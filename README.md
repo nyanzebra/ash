@@ -31,7 +31,7 @@ authd install --server-name auth.example.com
 ash-priv install
 ashd install
 # ashd's TLS certificate, signed by the same root the clients trust.
-authd issue-server-cert --server-name shell.example.com
+ash-authd issue-server-cert --server-name shell.example.com
 # Copy /etc/ash-auth/admin/{admin.crt,admin.key,root.crt} to the admin machine.
 
 # On the admin machine:
@@ -46,7 +46,7 @@ ash connect --role read-only
 ```
 
 Role definitions go in `/etc/ash/roles/<role>.toml`, see `docs/role.example.toml`.
-Certificates are renewed with `authd renew-server-cert` (authd) and `authd issue-server-cert --force` (ashd), then restart the service.
+Certificates are renewed with `ash-authd renew-server-cert` (authd) and `ash-authd issue-server-cert --force` (ashd), then restart the service.
 The parts that need root have not been run yet, `docs/FIRST_RUN.md` is the checklist for doing that.
 The design is in `docs/design.md` and the work log in `docs/TRACKER.md`.
 

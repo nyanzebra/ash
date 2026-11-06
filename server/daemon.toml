@@ -2,7 +2,7 @@
 
 help = """
 ashd installed. Create its TLS certificate with
-`authd issue-server-cert --server-name <host>` (writes /etc/ash/server.crt,
+`ash-authd issue-server-cert --server-name <host>` (writes /etc/ash/server.crt,
 server.key and root.crt), edit /etc/ash/config.toml, then: systemctl start ashd
 """
 
