@@ -3,6 +3,7 @@ use std::fmt::Display;
 use derive_more::{AsRef, Constructor, From, Into};
 
 pub mod account;
+pub mod identity;
 pub mod role;
 pub mod session;
 pub mod token;

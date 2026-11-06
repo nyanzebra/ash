@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use api::{AccountId, PublicKey, Role, Ttl, session::SessionId};
+use api::{AccountId, PublicKey, Role, Ttl, identity, session::SessionId};
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, CertificateSigningRequestParams,
     DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose,
@@ -22,23 +22,10 @@ const SECRET_DIR: &str = "var/lib/ash-auth/ca";
 const CERT_DIR: &str = "etc/ash-auth/certs";
 const ROLES: &str = "roles";
 
-/// Prefix of every ASH identity carried in a certificate URI SAN.
-pub(crate) const URN_ROLE: &str = "urn:ash:role:";
-pub(crate) const URN_ACCOUNT: &str = "urn:ash:account:";
-pub(crate) const URN_SESSION: &str = "urn:ash:session:";
-
-/// Longest role name, role names end up in file names and Unix group names.
-const MAX_ROLE_LEN: usize = 32;
-
 /// Role names are used in file paths and certificate URIs, so they must be
-/// restricted: `[a-z][a-z0-9_-]{0,31}`.
+/// restricted, see [`Role::is_valid`].
 pub(crate) fn validate_role(role: &Role) -> crate::Result<()> {
-    let name: &str = role.as_ref();
-    let mut chars = name.chars();
-    let valid = name.len() <= MAX_ROLE_LEN
-        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
-    if valid {
+    if role.is_valid() {
         Ok(())
     } else {
         Err(Error::InvalidRole(role.clone()))
@@ -258,10 +245,7 @@ impl RootCA {
         params.not_after = OffsetDateTime::now_utc() + Duration::days(365);
 
         let mut distinguished_name = DistinguishedName::new();
-        distinguished_name.push(
-            DnType::CommonName,
-            format!("ASH Intermediate CA - {}", role),
-        );
+        distinguished_name.push(DnType::CommonName, identity::intermediate_common_name(role));
         distinguished_name.push(DnType::OrganizationName, "ASH");
         params.distinguished_name = distinguished_name;
 
@@ -332,12 +316,7 @@ impl IntermediateCA {
             return Err(Error::InvalidCsr("key must be ECDSA P-256"));
         }
 
-        let uris = [
-            format!("{URN_ROLE}{}", self.role),
-            format!("{URN_ACCOUNT}{account_id}"),
-            format!("{URN_SESSION}{id}"),
-        ];
-        csr.params.subject_alt_names = uris
+        csr.params.subject_alt_names = identity::leaf_uris(&self.role, account_id, id)
             .into_iter()
             .map(|uri| {
                 uri.try_into()
@@ -497,9 +476,9 @@ mod tests {
         assert_eq!(
             uris(&leaf),
             BTreeSet::from([
-                format!("{URN_ROLE}read-only"),
-                format!("{URN_ACCOUNT}{account_id}"),
-                format!("{URN_SESSION}{session_id}"),
+                format!("{}read-only", identity::URN_ROLE),
+                format!("{}{account_id}", identity::URN_ACCOUNT),
+                format!("{}{session_id}", identity::URN_SESSION),
             ])
         );
         assert!(
@@ -536,15 +515,5 @@ mod tests {
             .err()
             .expect("must reject");
         assert!(matches!(err, Error::InvalidCsr(_)), "{err}");
-    }
-
-    #[test]
-    fn role_name_validation() {
-        for ok in ["a", "admin", "read-only", "ro_1", &"a".repeat(32)] {
-            validate_role(&Role::from(ok)).unwrap_or_else(|_| panic!("{ok} must be valid"));
-        }
-        for bad in ["", "A", "1a", "../x", "a/b", "a b", "a:b", "a\0", "é", &"a".repeat(33)] {
-            assert!(validate_role(&Role::from(bad)).is_err(), "{bad:?} must be invalid");
-        }
     }
 }

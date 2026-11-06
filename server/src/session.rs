@@ -1,82 +1,102 @@
-use std::io::{Read, Write};
+use std::{
+    io::{Read, Write},
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
-use api::{Role, session::SessionId};
-use log::{error, warn};
+use log::{error, info, warn};
 use portable_pty::{Child, CommandBuilder, PtySize, native_pty_system};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::{TcpListener, ToSocketAddrs},
+    net::{TcpListener, TcpStream, ToSocketAddrs},
+    sync::Semaphore,
     task::JoinHandle,
+    time::timeout,
 };
 use tokio_rustls::TlsAcceptor;
-use x509_parser::prelude::{FromDer, X509Certificate};
 
 use crate::{
     error::{Error, Result},
+    identity::{self, Identity},
     sandbox::Sandbox,
 };
 
-pub(crate) async fn run<A>(addr: A, tls_acceptor: TlsAcceptor) -> Result<()>
+/// A client that does not finish the TLS handshake in this time is dropped.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(crate) async fn run<A>(addr: A, tls_acceptor: TlsAcceptor, max_connections: usize) -> Result<()>
 where
     A: ToSocketAddrs,
 {
     let listener = TcpListener::bind(addr).await?;
+    let permits = Arc::new(Semaphore::new(max_connections));
 
-    while let Ok((stream, addr)) = listener.accept().await {
+    loop {
+        let (stream, addr) = match listener.accept().await {
+            Ok(conn) => conn,
+            // Per-connection errors (e.g. a reset before accept) and fd
+            // exhaustion must not take the server down.
+            Err(err) => {
+                error!("accept failed: {err}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+
+        let Ok(permit) = permits.clone().try_acquire_owned() else {
+            warn!("{addr}: rejected, at the connection limit");
+            continue;
+        };
         let acceptor = tls_acceptor.clone();
 
         tokio::spawn(async move {
-            let stream = acceptor.accept(stream).await?;
-
-            let client_certs =
-                stream
-                    .get_ref()
-                    .1
-                    .peer_certificates()
-                    .ok_or(Error::PermissionDenied(
-                        "No client certificate provided".to_string(),
-                    ))?;
-
-            if client_certs.is_empty() {
-                return Err(Error::PermissionDenied(
-                    "no client certificate provided".to_string(),
-                ));
+            let _permit = permit;
+            match serve(stream, acceptor).await {
+                Ok(()) => info!("{addr}: session ended"),
+                Err(err) => error!("{addr}: {err}"),
             }
-
-            let cert = &client_certs[0];
-
-            let cert = X509Certificate::from_der(cert.as_ref())
-                .map_err(|err| Error::X509(err.to_string()))?
-                .1;
-
-            let cn = cert
-                .subject()
-                .iter_common_name()
-                .next()
-                .ok_or(Error::MissingCommonName)?;
-
-            let role = Role::from(cn.as_str().map_err(|_| Error::MissingCommonName)?);
-
-            let session_id = SessionId::generate();
-
-            let sandbox = Sandbox::new(role.clone(), session_id)?;
-
-            let (sock_reader, sock_writer) = tokio::io::split(stream);
-
-            let pty = pty(sock_reader, sock_writer).await.inspect_err(|e| {
-                error!("{addr} had err {e:?}");
-            })?;
-
-            sandbox
-                .add_proc_to_sandbox(pty.child.process_id().expect("child pid") as libc::pid_t)?;
-
-            pty.wait().await?;
-
-            Ok::<_, Error>(())
         });
     }
+}
 
-    Ok(())
+async fn serve(stream: TcpStream, acceptor: TlsAcceptor) -> Result<()> {
+    let stream = timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream))
+        .await
+        .map_err(|_| Error::PermissionDenied("TLS handshake timed out".to_owned()))??;
+
+    let chain = stream
+        .get_ref()
+        .1
+        .peer_certificates()
+        .ok_or_else(|| Error::PermissionDenied("no client certificate provided".to_owned()))?;
+    let Identity {
+        role,
+        account_id,
+        session_id,
+        not_after,
+    } = identity::from_chain(chain)?;
+
+    info!("account '{account_id}' connected as role '{role}', session '{session_id}'");
+
+    let sandbox = Sandbox::new(role, session_id)?;
+
+    let (sock_reader, sock_writer) = tokio::io::split(stream);
+    let pty = pty(sock_reader, sock_writer).await?;
+
+    sandbox.add_proc_to_sandbox(pty.child.process_id().expect("child pid") as libc::pid_t)?;
+
+    // The session ends when the certificate does. Dropping `pty` kills the
+    // shell.
+    let remaining = not_after
+        .duration_since(SystemTime::now())
+        .unwrap_or_default();
+    match timeout(remaining, pty.wait()).await {
+        Ok(res) => res,
+        Err(_) => {
+            warn!("session '{session_id}': certificate expired, closing");
+            Ok(())
+        }
+    }
 }
 
 struct Pty {

@@ -36,9 +36,6 @@ pub(crate) enum Error {
     #[error("x509: '{0}'")]
     X509(String),
 
-    #[error("No common name (CN) found in certificate")]
-    MissingCommonName,
-
     #[error("configuration error: '{0}'")]
     Config(String),
 

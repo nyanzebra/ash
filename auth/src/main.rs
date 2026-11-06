@@ -54,13 +54,13 @@ enum Args {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let daemon: Daemon = toml::from_str(include_str!("../daemon.toml"))?;
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     match Args::parse() {
         Args::Install => {
-            daemon.install()?;
+            daemon()?.install()?;
         }
         Args::Uninstall => {
-            daemon.uninstall()?;
+            daemon()?.uninstall()?;
         }
         Args::Start => {
             let store = Arc::new(Mutex::new(
@@ -83,6 +83,10 @@ async fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+fn daemon() -> anyhow::Result<Daemon> {
+    Ok(toml::from_str(include_str!("../daemon.toml"))?)
 }
 
 pub(crate) fn unix_now() -> u64 {
@@ -291,6 +295,11 @@ mod tests {
     use super::*;
 
     static LOG_INIT: Once = Once::new();
+
+    #[test]
+    fn daemon_toml_parses() {
+        daemon().expect("daemon.toml must match the `daemon` crate schema");
+    }
 
     #[tokio::test]
     async fn accounts_add() -> anyhow::Result<()> {

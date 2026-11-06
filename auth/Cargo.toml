@@ -9,6 +9,7 @@ api = { path = "../api" }
 proto = { path = "../proto" }
 
 daemon = { workspace = true }
+env_logger = { workspace = true }
 broto = { workspace = true }
 anyhow = { workspace = true }
 aws-lc-rs = { workspace = true }
@@ -33,7 +34,6 @@ api = { path = "../api", features = ["tests"] }
 pem = "4"
 x509-parser = { version = "0.18", features = ["verify-aws"] }
 
-env_logger = { workspace = true }
 rstest = { workspace = true }
 tempfile = { workspace = true }
 test-case = { workspace = true }

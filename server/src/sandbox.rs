@@ -19,6 +19,12 @@ pub(crate) struct Sandbox {
 
 impl Sandbox {
     pub(crate) fn new(role: api::Role, session_id: SessionId) -> crate::Result<Self> {
+        // The name is used to build a path.
+        if !role.is_valid() {
+            return Err(crate::Error::PermissionDenied(format!(
+                "invalid role name '{role}'"
+            )));
+        }
         let role = toml::from_str::<Role>(&read_to_string(format!("/etc/ash/roles/{}", role))?)?;
 
         let (cgroup, ingress, egress) = {

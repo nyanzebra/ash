@@ -10,9 +10,9 @@ use tokio_rustls::{
     rustls::{self, RootCertStore, pki_types::CertificateDer, server::WebPkiClientVerifier},
 };
 
-// mod cgroup;
 mod config;
 mod error;
+mod identity;
 mod sandbox;
 mod session;
 
@@ -38,8 +38,6 @@ async fn main() -> anyhow::Result<()> {
 
     let daemon: Daemon = toml::from_str(include_str!("../daemon.toml"))?;
 
-    println!("{:?}", toml::to_string(&daemon));
-
     match matches {
         Args::Install => {
             daemon.install()?;
@@ -53,20 +51,23 @@ async fn main() -> anyhow::Result<()> {
         Args::Start { config } => {
             let config: ServerConfig =
                 toml::from_str(&std::fs::read_to_string(PathBuf::from(config))?)?;
+            env_logger::Builder::from_env(
+                env_logger::Env::default().default_filter_or(&config.logging.level),
+            )
+            .init();
             info!("Starting ASH daemon...");
 
+            let session = &config.session_server;
             let session_tls = build_tls_acceptor(
-                &config.session_server.tls_cert_path,
-                &config.session_server.tls_key_path,
-                Some(&config.session_server.ca_cert_path),
+                &session.tls_cert_path,
+                &session.tls_key_path,
+                &session.ca_cert_path,
             )?;
 
             session::run(
-                format!(
-                    "{}:{}",
-                    config.session_server.bind_address, config.session_server.port
-                ),
+                format!("{}:{}", session.bind_address, session.port),
                 session_tls,
+                session.max_connections,
             )
             .await?;
         }
@@ -75,42 +76,31 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Builds an acceptor that requires a client certificate chaining to
+/// `ca_cert_path`.
 fn build_tls_acceptor(
     cert_path: &PathBuf,
     key_path: &PathBuf,
-    ca_cert_path: Option<&PathBuf>,
+    ca_cert_path: &PathBuf,
 ) -> Result<TlsAcceptor> {
     let certs = read_certs(cert_path)?;
-
-    // Load server private key
     let key = read_key(key_path)?;
 
-    let config = if let Some(ca_path) = ca_cert_path {
-        // mTLS — verify client certs against this CA
-        let ca_certs = read_certs(ca_path)?;
-
-        let mut root_store = RootCertStore::empty();
-        for ca_cert in ca_certs {
-            root_store
-                .add(ca_cert)
-                .map_err(|err| Error::Config(err.to_string()))?;
-        }
-
-        let verifier = WebPkiClientVerifier::builder(Arc::new(root_store))
-            .build()
+    let mut root_store = RootCertStore::empty();
+    for ca_cert in read_certs(ca_cert_path)? {
+        root_store
+            .add(ca_cert)
             .map_err(|err| Error::Config(err.to_string()))?;
+    }
 
-        rustls::ServerConfig::builder()
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(certs, key)
-            .map_err(|err| Error::Config(err.to_string()))?
-    } else {
-        // TLS only — no client cert
-        rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(certs, key)
-            .map_err(|err| Error::Config(err.to_string()))?
-    };
+    let verifier = WebPkiClientVerifier::builder(Arc::new(root_store))
+        .build()
+        .map_err(|err| Error::Config(err.to_string()))?;
+
+    let config = rustls::ServerConfig::builder()
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(certs, key)
+        .map_err(|err| Error::Config(err.to_string()))?;
 
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
@@ -135,9 +125,16 @@ mod tests {
     use daemon::*;
 
     #[test]
-    fn example() {
-        let daemon: Daemon = toml::from_str(include_str!("../daemon.toml")).unwrap();
+    fn daemon_toml_parses() {
+        toml::from_str::<Daemon>(include_str!("../daemon.toml"))
+            .expect("daemon.toml must match the `daemon` crate schema");
+    }
 
-        println!("{:?}", toml::to_string(&daemon));
+    #[test]
+    fn bootstrap_config_parses() {
+        let daemon = toml::from_str::<toml::Table>(include_str!("../daemon.toml")).unwrap();
+        let content = daemon["bootstrap"]["configs"][0]["content"].as_str().unwrap();
+        toml::from_str::<crate::config::ServerConfig>(content)
+            .expect("the seeded config must parse");
     }
 }
