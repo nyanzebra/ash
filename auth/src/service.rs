@@ -30,6 +30,8 @@ use crate::{Error, store::Store};
 pub(crate) struct Shared {
     pub(crate) store: Mutex<Store>,
     pub(crate) audit: Audit,
+    /// The `ash-priv` socket for removals, if there is an `ash-priv`.
+    pub(crate) priv_socket: Option<std::path::PathBuf>,
 }
 
 /// Who is on the other end of a connection.
@@ -352,14 +354,78 @@ pub(crate) async fn dispatch(shared: &Shared, caller: &Caller, request: Request)
     }
 
     info!("{actor}: {event}");
+    let removal = removal_of(&request);
     let response = execute(&shared.store, caller, request).await;
 
     let (outcome, extra) = outcome_of(&response);
     let mut detail = detail;
     detail.extend(extra.into_iter().map(|(k, v)| (k.to_owned(), v)));
     _ = audit(outcome, detail);
+
+    if let (Outcome::Ok, Some(removal)) = (outcome, removal) {
+        deprovision(shared, &actor, removal).await;
+    }
     response
 }
+
+/// What a successful request takes away from the host.
+enum Removal {
+    Account(String),
+    Role(String),
+    AccountRoles(String, Vec<String>),
+}
+
+fn removal_of(request: &Request) -> Option<Removal> {
+    match request {
+        Request::Account(account::Request::Remove(r)) => Some(Removal::Account(r.id.to_string())),
+        Request::Account(account::Request::RemoveRoles(r)) => Some(Removal::AccountRoles(
+            r.account_id.to_string(),
+            r.roles.iter().map(|r| r.to_string()).collect(),
+        )),
+        Request::Role(role::Request::Remove(r)) => Some(Removal::Role(r.role.to_string())),
+        _ => None,
+    }
+}
+
+/// Tells `ash-priv` to lock the Unix users that went with an account or role.
+///
+/// The certificates are already revoked, so access is gone whatever happens
+/// here. A failure is therefore recorded and logged, not returned: it leaves
+/// an unreachable user behind, never a way in.
+async fn deprovision(shared: &Shared, actor: &str, removal: Removal) {
+    let Some(socket) = &shared.priv_socket else {
+        return;
+    };
+    let work = async {
+        let mut users = vec![];
+        match &removal {
+            Removal::Account(id) => users.extend(priv_api::remove_account(socket, id).await?),
+            Removal::Role(role) => users.extend(priv_api::remove_role(socket, role).await?),
+            Removal::AccountRoles(id, roles) => {
+                for role in roles {
+                    users.extend(priv_api::remove_account_role(socket, id, role).await?);
+                }
+            }
+        }
+        Ok::<_, priv_api::Error>(users)
+    };
+    let (outcome, detail) = match timeout(PRIV_TIMEOUT, work).await {
+        Ok(Ok(users)) => (Outcome::Ok, ("users", users.join(","))),
+        Ok(Err(err)) => (Outcome::Error, ("reason", err.to_string())),
+        Err(_) => (Outcome::Error, ("reason", "timed out".to_owned())),
+    };
+    if outcome == Outcome::Error {
+        error!("ash-priv could not remove the users: {}", detail.1);
+    }
+    _ = shared.audit.record(
+        "privilege.deprovision",
+        outcome,
+        actor,
+        audit::detail([detail]),
+    );
+}
+
+const PRIV_TIMEOUT: Duration = Duration::from_secs(30);
 
 async fn execute(store: &Mutex<Store>, caller: &Caller, request: Request) -> Response {
     let mut store = store.lock().await;
@@ -673,6 +739,7 @@ mod tests {
             Arc::new(Shared {
                 store: Mutex::new(store),
                 audit,
+                priv_socket: None,
             }),
         )
     }
@@ -742,6 +809,94 @@ mod tests {
         let second = add_ack(&responses[1], 2).expect("account must be updated");
         assert_eq!(first, second, "upsert must keep the account id");
         Ok(())
+    }
+
+    /// An `ash-priv` that records what it is asked and locks one user each.
+    fn fake_priv(path: &std::path::Path) -> Arc<std::sync::Mutex<Vec<priv_api::Request>>> {
+        let seen = Arc::new(std::sync::Mutex::new(vec![]));
+        let listener = tokio::net::UnixListener::bind(path).unwrap();
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let Ok((request, _)) = priv_api::read_frame::<priv_api::Request>(&mut stream).await
+                else {
+                    continue;
+                };
+                log.lock().unwrap().push(request);
+                let users = vec!["ash-test".to_owned()];
+                _ = priv_api::write_frame(
+                    &mut stream,
+                    &priv_api::Response::Removed { users },
+                    None,
+                )
+                .await;
+            }
+        });
+        seen
+    }
+
+    #[tokio::test]
+    async fn removing_accounts_and_roles_locks_their_unix_users() {
+        let (dir, mut shared) = store().await;
+        let socket = dir.path().join("priv.sock");
+        let seen = fake_priv(&socket);
+        Arc::get_mut(&mut shared).unwrap().priv_socket = Some(socket);
+
+        let id = add_ack(&dispatch(&shared, &Caller::Local, add_account(1)).await, 1).unwrap();
+        let remove_roles = Request::Account(account::Request::RemoveRoles(account::RemoveRoles {
+            correlation_id: CorrelationId::from(2),
+            account_id: id,
+            roles: vec![Role::from("admin")],
+        }));
+        let remove = Request::Account(account::Request::Remove(account::Remove {
+            correlation_id: CorrelationId::from(3),
+            id,
+        }));
+        for request in [remove_roles, remove] {
+            let response = dispatch(&shared, &Caller::Local, request).await;
+            assert!(!format!("{response:?}").contains("Err"), "{response:?}");
+        }
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            *seen,
+            [
+                priv_api::Request::RemoveAccountRole {
+                    account_id: id.to_string(),
+                    role: "admin".into()
+                },
+                priv_api::Request::RemoveAccount {
+                    account_id: id.to_string()
+                },
+            ]
+        );
+        // and it is on the record
+        drop(seen);
+        let log = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
+        assert_eq!(log.matches("privilege.deprovision").count(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_ash_priv_does_not_undo_the_removal() {
+        let (dir, mut shared) = store().await;
+        Arc::get_mut(&mut shared).unwrap().priv_socket = Some(dir.path().join("nobody.sock"));
+        let id = add_ack(&dispatch(&shared, &Caller::Local, add_account(1)).await, 1).unwrap();
+        let response = dispatch(
+            &shared,
+            &Caller::Local,
+            Request::Account(account::Request::Remove(account::Remove {
+                correlation_id: CorrelationId::from(2),
+                id,
+            })),
+        )
+        .await;
+        assert!(!format!("{response:?}").contains("Err"), "{response:?}");
+        let log = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
+        let line = log
+            .lines()
+            .find(|l| l.contains("privilege.deprovision"))
+            .unwrap();
+        assert!(line.contains("\"outcome\":\"error\""), "{line}");
     }
 
     #[tokio::test]

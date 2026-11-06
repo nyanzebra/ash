@@ -27,7 +27,7 @@ daemon = { workspace = true }
 env_logger = { workspace = true }
 libc = { workspace = true }
 log = { workspace = true }
-nix = { workspace = true, features = ["fs", "term", "user"] }
+nix = { workspace = true, features = ["fs", "signal", "term", "user"] }
 serde = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }

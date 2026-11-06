@@ -157,10 +157,11 @@ fn archives(path: &Path) -> Result<Vec<(u64, PathBuf)>> {
         let Some(suffix) = file_name.to_str().and_then(|n| n.strip_prefix(&prefix)) else {
             continue;
         };
-        if !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) {
-            if let Ok(seq) = suffix.parse() {
-                found.push((seq, entry.path()));
-            }
+        if !suffix.is_empty()
+            && suffix.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(seq) = suffix.parse()
+        {
+            found.push((seq, entry.path()));
         }
     }
     found.sort();
@@ -182,14 +183,14 @@ fn read_tail(path: &Path) -> Result<Tail> {
     for (named_seq, file) in &files {
         let live = *named_seq == u64::MAX;
         chain = read_file(file, chain, live)?;
-        if let (false, Some((seq, _))) = (live, &chain) {
-            if seq != named_seq {
-                return Err(Error::Corrupt(
-                    file.clone(),
-                    0,
-                    "archive name does not match its last record",
-                ));
-            }
+        if let (false, Some((seq, _))) = (live, &chain)
+            && seq != named_seq
+        {
+            return Err(Error::Corrupt(
+                file.clone(),
+                0,
+                "archive name does not match its last record",
+            ));
         }
     }
     Ok(match chain {

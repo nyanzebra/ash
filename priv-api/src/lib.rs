@@ -46,7 +46,15 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
+    /// From `ashd`, on its socket.
     Open(Open),
+    /// From `authd`, on its own socket: the account no longer exists. Locks
+    /// its users and kills their processes, homes are purged later.
+    RemoveAccount { account_id: String },
+    /// From `authd`: the role no longer exists, same for all its users.
+    RemoveRole { role: String },
+    /// From `authd`: the account lost one role.
+    RemoveAccountRole { account_id: String, role: String },
 }
 
 /// Open a shell for (`account_id`, `role`).
@@ -72,6 +80,10 @@ pub enum Response {
     /// The shell exited, `status` is its exit code or `128 + signal`.
     Exited {
         status: i32,
+    },
+    /// Answer to a removal: the Unix users that were locked.
+    Removed {
+        users: Vec<String>,
     },
     Error {
         reason: String,
@@ -189,8 +201,52 @@ pub async fn open(socket: impl AsRef<std::path::Path>, request: Open) -> Result<
     match response {
         Response::Opened { pid } => Ok((fd.ok_or(Error::MissingFd)?, Lease { stream, pid })),
         Response::Error { reason } => Err(Error::Refused(reason)),
-        Response::Exited { .. } => Err(Error::Malformed("exited before opening".to_owned())),
+        Response::Exited { .. } | Response::Removed { .. } => {
+            Err(Error::Malformed("unexpected response to open".to_owned()))
+        }
     }
+}
+
+async fn remove(socket: &std::path::Path, request: Request) -> Result<Vec<String>> {
+    let mut stream = UnixStream::connect(socket).await?;
+    write_frame(&mut stream, &request, None).await?;
+    let (response, _): (Response, _) = read_frame(&mut stream).await?;
+    match response {
+        Response::Removed { users } => Ok(users),
+        Response::Error { reason } => Err(Error::Refused(reason)),
+        _ => Err(Error::Malformed(
+            "unexpected response to removal".to_owned(),
+        )),
+    }
+}
+
+/// The `authd` side: the account was removed. Returns the locked users.
+pub async fn remove_account(
+    socket: impl AsRef<std::path::Path>,
+    account_id: &str,
+) -> Result<Vec<String>> {
+    let account_id = account_id.to_owned();
+    remove(socket.as_ref(), Request::RemoveAccount { account_id }).await
+}
+
+/// The `authd` side: the account lost `role`. Returns the locked users.
+pub async fn remove_account_role(
+    socket: impl AsRef<std::path::Path>,
+    account_id: &str,
+    role: &str,
+) -> Result<Vec<String>> {
+    let (account_id, role) = (account_id.to_owned(), role.to_owned());
+    remove(
+        socket.as_ref(),
+        Request::RemoveAccountRole { account_id, role },
+    )
+    .await
+}
+
+/// The `authd` side: the role was removed. Returns the locked users.
+pub async fn remove_role(socket: impl AsRef<std::path::Path>, role: &str) -> Result<Vec<String>> {
+    let role = role.to_owned();
+    remove(socket.as_ref(), Request::RemoveRole { role }).await
 }
 
 /// A running session. Dropping it closes the connection and with it the

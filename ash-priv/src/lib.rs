@@ -5,6 +5,7 @@
 //! a cgroup with limits, network filters, and a PTY.
 
 pub mod names;
+pub mod removal;
 pub mod rolefile;
 pub mod server;
 pub mod session;

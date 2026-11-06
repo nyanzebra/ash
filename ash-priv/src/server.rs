@@ -11,7 +11,7 @@ use tokio::{net::UnixListener, net::UnixStream, sync::Mutex};
 use crate::{
     Error, Result,
     filters::Filters,
-    rolefile,
+    removal, rolefile,
     session::{self, Plan},
     users::{self, Policy},
 };
@@ -23,6 +23,32 @@ pub struct Config {
     pub policy: Policy,
     /// Only this user (`ashd`) and root may talk to us.
     pub ashd_uid: u32,
+    /// How long the home of a removed user is kept.
+    pub retention: Duration,
+}
+
+/// Which socket a connection arrived on, and with it what it may ask for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Peer {
+    /// `ashd`: open sessions.
+    Ashd(u32),
+    /// `authd`: remove accounts and roles.
+    Authd(u32),
+}
+
+impl Peer {
+    fn uid(self) -> u32 {
+        match self {
+            Peer::Ashd(uid) | Peer::Authd(uid) => uid,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Peer::Ashd(_) => "ashd",
+            Peer::Authd(_) => "authd",
+        }
+    }
 }
 
 pub struct Server {
@@ -49,6 +75,57 @@ impl Drop for Confinement {
             tokio::spawn(async move { server.filters.lock().await.detach(&name) });
         }
     }
+}
+
+/// What a removal request covers, canonicalised.
+enum Removal {
+    Account(String),
+    Role(String),
+    AccountRole(String, String),
+}
+
+impl Removal {
+    /// The audit event and detail, or a refusal if an id is not valid.
+    fn validate(&self) -> Result<(&'static str, Vec<(&'static str, String)>)> {
+        let account = |id: &str| {
+            parse_id(id)
+                .map(|i| i.to_string())
+                .ok_or_else(|| Error::Refused("invalid account".to_owned()))
+        };
+        let role = |role: &str| {
+            Role::from(role.to_owned())
+                .is_valid()
+                .then(|| role.to_owned())
+                .ok_or_else(|| Error::Refused("invalid role".to_owned()))
+        };
+        Ok(match self {
+            Removal::Account(a) => ("account.remove", vec![("account", account(a)?)]),
+            Removal::Role(r) => ("role.remove", vec![("role", role(r)?)]),
+            Removal::AccountRole(a, r) => (
+                "account.remove_role",
+                vec![("account", account(a)?), ("role", role(r)?)],
+            ),
+        })
+    }
+
+    /// Only call after [`Removal::validate`].
+    fn matches(&self, user: &removal::Managed) -> bool {
+        let canonical = |id: &str| parse_id(id).map(|i| i.to_string());
+        match self {
+            Removal::Account(a) => canonical(a).as_deref() == Some(&user.account),
+            Removal::Role(r) => *r == user.role,
+            Removal::AccountRole(a, r) => {
+                canonical(a).as_deref() == Some(&user.account) && *r == user.role
+            }
+        }
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
 }
 
 /// The validated form of [`Open`].
@@ -93,7 +170,8 @@ impl Server {
         })
     }
 
-    pub async fn serve(self: Arc<Self>, listener: UnixListener) -> anyhow::Result<()> {
+    /// Serves `listener`. Only `peer` (and root) may connect.
+    pub async fn serve(self: Arc<Self>, listener: UnixListener, peer: Peer) -> anyhow::Result<()> {
         loop {
             let (stream, _) = match listener.accept().await {
                 Ok(conn) => conn,
@@ -104,7 +182,7 @@ impl Server {
                 }
             };
             match stream.peer_cred() {
-                Ok(cred) if cred.uid() == 0 || cred.uid() == self.config.ashd_uid => {}
+                Ok(cred) if cred.uid() == 0 || cred.uid() == peer.uid() => {}
                 Ok(cred) => {
                     warn!("refused peer with uid {}", cred.uid());
                     continue;
@@ -115,11 +193,11 @@ impl Server {
                 }
             }
             let server = self.clone();
-            tokio::spawn(async move { server.connection(stream).await });
+            tokio::spawn(async move { server.connection(stream, peer).await });
         }
     }
 
-    async fn connection(self: Arc<Self>, mut stream: UnixStream) {
+    async fn connection(self: Arc<Self>, mut stream: UnixStream, peer: Peer) {
         let request = match read_frame::<Request>(&mut stream).await {
             Ok((request, _)) => request,
             Err(err) => {
@@ -127,8 +205,24 @@ impl Server {
                 return;
             }
         };
-        let Request::Open(open) = request;
-        match self.clone().open(open, &mut stream).await {
+        let result = match (request, peer) {
+            (Request::Open(open), Peer::Ashd(_)) => self.clone().open(open, &mut stream).await,
+            (Request::RemoveAccount { account_id }, Peer::Authd(_)) => {
+                self.remove(&mut stream, Removal::Account(account_id)).await
+            }
+            (Request::RemoveRole { role }, Peer::Authd(_)) => {
+                self.remove(&mut stream, Removal::Role(role)).await
+            }
+            (Request::RemoveAccountRole { account_id, role }, Peer::Authd(_)) => {
+                self.remove(&mut stream, Removal::AccountRole(account_id, role))
+                    .await
+            }
+            _ => Err(Error::Refused(format!(
+                "not allowed on the {} socket",
+                peer.name()
+            ))),
+        };
+        match result {
             Ok(()) => {}
             Err(err) => {
                 let reason = match &err {
@@ -175,6 +269,75 @@ impl Server {
                 let _ = self.audit(Outcome::Error, detail);
                 Err(err)
             }
+        }
+    }
+
+    async fn remove(self: Arc<Self>, stream: &mut UnixStream, what: Removal) -> Result<()> {
+        let (event, detail) = what.validate()?;
+        let record = |outcome, extra: Vec<(&str, String)>| {
+            let detail = detail.iter().cloned().chain(extra);
+            self.audit
+                .record(event, outcome, "authd", audit::detail(detail))
+                .map(|_| ())
+                .map_err(|e| Error::Other(format!("audit: {e}")))
+        };
+        record(Outcome::Attempt, vec![])?;
+
+        let policy = self.config.policy.clone();
+        let done = tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
+            let mut locked = vec![];
+            for user in removal::managed_users(&policy)? {
+                if what.matches(&user) {
+                    removal::remove_user(&policy, &user, now())?;
+                    locked.push(user.name);
+                }
+            }
+            Ok(locked)
+        })
+        .await
+        .map_err(|e| Error::Other(e.to_string()))?;
+
+        match done {
+            Ok(users) => {
+                record(Outcome::Ok, vec![("users", users.join(","))])?;
+                let _ = write_frame(stream, &Response::Removed { users }, None).await;
+                Ok(())
+            }
+            Err(err) => {
+                let _ = record(Outcome::Error, vec![("reason", err.to_string())]);
+                Err(err)
+            }
+        }
+    }
+
+    /// Deletes the users whose retention has run out, once an hour.
+    pub async fn purge_loop(self: Arc<Self>) {
+        loop {
+            let (policy, roles, retention) = (
+                self.config.policy.clone(),
+                self.config.roles_dir.clone(),
+                self.config.retention,
+            );
+            let purged = tokio::task::spawn_blocking(move || {
+                removal::purge_due(&policy, &roles, retention, now())
+            })
+            .await;
+            match purged {
+                Ok(Ok(users)) => {
+                    for user in users {
+                        info!("purged {user}");
+                        let _ = self.audit.record(
+                            "user.purge",
+                            Outcome::Ok,
+                            "ash-priv",
+                            audit::detail([("user", user)]),
+                        );
+                    }
+                }
+                Ok(Err(err)) => warn!("purge failed: {err}"),
+                Err(err) => warn!("purge task failed: {err}"),
+            }
+            tokio::time::sleep(Duration::from_secs(3600)).await;
         }
     }
 
@@ -334,6 +497,41 @@ mod tests {
                 "{account:?} {role:?} {session:?}"
             );
         }
+    }
+
+    fn managed(account: &str, role: &str) -> removal::Managed {
+        removal::Managed {
+            name: "ash-x".into(),
+            uid: 500_001,
+            account: account.into(),
+            role: role.into(),
+        }
+    }
+
+    #[test]
+    fn removals_match_exactly_what_they_name() {
+        let user = managed("7", "ro");
+        assert!(Removal::Account("007".into()).matches(&user));
+        assert!(!Removal::Account("8".into()).matches(&user));
+        assert!(Removal::Role("ro".into()).matches(&user));
+        assert!(!Removal::Role("r".into()).matches(&user));
+        assert!(Removal::AccountRole("7".into(), "ro".into()).matches(&user));
+        assert!(!Removal::AccountRole("7".into(), "dev".into()).matches(&user));
+        assert!(!Removal::AccountRole("8".into(), "ro".into()).matches(&user));
+    }
+
+    #[test]
+    fn hostile_removals_are_refused() {
+        for removal in [
+            Removal::Account("../x".into()),
+            Removal::Account(String::new()),
+            Removal::Role("../ro".into()),
+            Removal::Role("RO".into()),
+            Removal::AccountRole("7".into(), "a b".into()),
+        ] {
+            assert!(removal.validate().is_err());
+        }
+        assert!(Removal::Role("ro".into()).validate().is_ok());
     }
 
     #[test]

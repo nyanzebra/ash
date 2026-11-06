@@ -8,6 +8,7 @@ repository.workspace = true
 api = { path = "../api", features = ["x509"] }
 proto = { path = "../proto" }
 audit = { path = "../audit" }
+priv-api = { path = "../priv-api" }
 
 daemon = { workspace = true }
 env_logger = { workspace = true }

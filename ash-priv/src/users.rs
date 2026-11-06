@@ -20,6 +20,8 @@ pub struct Policy {
     pub uid_max: u32,
     /// Homes are created below this directory.
     pub home_base: PathBuf,
+    /// Where users are looked up when listing the ones ash manages.
+    pub passwd_file: PathBuf,
 }
 
 impl Policy {
@@ -67,7 +69,7 @@ pub fn useradd_args(
     .collect()
 }
 
-fn run(program: &str, args: &[String]) -> Result<()> {
+pub(crate) fn run(program: &str, args: &[String]) -> Result<()> {
     let output = Command::new(program).args(args).output()?;
     if output.status.success() {
         Ok(())
@@ -138,6 +140,8 @@ pub fn ensure_user(policy: &Policy, account: &str, role: &str, shell: &Path) -> 
         }
     };
 
+    // An account that gets a role back also gets its old user back.
+    crate::removal::restore(policy, &name)?;
     create_home(&home, user.uid.as_raw(), user.gid.as_raw())?;
     Ok(Identity {
         name,
@@ -189,6 +193,7 @@ mod tests {
             uid_min: 500_000,
             uid_max: 600_000,
             home_base: PathBuf::from("/var/lib/ash/home"),
+            passwd_file: PathBuf::from("/etc/passwd"),
         }
     }
 

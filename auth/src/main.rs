@@ -98,6 +98,11 @@ enum Args {
         /// files are named `<log>.<last seq>` and stay part of the chain.
         #[arg(long, default_value_t = 64 * 1024 * 1024)]
         audit_max_bytes: u64,
+        /// The `ash-priv` socket for authd. When an account or role is
+        /// removed, its Unix users are locked through it. Absent socket:
+        /// nothing to lock, logged and audited.
+        #[arg(long, default_value = "/run/ash-priv/authd.sock")]
+        priv_socket: PathBuf,
         /// The user `ashd` runs as, it may ask about sessions over the Unix
         /// socket (and nothing else).
         #[arg(long, default_value = "ash")]
@@ -159,6 +164,7 @@ async fn main() -> anyhow::Result<()> {
             socket,
             audit_log,
             audit_max_bytes,
+            priv_socket,
             server_user,
         } => {
             let server_uid = nix::unistd::User::from_name(&server_user)?.map(|u| u.uid.as_raw());
@@ -184,6 +190,7 @@ async fn main() -> anyhow::Result<()> {
             let shared = Arc::new(service::Shared {
                 store: Mutex::new(store),
                 audit,
+                priv_socket: Some(priv_socket),
             });
 
             let tcp = TcpListener::bind(listen).await?;

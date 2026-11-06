@@ -5,7 +5,7 @@ use std::{
 
 use ash_priv::{
     filters::Filters,
-    server::{Config, Server},
+    server::{Config, Peer, Server},
     users::Policy,
 };
 use clap::Parser as _;
@@ -26,6 +26,15 @@ enum Args {
         /// The only user (besides root) allowed to open sessions.
         #[arg(long, default_value = "ash")]
         ashd_user: String,
+        /// The user `authd` runs as, it may remove accounts and roles over
+        /// its own socket.
+        #[arg(long, default_value = "ash-auth")]
+        authd_user: String,
+        #[arg(long, default_value = "/run/ash-priv/authd.sock")]
+        authd_socket: PathBuf,
+        /// Days the home of a removed account or role is kept.
+        #[arg(long, default_value_t = 30)]
+        retention_days: u64,
         #[arg(long, default_value_t = 500_000)]
         uid_min: u32,
         #[arg(long, default_value_t = 600_000)]
@@ -55,6 +64,9 @@ async fn main() -> anyhow::Result<()> {
             socket,
             roles_dir,
             ashd_user,
+            authd_user,
+            authd_socket,
+            retention_days,
             uid_min,
             uid_max,
             home_base,
@@ -91,16 +103,33 @@ async fn main() -> anyhow::Result<()> {
                         uid_min,
                         uid_max,
                         home_base,
+                        passwd_file: "/etc/passwd".into(),
                     },
                     ashd_uid: ashd.uid.as_raw(),
+                    retention: std::time::Duration::from_secs(retention_days * 86_400),
                 },
                 Filters::load()?,
                 audit,
             );
             let listener = bind(&socket, ashd.gid)?;
             log::info!("listening on {}", socket.display());
+            tokio::spawn(server.clone().purge_loop());
+            match User::from_name(&authd_user)? {
+                Some(authd) => {
+                    let listener = bind(&authd_socket, authd.gid)?;
+                    log::info!("listening on {}", authd_socket.display());
+                    let server = server.clone();
+                    let peer = Peer::Authd(authd.uid.as_raw());
+                    tokio::spawn(async move {
+                        if let Err(err) = server.serve(listener, peer).await {
+                            log::error!("authd socket: {err}");
+                        }
+                    });
+                }
+                None => log::warn!("no user '{authd_user}', accounts and roles can't be removed"),
+            }
             tokio::select! {
-                res = server.serve(listener) => res?,
+                res = server.serve(listener, Peer::Ashd(ashd.uid.as_raw())) => res?,
                 _ = tokio::signal::ctrl_c() => log::info!("shutting down"),
             }
         }
