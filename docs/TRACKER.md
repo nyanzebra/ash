@@ -206,7 +206,7 @@ _Decision (v3):_ `server/src/sandbox.rs` and `cgroup.rs` logic moves into the ne
 | A-30 | 🟡  | –    | [ ]    | **[NEW]** Revocation stream: authd Unix socket `Subscribe` yields events (cert serial revoked, account removed, role removed) and a `Resync` snapshot. Persist so a restart does not lose revocations.                                                                                                                                                           |
 | A-31 | 🟡  | –    | [ ]    | **[NEW]** Role change side-effects: role removal revokes all certs for that role; account removal revokes all certs and tells `ash-priv` to lock the user (P-06).                                                                                                                                                                                                |
 | A-32 | 🟡  | –    | [~]    | **[NEW]** `authd install`: root only; refuses to overwrite existing CAs; writes keys with mode 0600 from creation; prints root CA fingerprint; first admin cert and key written to a root-only path and handed to the operator. **Partial**: `authd install --server-name ...` creates CAs, server cert, first admin (`admin.crt`/`admin.key`/`root.crt`, 0600, `create_new`), refuses when an admin exists, prints the root fingerprint, chowns state to `ash-auth`. The root-only parts (daemon install, chown) are untested here. |
-| A-33 | 🟠  | ✔    | [x]    | **[NEW, found while fixing]** Role names were used unchecked in file paths (`ca/<role>.key`) and DB keys: `../../x` was a path traversal. Roles are now validated (`[a-z][a-z0-9_-]{0,31}`) at every entry point. |
+| A-33 | 🟠  | ✔    | [x]    | **[NEW, found while fixing]** Role names were used unchecked in file paths (`ca/<role>.key`) and DB keys: `../../x` was a path traversal. Roles are now validated (`[a-z][a-z0-9_-]{0,23}`, shortened from 31 so the Unix group name fits) at every entry point. |
 | A-34 | 🟠  | ✔    | [x]    | **[NEW, found while fixing]** If the root CA files existed but failed to parse, authd silently generated a new root and would overwrite it. Now fails closed; CA files are created with `create_new` (never overwritten). |
 | A-35 | 🟡  | ✔    | [x]    | **[NEW]** `Error::InvalidToken` carried the token value into logs and responses; now carries nothing. |
 | A-36 | 🟡  | ✔    | [ ]    | **[NEW]** Sessions are only purged lazily inside `create_session`; add a periodic expiry task (A-18). Cert TTL is not yet clamped to the 24 h cap (A-26). Role `NUL`/`:` already rejected by A-33. |
@@ -268,9 +268,9 @@ All privileged work lives here. `ashd` has no capabilities and sends IDs only (n
 
 | ID   | Sev | Conf | Status | Item                                                                                                              |
 | ---- | --- | ---- | ------ | ----------------------------------------------------------------------------------------------------------------- |
-| X-05 | 🟠  | ✔    | [ ]    | `Deny` is implemented as `allow_*(name, !perms)` (inverted allow bits), not a deny entry. Semantically wrong.     |
+| X-05 | 🟠  | ✔    | [x]    | `Deny` is implemented as `allow_*(name, !perms)` (inverted allow bits), not a deny entry. Semantically wrong.     |
 | X-06 | 🟠  | ✔    | [ ]    | `TryFrom<config::Permission>` only produces `Allow`, so `Deny` is unreachable from config.                        |
-| X-07 | 🟡  | ✔    | [ ]    | `set_perms` appends to the existing ACL with no dedupe or merge, and there is no revert API. Interacts with S-08. |
+| X-07 | 🟡  | ✔    | [x]    | `set_perms` appended to the existing ACL with no dedupe. Now replaces the entry for the same user/group (idempotent, unit tested); `Deny` grants an empty permission set, since POSIX ACLs have no deny entries. No revert API yet. The integration tests in `access-control/tests` need a filesystem with ACL support and fail with `Operation not supported` in this container. |
 | X-08 | ⚪  | ✔    | [ ]    | `flags: u32` / `perms: String` are loosely typed in config.                                                       |
 | X-09 | 🟡  | ✔    | [x]    | Fails to link (B-03): resolved, builds now. |
 

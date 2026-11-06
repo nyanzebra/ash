@@ -17,11 +17,12 @@ pub const ADMIN_CA_COMMON_NAME: &str = "ASH Admin CA";
 pub mod x509;
 
 /// Longest role name, role names end up in file names and Unix group names.
-pub const MAX_ROLE_LEN: usize = 32;
+pub const MAX_ROLE_LEN: usize = 24;
 
 impl Role {
     /// Role names are used in file paths, certificate URIs and Unix names, so
-    /// they are restricted to `[a-z][a-z0-9_-]{0,31}`.
+    /// they are restricted to `[a-z][a-z0-9_-]{0,23}`. The limit leaves room for
+    /// a prefix within the 32 character limit of Unix group names.
     pub fn is_valid(&self) -> bool {
         let name: &str = self.as_ref();
         let mut chars = name.chars();
@@ -63,7 +64,7 @@ mod tests {
 
     #[test]
     fn role_name_validation() {
-        for ok in ["a", "admin", "read-only", "ro_1", &"a".repeat(32)] {
+        for ok in ["a", "admin", "read-only", "ro_1", &"a".repeat(24)] {
             assert!(Role::from(ok).is_valid(), "{ok} must be valid");
         }
         for bad in [
@@ -76,7 +77,7 @@ mod tests {
             "a:b",
             "a\0",
             "é",
-            &"a".repeat(33),
+            &"a".repeat(25),
         ] {
             assert!(!Role::from(bad).is_valid(), "{bad:?} must be invalid");
         }

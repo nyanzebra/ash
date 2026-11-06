@@ -99,14 +99,11 @@ where
     let mut acl = getfacl(path, options)?;
 
     for perm in perms {
-        match perm {
-            Permission::Allow(entry) => {
-                acl.push(into_acl_entry(entry, true));
-            }
-            Permission::Deny(entry) => {
-                acl.push(into_acl_entry(entry, false));
-            }
-        }
+        let entry = match perm {
+            Permission::Allow(entry) => into_acl_entry(entry, true),
+            Permission::Deny(entry) => into_acl_entry(entry, false),
+        };
+        merge(&mut acl, entry);
     }
 
     setfacl(&[path], &acl, options)?;
@@ -114,6 +111,19 @@ where
     Ok(())
 }
 
+/// Puts `entry` in `acl`, replacing the entry for the same user or group, so
+/// applying the same rules twice gives the same ACL.
+fn merge(acl: &mut Vec<AclEntry>, entry: AclEntry) {
+    acl.retain(|existing| {
+        !(existing.kind == entry.kind && existing.name == entry.name && existing.allow == entry.allow)
+    });
+    acl.push(entry);
+}
+
+/// POSIX ACLs (Linux) have no deny entries: the way to deny a user or group is
+/// an entry that grants nothing, which also masks what the group class would
+/// otherwise give. `Deny` removes the listed permissions' worth of access by
+/// granting an empty set rather than the old inverted-bits entry.
 fn into_acl_entry<P, F>(entry: Entry<P, F>, allow: bool) -> AclEntry
 where
     P: Into<Perm>,
@@ -121,20 +131,54 @@ where
 {
     match entry {
         Entry::User { name, perms, flags } => {
-            if allow {
-                AclEntry::allow_user(&name, perms.into(), flags.map(Into::into))
-            } else {
-                let perms = perms.into();
-                AclEntry::allow_user(&name, !perms, flags.map(Into::into))
-            }
+            let perms = if allow { perms.into() } else { Perm::empty() };
+            AclEntry::allow_user(&name, perms, flags.map(Into::into))
         }
         Entry::Group { name, perms, flags } => {
-            if allow {
-                AclEntry::allow_group(&name, perms.into(), flags.map(Into::into))
-            } else {
-                let perms = perms.into();
-                AclEntry::allow_group(&name, !perms, flags.map(Into::into))
-            }
+            let perms = if allow { perms.into() } else { Perm::empty() };
+            AclEntry::allow_group(&name, perms, flags.map(Into::into))
         }
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    fn user(name: &str, perms: Perm) -> AclEntry {
+        AclEntry::allow_user(name, perms, None)
+    }
+
+    #[test]
+    fn applying_twice_is_the_same_as_once() {
+        let mut acl = vec![user("a", Perm::READ)];
+        merge(&mut acl, user("b", Perm::READ | Perm::WRITE));
+        let once = acl.clone();
+        merge(&mut acl, user("b", Perm::READ | Perm::WRITE));
+        assert_eq!(acl, once);
+    }
+
+    #[test]
+    fn a_new_rule_replaces_the_old_one_for_the_same_name() {
+        let mut acl = vec![user("a", Perm::READ)];
+        merge(&mut acl, user("a", Perm::WRITE));
+        assert_eq!(acl, vec![user("a", Perm::WRITE)]);
+    }
+
+    #[test]
+    fn users_and_groups_with_the_same_name_are_distinct() {
+        let mut acl = vec![user("a", Perm::READ)];
+        merge(&mut acl, AclEntry::allow_group("a", Perm::READ, None));
+        assert_eq!(acl.len(), 2);
+    }
+
+    #[test]
+    fn deny_grants_nothing() {
+        let deny: Entry<Perm, Flag> = Entry::User {
+            name: "a".into(),
+            perms: Perm::READ,
+            flags: None,
+        };
+        assert_eq!(into_acl_entry(deny, false).perms, Perm::empty());
     }
 }
