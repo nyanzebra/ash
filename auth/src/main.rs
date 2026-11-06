@@ -22,6 +22,7 @@ use error::{Error, Result};
 
 mod ratelimit;
 mod service;
+mod sessionlog;
 mod sessions;
 mod store;
 mod tls;

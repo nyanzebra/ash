@@ -1,4 +1,4 @@
-use std::{collections::HashMap, net::IpAddr, path::Path};
+use std::{net::IpAddr, path::Path};
 
 use api::{
     AccountId, AdminId, Cert, PublicKey, Role, Token, Ttl,
@@ -7,14 +7,13 @@ use api::{
     session::{Session, SessionId},
 };
 
-use rcgen::Certificate;
-
 use crate::{
     Error,
     accounts::Accounts,
     admins::Admins,
     ca::{self},
     ratelimit::Limiter,
+    sessionlog::SessionLog,
     sessions::Sessions,
     tokens::{Grant, Purpose, Tokens},
     unix_now,
@@ -42,10 +41,10 @@ pub(crate) struct Store {
     admins: Admins,
     cas: ca::Store,
     sessions: Sessions,
+    session_log: SessionLog,
     tokens: Tokens,
     limiter: Limiter,
 
-    active_certs: HashMap<SessionId, Certificate>,
 }
 
 impl Store {
@@ -59,7 +58,20 @@ impl Store {
         let accounts = Accounts::new(&db)?;
         let admins = Admins::new(&db)?;
         let cas = ca::Store::new(ca_root).await?;
-        let sessions = Sessions::default();
+        let session_log = SessionLog::new(&db)?;
+        let mut sessions = Sessions::default();
+        // Certificates issued before a restart stay valid until they expire
+        // or are revoked.
+        let now = unix_now();
+        for (account_id, session, issued_at) in session_log.load()? {
+            let expires_at = issued_at.saturating_add(u64::from(session.ttl));
+            if expires_at <= now {
+                session_log.remove(&[session.id])?;
+            } else {
+                // `keep_existing`: all of them were valid when stored.
+                sessions.add(account_id, session, issued_at, true);
+            }
+        }
         let tokens = Tokens::default();
 
         Ok(Self {
@@ -68,9 +80,9 @@ impl Store {
             admins,
             cas,
             sessions,
+            session_log,
             tokens,
             limiter: Limiter::default(),
-            active_certs: Default::default(),
         })
     }
 }
@@ -103,7 +115,7 @@ impl Store {
         self.accounts.remove(account_id)?;
         self.tokens.revoke_account(account_id);
         let sessions = self.sessions.remove_all(account_id);
-        self.forget_certs(&sessions);
+        self.forget(&sessions);
         Ok(sessions)
     }
 
@@ -137,7 +149,7 @@ impl Store {
             self.tokens.revoke_account_role(account_id, role);
         }
         let sessions = self.sessions.remove_roles(account_id, roles);
-        self.forget_certs(&sessions);
+        self.forget(&sessions);
         Ok(sessions)
     }
 }
@@ -280,7 +292,7 @@ impl Store {
         now: u64,
     ) -> crate::Result<Session> {
         let expired = self.sessions.cleanup(now);
-        self.forget_certs(&expired);
+        self.forget(&expired);
 
         // Nothing is consumed until the certificate has been issued, so a
         // failure here does not burn the token.
@@ -306,11 +318,13 @@ impl Store {
                     cert: Cert::from(issued.chain_pem),
                     ttl,
                 };
+                // Persisted before it is handed out, so a certificate that
+                // was issued can always be revoked, also after a restart.
+                self.session_log.put(account_id, &session, now)?;
                 let replaced =
                     self.sessions
                         .add(account_id, session.clone(), now, additional_device);
-                self.forget_certs(&replaced);
-                self.active_certs.insert(id, issued.cert);
+                self.forget(&replaced);
                 session
             }
         };
@@ -323,14 +337,16 @@ impl Store {
     }
 
     pub(crate) fn revoke_session(&mut self, session_id: SessionId) -> crate::Result<()> {
-        self.active_certs.remove(&session_id);
         self.sessions.remove(session_id);
-        Ok(())
+        self.session_log.remove(&[session_id])
     }
 
-    fn forget_certs(&mut self, ids: &[SessionId]) {
-        for id in ids {
-            self.active_certs.remove(id);
+    /// Drops sessions that have been removed from memory from the disk too.
+    fn forget(&mut self, ids: &[SessionId]) {
+        if let Err(err) = self.session_log.remove(ids) {
+            // They are gone from memory, so they are not honoured; the stale
+            // record is dropped on the next restart when it expires.
+            log::error!("unable to remove sessions from the database: {err}");
         }
     }
 }
@@ -351,7 +367,7 @@ impl Store {
         for account_id in account_ids {
             sessions.extend(self.sessions.remove_role(account_id, role));
         }
-        self.forget_certs(&sessions);
+        self.forget(&sessions);
 
         Ok(sessions)
     }
@@ -449,7 +465,7 @@ mod tests {
         let live = store.get_sessions(id).unwrap();
         assert_eq!(live.len(), 1);
         assert_eq!(live[0].id, ids[1]);
-        assert!(!store.active_certs.contains_key(&ids[0]));
+        assert_eq!(store.session_log.load().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -468,7 +484,7 @@ mod tests {
         let killed = store.remove_account_roles(id, &[Role::from("rw")]).unwrap();
         assert_eq!(killed, vec![live.id]);
         assert!(store.get_sessions(id).is_none());
-        assert!(store.active_certs.is_empty());
+        assert!(store.session_log.load().unwrap().is_empty());
 
         // outstanding token for the other role dies with the account
         store.remove_account(id).unwrap();
@@ -501,5 +517,74 @@ mod tests {
                 .is_err()
         );
         assert_eq!(std::fs::read_to_string(key).unwrap(), "garbage");
+    }
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
+
+    use super::*;
+    use crate::test_util::init_ids;
+
+    fn csr() -> PublicKey {
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let csr = CertificateParams::new(vec![])
+            .unwrap()
+            .serialize_request(&key)
+            .unwrap();
+        PublicKey::from(csr.pem().unwrap())
+    }
+
+    #[tokio::test]
+    async fn sessions_survive_a_restart() {
+        init_ids();
+        let dir = tempfile::tempdir().unwrap();
+        let (account, session) = {
+            let mut store = Store::new(dir.path().join("db"), dir.path()).await.unwrap();
+            let account = store
+                .upsert_account(Account {
+                    email: "a@x.com".into(),
+                    roles: vec![Role::from("ro")],
+                })
+                .await
+                .unwrap();
+            let token = store
+                .generate_token_for_account(account, Role::from("ro"), Ttl::from(3600), false)
+                .unwrap();
+            (account, store.create_session(token, csr(), None).unwrap())
+        };
+
+        let mut store = Store::new(dir.path().join("db"), dir.path()).await.unwrap();
+        assert_eq!(store.get_sessions(account), Some(vec![session.clone()]));
+
+        // and it can still be revoked, for good
+        store.revoke_session(session.id).unwrap();
+        assert!(store.get_sessions(account).is_none());
+        drop(store);
+        let store = Store::new(dir.path().join("db"), dir.path()).await.unwrap();
+        assert!(store.get_sessions(account).is_none());
+    }
+
+    #[tokio::test]
+    async fn expired_sessions_are_not_restored() {
+        init_ids();
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let store = Store::new(dir.path().join("db"), dir.path()).await.unwrap();
+            let session = Session {
+                id: SessionId::generate(),
+                role: Role::from("ro"),
+                cert: Cert::from(String::new()),
+                ttl: Ttl::from(10),
+            };
+            // issued long ago
+            store
+                .session_log
+                .put(AccountId::generate(), &session, 1_000)
+                .unwrap();
+        }
+        let store = Store::new(dir.path().join("db"), dir.path()).await.unwrap();
+        assert!(store.session_log.load().unwrap().is_empty());
     }
 }

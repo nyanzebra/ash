@@ -370,7 +370,6 @@ pub(crate) struct IntermediateCA {
 
 /// A freshly issued leaf certificate.
 pub(crate) struct Issued {
-    pub(crate) cert: Certificate,
     /// The leaf followed by its intermediate, the root is the trust anchor
     /// and is not included.
     pub(crate) chain_pem: String,
@@ -453,7 +452,7 @@ fn issue_leaf(
 
     let cert = ca.signed_by(csr)?;
     let chain_pem = format!("{}{}", cert.pem(), ca.ca.cert_pem);
-    Ok(Issued { cert, chain_pem })
+    Ok(Issued { chain_pem })
 }
 
 /// The CA that signs administrator certificates. It is separate from the role

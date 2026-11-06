@@ -1,0 +1,133 @@
+use api::{
+    AccountId, Cert, Id, Role, Ttl,
+    session::{Session, SessionId},
+};
+use serde::{Deserialize, Serialize};
+
+use crate::Error;
+
+/// The persisted form of an issued certificate. Ids are decimal strings so
+/// the 128 bit values survive any JSON reader.
+#[derive(Deserialize, Serialize)]
+struct Record {
+    account: String,
+    session: String,
+    role: String,
+    ttl: u64,
+    issued_at: u64,
+    cert: String,
+}
+
+/// Every certificate authd issued and has not seen revoked or expire, so that
+/// a restart does not lock everybody out.
+pub(crate) struct SessionLog {
+    sessions: fjall::Keyspace,
+    db: fjall::Database,
+}
+
+fn key(id: SessionId) -> [u8; size_of::<SessionId>()] {
+    id.into()
+}
+
+fn parse(s: &str) -> Option<Id> {
+    api::identity::parse_id(s)
+}
+
+impl SessionLog {
+    pub(crate) fn new(db: &fjall::Database) -> crate::Result<Self> {
+        let sessions = db.keyspace("sessions", fjall::KeyspaceCreateOptions::default)?;
+        Ok(Self {
+            sessions,
+            db: db.clone(),
+        })
+    }
+
+    pub(crate) fn put(
+        &self,
+        account_id: AccountId,
+        session: &Session,
+        issued_at: u64,
+    ) -> crate::Result<()> {
+        let record = Record {
+            account: account_id.to_string(),
+            session: session.id.to_string(),
+            role: session.role.to_string(),
+            ttl: u64::from(session.ttl),
+            issued_at,
+            cert: session.cert.as_ref().to_owned(),
+        };
+        let value = serde_json::to_vec(&record).expect("session record serialises");
+        let mut batch = fjall::OwnedWriteBatch::with_capacity(self.db.clone(), 1);
+        batch.insert(&self.sessions, key(session.id), value);
+        batch.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn remove(&self, ids: &[SessionId]) -> crate::Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut batch = fjall::OwnedWriteBatch::with_capacity(self.db.clone(), ids.len());
+        for id in ids {
+            batch.remove(&self.sessions, key(*id));
+        }
+        batch.commit()?;
+        Ok(())
+    }
+
+    /// Everything stored: the account, the session and when it was issued.
+    pub(crate) fn load(&self) -> crate::Result<Vec<(AccountId, Session, u64)>> {
+        let mut all = vec![];
+        for guard in self.sessions.iter() {
+            let value = guard.value()?;
+            let r: Record =
+                serde_json::from_slice(&value).map_err(|_| Error::Corrupt("session record"))?;
+            let (Some(account), Some(session)) = (parse(&r.account), parse(&r.session)) else {
+                return Err(Error::Corrupt("session record"));
+            };
+            all.push((
+                AccountId::from(account),
+                Session {
+                    id: SessionId::from(session),
+                    role: Role::from(r.role),
+                    cert: Cert::from(r.cert),
+                    ttl: Ttl::from(r.ttl),
+                },
+                r.issued_at,
+            ));
+        }
+        Ok(all)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_and_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = fjall::Database::builder(dir.path()).open().unwrap();
+        let log = SessionLog::new(&db).unwrap();
+
+        let session = |n: u128| Session {
+            id: SessionId::from(Id::from(n)),
+            role: Role::from("ro"),
+            cert: Cert::from("PEM".to_owned()),
+            ttl: Ttl::from(60),
+        };
+        let account = AccountId::from(Id::from(u128::MAX));
+        log.put(account, &session(1), 100).unwrap();
+        log.put(account, &session(2), 200).unwrap();
+
+        let mut loaded = log.load().unwrap();
+        loaded.sort_by_key(|(_, s, _)| s.id);
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0], (account, session(1), 100));
+        assert_eq!(loaded[1].2, 200);
+
+        log.remove(&[session(1).id]).unwrap();
+        assert_eq!(log.load().unwrap().len(), 1);
+        log.remove(&[]).unwrap();
+    }
+}
