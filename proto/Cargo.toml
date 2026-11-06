@@ -9,3 +9,6 @@ broto = { workspace = true, features = ["async"] }
 derive_more = { workspace = true, features = ["as_ref", "from", "into"] }
 
 thiserror = { workspace = true }
+
+[dev-dependencies]
+futures = "0.3"

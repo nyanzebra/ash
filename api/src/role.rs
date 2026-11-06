@@ -49,7 +49,7 @@ mod v1 {
             Self {
                 correlation_id: value.correlation_id.into(),
                 role: value.role.into(),
-                template: value.template,
+                template: value.template.into(),
             }
         }
     }
@@ -59,7 +59,7 @@ mod v1 {
             Self {
                 correlation_id: value.correlation_id.into(),
                 role: value.role.into(),
-                template: value.template,
+                template: value.template.into_vec(),
             }
         }
     }

@@ -745,6 +745,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn oversized_collection_is_rejected_before_allocation() {
+        // `role::Add` ends with its template, so the last 8 bytes are the
+        // template's length prefix. Claim an absurd length.
+        let mut bytes = vec![];
+        proto::Request::from(Request::Role(role::Request::Add(role::Add {
+            correlation_id: CorrelationId::from(1),
+            role: Role::from("ro"),
+            template: vec![],
+        })))
+        .encode(&mut futures_util::io::Cursor::new(&mut bytes))
+        .await
+        .unwrap();
+        let at = bytes.len() - 8;
+        bytes[at..].copy_from_slice(&u64::MAX.to_be_bytes());
+
+        let (_dir, store) = store().await;
+        let (writer, _unused) = tokio::io::duplex(64);
+        let result = handle(
+            store,
+            Caller::Anonymous { source: None },
+            futures_util::io::Cursor::new(bytes),
+            writer.compat_write(),
+        )
+        .await;
+        assert!(result.is_err(), "the connection must be dropped");
+    }
+
+    #[tokio::test]
     async fn anonymous_callers_can_only_redeem_tokens() {
         let (_dir, store) = store().await;
         let anonymous = Caller::Anonymous { source: None };

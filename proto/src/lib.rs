@@ -1,5 +1,8 @@
 pub mod v1;
 
+mod bounded;
+pub use bounded::Bounded;
+
 mod error;
 pub use error::{Error, Result};
 

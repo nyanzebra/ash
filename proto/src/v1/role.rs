@@ -1,10 +1,13 @@
 use super::{CorrelationId, Role, session::SessionId};
 
+/// Largest role template accepted on the wire.
+pub const MAX_TEMPLATE_BYTES: usize = 64 * 1024;
+
 #[derive(Debug, broto::Encode, broto::Decode)]
 pub struct Add {
     pub correlation_id: CorrelationId,
     pub role: Role,
-    pub template: Vec<u8>,
+    pub template: crate::Bounded<u8, MAX_TEMPLATE_BYTES>,
 }
 
 #[derive(Debug, broto::Encode, broto::Decode)]

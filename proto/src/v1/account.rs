@@ -1,9 +1,12 @@
 use super::{AccountId, CorrelationId, Role, session::SessionId};
 
+/// Most roles a single request may carry.
+pub const MAX_ROLES: usize = 256;
+
 #[derive(Debug, broto::Encode, broto::Decode)]
 pub struct Account {
     pub email: String,
-    pub roles: Vec<Role>,
+    pub roles: crate::Bounded<Role, MAX_ROLES>,
 }
 
 #[derive(Debug, broto::Encode, broto::Decode)]
@@ -46,7 +49,7 @@ pub struct RemoveAck {
 pub struct AddRoles {
     pub correlation_id: CorrelationId,
     pub account_id: AccountId,
-    pub roles: Vec<Role>,
+    pub roles: crate::Bounded<Role, MAX_ROLES>,
 }
 
 #[derive(Debug, broto::Encode, broto::Decode)]
@@ -59,7 +62,7 @@ pub struct AddRolesAck {
 pub struct RemoveRoles {
     pub correlation_id: CorrelationId,
     pub account_id: AccountId,
-    pub roles: Vec<Role>,
+    pub roles: crate::Bounded<Role, MAX_ROLES>,
 }
 
 #[derive(Debug, broto::Encode, broto::Decode)]

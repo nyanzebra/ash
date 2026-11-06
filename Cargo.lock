@@ -1634,6 +1634,7 @@ version = "0.1.0"
 dependencies = [
  "broto",
  "derive_more",
+ "futures",
  "thiserror",
 ]
 
