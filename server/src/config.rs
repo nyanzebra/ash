@@ -2,14 +2,6 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Role {
-    pub role: String,
-    pub acl: access_control::config::Config,
-    pub cgroup: cgroups::Config,
-    pub ebpf: ebpf::Config,
-}
-
 /// Main daemon configuration structure.
 ///
 /// Unknown keys are rejected so that a stale config (for example one that
@@ -21,7 +13,35 @@ pub struct Role {
 pub(crate) struct ServerConfig {
     pub session_server: ServerSettings,
     #[serde(default)]
+    pub backends: Backends,
+    #[serde(default)]
     pub logging: LoggingSettings,
+}
+
+/// The two daemons `ashd` relies on.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(PartialEq, Eq))]
+#[serde(deny_unknown_fields, default)]
+pub(crate) struct Backends {
+    /// authd's Unix socket, asked whether a certificate is still good.
+    pub authd_socket: PathBuf,
+    /// ash-priv's Unix socket, asked to open the shell.
+    pub priv_socket: PathBuf,
+    /// How often a running session's certificate is checked.
+    pub recheck_secs: u64,
+    /// How long a session survives authd being unreachable.
+    pub outage_grace_secs: u64,
+}
+
+impl Default for Backends {
+    fn default() -> Self {
+        Self {
+            authd_socket: "/run/ash-auth/authd.sock".into(),
+            priv_socket: "/run/ash-priv/priv.sock".into(),
+            recheck_secs: 30,
+            outage_grace_secs: 300,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -40,16 +60,19 @@ pub(crate) struct ServerSettings {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub(crate) struct LoggingSettings {
     /// A `log` filter, `RUST_LOG` takes precedence.
     pub level: String,
+    /// The tamper-evident audit log.
+    pub audit_log: PathBuf,
 }
 
 impl Default for LoggingSettings {
     fn default() -> Self {
         Self {
             level: "info".to_owned(),
+            audit_log: "/var/log/ash/audit.jsonl".into(),
         }
     }
 }
@@ -67,6 +90,9 @@ tls_cert_path = "/etc/ash/server.crt"
 tls_key_path = "/etc/ash/server.key"
 ca_cert_path = "/etc/ash/root.crt"
 
+[backends]
+recheck_secs = 10
+
 [logging]
 level = "debug"
 "#;
@@ -76,13 +102,16 @@ level = "debug"
         let config: ServerConfig = toml::from_str(CONFIG).expect("config must parse");
         assert_eq!(config.session_server.port, 8443);
         assert_eq!(config.logging.level, "debug");
+        assert_eq!(config.backends.recheck_secs, 10);
+        assert_eq!(config.backends.outage_grace_secs, 300);
     }
 
     #[test]
-    fn logging_is_optional() {
+    fn backends_and_logging_are_optional() {
         let config: ServerConfig =
-            toml::from_str(CONFIG.split("[logging]").next().unwrap()).unwrap();
+            toml::from_str(CONFIG.split("[backends]").next().unwrap()).unwrap();
         assert_eq!(config.logging, LoggingSettings::default());
+        assert_eq!(config.backends, Backends::default());
     }
 
     #[test]

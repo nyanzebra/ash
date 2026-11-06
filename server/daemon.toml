@@ -4,11 +4,11 @@ help = """
 ashd installed. Edit /etc/ash/config.toml, then: systemctl start ashd
 """
 
-groups = ["ash", "bpf"]
+groups = ["ash"]
 
 [[users]]
 name = "ash"
-belongs_to = ["ash", "bpf"]
+belongs_to = ["ash"]
 
 [[directories]]
 permissions = 0o755
@@ -48,8 +48,13 @@ tls_cert_path = "/etc/ash/server.crt"
 tls_key_path = "/etc/ash/server.key"
 ca_cert_path = "/etc/ash/root.crt"
 
+[backends]
+authd_socket = "/run/ash-auth/authd.sock"
+priv_socket = "/run/ash-priv/priv.sock"
+
 [logging]
 level = "info"
+audit_log = "/var/log/ash/audit.jsonl"
 """
 
 [binary]
@@ -57,24 +62,24 @@ name = "ashd"
 src = "./target/release/ashd"
 dst = "/usr/local/bin/ashd"
 
-# NOTE: until `ash-priv` exists (tracker P-01..P-10) ashd still sets up
-# cgroups and eBPF itself, which is why it needs these capabilities. They
-# move to the ash-priv unit.
+# ashd terminates TLS and relays bytes. It has no privileges: users, cgroups,
+# filters and shells belong to ash-priv, certificate state to ash-authd.
 [service]
 name = "ashd"
 content = """
 [Unit]
-Description=ASH Daemon
+Description=ASH session server
 Documentation=https://github.com/nyanzebra/ash
-After=network.target
-Wants=network.target
+After=network.target ash-priv.service ash-authd.service
+Wants=ash-priv.service ash-authd.service
 
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/ashd start --config /etc/ash/config.toml
 User=ash
 Group=ash
-SupplementaryGroups=bpf
+# Needed to reach the sockets of ash-authd and ash-priv
+SupplementaryGroups=ash-auth
 
 RuntimeDirectory=ash
 RuntimeDirectoryMode=0755
@@ -82,6 +87,8 @@ StateDirectory=ash
 StateDirectoryMode=0750
 ConfigurationDirectory=ash
 ConfigurationDirectoryMode=0755
+LogsDirectory=ash
+LogsDirectoryMode=0750
 
 StandardOutput=journal
 StandardError=journal
@@ -90,22 +97,27 @@ SyslogIdentifier=ashd
 Restart=on-failure
 RestartSec=5s
 
-AmbientCapabilities=CAP_SYS_ADMIN CAP_SYS_RESOURCE CAP_BPF CAP_PERFMON
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_RESOURCE CAP_BPF CAP_PERFMON
-
+CapabilityBoundingSet=
+AmbientCapabilities=
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-# /dev is needed for PTY allocation
-PrivateDevices=false
-ReadWritePaths=/sys/fs/cgroup
+PrivateDevices=true
+ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictNamespaces=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+UMask=0077
 
 LimitNOFILE=65536
-LimitNPROC=512
 TasksMax=4096
 
 [Install]

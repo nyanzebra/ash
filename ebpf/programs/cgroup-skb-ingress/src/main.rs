@@ -4,10 +4,11 @@
 use core::mem::transmute;
 
 use aya_ebpf::{
+    EbpfContext,
     bindings::sk_action::{SK_DROP, SK_PASS},
     helpers::bpf_skb_cgroup_id,
     macros::cgroup_skb,
-    programs::SkBuffContext,EbpfContext
+    programs::SkBuffContext,
 };
 use aya_log_ebpf::error;
 use common::{firewall_should_block_ipv4, firewall_should_block_ipv6};

@@ -445,9 +445,8 @@ async fn execute(store: &Mutex<Store>, caller: &Caller, request: Request) -> Res
                 account_id,
             }) => session::Response::GetAck(session::GetAck {
                 correlation_id,
-                result: store
-                    .get_sessions(account_id)
-                    .ok_or(Reason::new("no sessions found".to_owned())),
+                // No sessions is an answer, not an error.
+                result: Ok(store.get_sessions(account_id).unwrap_or_default()),
             }),
             session::Request::Revoke(session::Revoke {
                 correlation_id,
@@ -1013,7 +1012,13 @@ mod tests {
         }));
         let response = dispatch(&store, &Caller::Server, get).await;
         assert!(
-            matches!(response, Response::Session(session::Response::GetAck(_))),
+            matches!(
+                response,
+                Response::Session(session::Response::GetAck(session::GetAck {
+                    result: Ok(ref sessions),
+                    ..
+                })) if sessions.is_empty()
+            ),
             "{response:?}"
         );
         assert!(!format!("{response:?}").contains("Permission denied"));

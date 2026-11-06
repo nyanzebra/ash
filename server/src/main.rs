@@ -10,11 +10,13 @@ use tokio_rustls::{
     rustls::{self, RootCertStore, pki_types::CertificateDer, server::WebPkiClientVerifier},
 };
 
+mod authd;
 mod config;
 mod error;
 mod identity;
-mod sandbox;
+mod pty;
 mod session;
+mod watch;
 
 use crate::{
     config::ServerConfig,
@@ -64,10 +66,28 @@ async fn main() -> anyhow::Result<()> {
                 &session.ca_cert_path,
             )?;
 
+            // Refuses to start on a log that does not verify.
+            let audit = audit::Audit::open(&config.logging.audit_log, "ashd")?;
+            audit.record(
+                "ashd.start",
+                audit::Outcome::Ok,
+                "ashd",
+                audit::detail([("version", env!("CARGO_PKG_VERSION").to_owned())]),
+            )?;
+            let backends = &config.backends;
+            let ctx = Arc::new(session::Context {
+                authd: authd::Authd::new(&backends.authd_socket),
+                priv_socket: backends.priv_socket.clone(),
+                audit,
+                recheck: std::time::Duration::from_secs(backends.recheck_secs.max(1)),
+                grace: std::time::Duration::from_secs(backends.outage_grace_secs),
+            });
+
             session::run(
                 format!("{}:{}", session.bind_address, session.port),
                 session_tls,
                 session.max_connections,
+                ctx,
             )
             .await?;
         }

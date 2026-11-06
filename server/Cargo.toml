@@ -9,27 +9,26 @@ name = "ashd"
 path = "src/main.rs"
 
 [dependencies]
-access-control = { path = "../access-control" }
 api = { path = "../api", features = ["x509"] }
-ebpf = { path = "../ebpf" }
+audit = { path = "../audit" }
+priv-api = { path = "../priv-api" }
 proto = { path = "../proto" }
 
 anyhow = { workspace = true }
-env_logger = { workspace = true }
-aya = { workspace = true }
 broto = { workspace = true }
-cgroups = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 daemon = { workspace = true }
+env_logger = { workspace = true }
+futures-util = { workspace = true }
 libc = { workspace = true }
 log = { workspace = true }
-parking_lot = { workspace = true }
-portable-pty = { workspace = true }
+nix = { workspace = true, features = ["fs", "term"] }
 rustls-pki-types = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-rustls = { workspace = true }
+tokio-util = { workspace = true, features = ["compat"] }
 toml = { workspace = true }
 
 [dev-dependencies]

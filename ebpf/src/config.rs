@@ -118,7 +118,6 @@ impl<T> AllowList<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json;
 
     #[test]
     fn test_port_range_one() {

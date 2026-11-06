@@ -44,7 +44,6 @@ pub(crate) struct Store {
     session_log: SessionLog,
     tokens: Tokens,
     limiter: Limiter,
-
 }
 
 impl Store {
