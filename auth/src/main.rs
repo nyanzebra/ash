@@ -369,7 +369,7 @@ mod tests {
         let response_writer = response_writer.compat_write();
 
         {
-            let requests = requests.iter().cloned().collect::<Vec<_>>();
+            let requests = requests.to_vec();
             tokio::spawn(async move {
                 for request in requests {
                     _ = proto::Request::from(request)
