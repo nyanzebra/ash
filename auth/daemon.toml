@@ -21,6 +21,15 @@ group = "ash-auth"
 [directories.path]
 State = "ash-auth"
 
+# The audit log.
+[[directories]]
+permissions = 0o750
+user = "ash-auth"
+group = "ash-auth"
+
+[directories.path]
+Logs = "ash-auth"
+
 # Public certificates (root CA, role intermediates).
 [[directories]]
 permissions = 0o755
@@ -60,6 +69,9 @@ StateDirectoryMode=0700
 ConfigurationDirectory=ash-auth
 ConfigurationDirectoryMode=0755
 ReadWritePaths=/etc/ash-auth
+# /var/log/ash-auth holds the audit log
+LogsDirectory=ash-auth
+LogsDirectoryMode=0750
 
 StandardOutput=journal
 StandardError=journal

@@ -96,8 +96,12 @@ mod tests {
         let acceptor = acceptor(&paths).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let audit = audit::Audit::open(dir.path().join("audit.jsonl"), "authd").unwrap();
         tokio::spawn(service::serve_tls(
-            Arc::new(Mutex::new(store)),
+            Arc::new(service::Shared {
+                store: Mutex::new(store),
+                audit,
+            }),
             listener,
             acceptor,
         ));

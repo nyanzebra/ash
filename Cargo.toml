@@ -3,6 +3,7 @@ resolver = "3"
 members = [
   "access-control",
   "api",
+  "audit",
   "auth",
   "client",
   "ebpf",
@@ -18,6 +19,7 @@ members = [
 default-members = [
   "access-control",
   "api",
+  "audit",
   "auth",
   "client",
   "ebpf",

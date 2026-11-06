@@ -9,6 +9,7 @@ use api::{
     identity::x509::{self, Subject},
     role, session, token,
 };
+use audit::{Audit, Outcome};
 use broto::{Decode as _, Encode as _};
 use futures_util::io::AsyncReadExt as _;
 use log::{error, info, warn};
@@ -24,6 +25,12 @@ use tokio_util::compat::TokioAsyncReadCompatExt as _;
 use tokio_util::compat::TokioAsyncWriteCompatExt as _;
 
 use crate::{Error, store::Store};
+
+/// Everything a connection needs, shared by all of them.
+pub(crate) struct Shared {
+    pub(crate) store: Mutex<Store>,
+    pub(crate) audit: Audit,
+}
 
 /// Who is on the other end of a connection.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -197,26 +204,159 @@ fn name(request: &Request) -> &'static str {
     }
 }
 
-/// Answers one request.
-pub(crate) async fn dispatch(store: &Mutex<Store>, caller: &Caller, request: Request) -> Response {
+fn is_read_only(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Account(account::Request::Get(_))
+            | Request::Session(session::Request::Get(_))
+            | Request::Admin(admin::Request::List(_))
+    )
+}
+
+/// Identifiers of what the request is about. Never the token or the CSR.
+fn detail_of(request: &Request, caller: &Caller) -> std::collections::BTreeMap<String, String> {
+    let mut pairs: Vec<(&str, String)> = vec![];
+    match request {
+        Request::Account(account::Request::Add(r)) => {
+            pairs.push(("email", r.account.email.clone()));
+            pairs.push(("roles", join(&r.account.roles)));
+        }
+        Request::Account(account::Request::AddRoles(r)) => {
+            pairs.push(("account", r.account_id.to_string()));
+            pairs.push(("roles", join(&r.roles)));
+        }
+        Request::Account(account::Request::RemoveRoles(r)) => {
+            pairs.push(("account", r.account_id.to_string()));
+            pairs.push(("roles", join(&r.roles)));
+        }
+        Request::Account(account::Request::Get(r)) => pairs.push(("account", r.id.to_string())),
+        Request::Account(account::Request::Remove(r)) => pairs.push(("account", r.id.to_string())),
+        Request::Role(role::Request::Add(r)) => pairs.push(("role", r.role.to_string())),
+        Request::Role(role::Request::Remove(r)) => pairs.push(("role", r.role.to_string())),
+        Request::Session(session::Request::Get(r)) => {
+            pairs.push(("account", r.account_id.to_string()))
+        }
+        Request::Session(session::Request::Revoke(r)) => {
+            pairs.push(("session", r.session_id.to_string()))
+        }
+        Request::Session(session::Request::Auth(_)) => {}
+        Request::Token(token::Request::Generate(r)) => {
+            pairs.push(("account", r.account_id.to_string()));
+            pairs.push(("role", r.role.to_string()));
+            pairs.push(("additional_device", r.additional_device.to_string()));
+        }
+        Request::Admin(admin::Request::Invite(r)) => pairs.push(("handle", r.handle.clone())),
+        Request::Admin(admin::Request::Revoke(r)) => pairs.push(("admin", r.id.to_string())),
+        Request::Admin(admin::Request::List(_)) => {}
+    }
+    if let Caller::Anonymous { source: Some(ip) } = caller {
+        pairs.push(("source", ip.to_string()));
+    }
+    audit::detail(pairs)
+}
+
+fn join(roles: &[api::Role]) -> String {
+    roles
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Whether the response is a success, with the identifiers it produced.
+fn outcome_of(response: &Response) -> (Outcome, Vec<(&'static str, String)>) {
+    fn out<T>(
+        result: &api::Result<T>,
+        ok: impl FnOnce(&T) -> Vec<(&'static str, String)>,
+    ) -> (Outcome, Vec<(&'static str, String)>) {
+        match result {
+            Ok(value) => (Outcome::Ok, ok(value)),
+            Err(reason) => (Outcome::Error, vec![("reason", reason.as_ref().to_owned())]),
+        }
+    }
+    fn none<T>(_: &T) -> Vec<(&'static str, String)> {
+        vec![]
+    }
+    match response {
+        Response::Account(response) => match response {
+            account::Response::AddAck(r) => out(&r.result, |id| vec![("account", id.to_string())]),
+            account::Response::AddRolesAck(r) => out(&r.result, none),
+            account::Response::GetAck(r) => out(&r.result, none),
+            account::Response::RemoveAck(r) => out(&r.result, |s| {
+                vec![("revoked_sessions", s.len().to_string())]
+            }),
+            account::Response::RemoveRolesAck(r) => out(&r.result, |s| {
+                vec![("revoked_sessions", s.len().to_string())]
+            }),
+        },
+        Response::Role(response) => match response {
+            role::Response::AddAck(r) => out(&r.result, none),
+            role::Response::RemoveAck(r) => out(&r.result, |s| {
+                vec![("revoked_sessions", s.len().to_string())]
+            }),
+        },
+        Response::Session(response) => match response {
+            session::Response::AuthAck(r) => out(&r.result, |s| {
+                vec![("session", s.id.to_string()), ("role", s.role.to_string())]
+            }),
+            session::Response::GetAck(r) => out(&r.result, none),
+            session::Response::RevokeAck(r) => out(&r.result, none),
+        },
+        Response::Token(token::Response::GenerateAck(r)) => out(&r.result, none),
+        Response::Admin(response) => match response {
+            admin::Response::InviteAck(r) => out(&r.result, none),
+            admin::Response::ListAck(r) => out(&r.result, none),
+            admin::Response::RevokeAck(r) => out(&r.result, none),
+        },
+    }
+}
+
+/// Answers one request, and writes it to the audit log.
+///
+/// Requests that change anything are recorded *before* they run, and are
+/// refused if that fails, so nothing happens unaudited.
+pub(crate) async fn dispatch(shared: &Shared, caller: &Caller, request: Request) -> Response {
+    let (event, actor) = (name(&request), caller.label());
+    let detail = detail_of(&request, caller);
+    let audit = |outcome, detail| {
+        shared
+            .audit
+            .record(event, outcome, &actor, detail)
+            .inspect_err(|err| error!("audit: {err}"))
+    };
+
     // The credentials are checked on every request, not only at connect: an
     // admin revoked (or expired) while connected loses access immediately.
-    if let Caller::Admin { id, not_after } = caller
-        && (SystemTime::now() >= *not_after || !store.lock().await.is_admin_active(*id))
-    {
-        warn!(
-            "{}: {} refused, admin no longer valid",
-            caller.label(),
-            name(&request)
-        );
-        return fail(&request, reason(Error::PermissionDenied));
-    }
-    if !allowed(caller, &request) {
-        warn!("{}: {} refused", caller.label(), name(&request));
+    let admin_valid = match caller {
+        Caller::Admin { id, not_after } => {
+            SystemTime::now() < *not_after && shared.store.lock().await.is_admin_active(*id)
+        }
+        _ => true,
+    };
+    if !admin_valid || !allowed(caller, &request) {
+        warn!("{actor}: {event} refused");
+        let mut detail = detail;
+        detail.insert("reason".to_owned(), "permission denied".to_owned());
+        _ = audit(Outcome::Denied, detail);
         return fail(&request, reason(Error::PermissionDenied));
     }
 
-    info!("{}: {}", caller.label(), name(&request));
+    let mutating = !is_read_only(&request);
+    if mutating && audit(Outcome::Attempt, detail.clone()).is_err() {
+        return fail(&request, Reason::new("audit log unavailable".to_owned()));
+    }
+
+    info!("{actor}: {event}");
+    let response = execute(&shared.store, caller, request).await;
+
+    let (outcome, extra) = outcome_of(&response);
+    let mut detail = detail;
+    detail.extend(extra.into_iter().map(|(k, v)| (k.to_owned(), v)));
+    _ = audit(outcome, detail);
+    response
+}
+
+async fn execute(store: &Mutex<Store>, caller: &Caller, request: Request) -> Response {
     let mut store = store.lock().await;
     match request {
         Request::Account(request) => Response::Account(match request {
@@ -354,7 +494,7 @@ pub(crate) async fn dispatch(store: &Mutex<Store>, caller: &Caller, request: Req
 const ANONYMOUS_IDLE: Duration = Duration::from_secs(60);
 
 pub(crate) async fn handle<R, W>(
-    store: Arc<Mutex<Store>>,
+    shared: Arc<Shared>,
     caller: Caller,
     mut reader: R,
     mut writer: W,
@@ -380,17 +520,14 @@ where
             Err(err) => anyhow::bail!("{}", err),
         };
 
-        let response = dispatch(&store, &caller, Request::from(request)).await;
+        let response = dispatch(&shared, &caller, Request::from(request)).await;
         proto::Response::from(response).encode(&mut writer).await?;
     }
 }
 
 /// Serves the local Unix socket. Only root (break-glass) and the daemon's own
 /// user are let in; everything else is dropped before a byte is read.
-pub(crate) async fn serve_unix(
-    store: Arc<Mutex<Store>>,
-    listener: UnixListener,
-) -> anyhow::Result<()> {
+pub(crate) async fn serve_unix(shared: Arc<Shared>, listener: UnixListener) -> anyhow::Result<()> {
     let own_uid = nix::unistd::geteuid().as_raw();
     loop {
         let (socket, _) = match listener.accept().await {
@@ -412,10 +549,10 @@ pub(crate) async fn serve_unix(
                 continue;
             }
         }
-        let store = store.clone();
+        let shared = shared.clone();
         let (reader, writer) = socket.compat().split();
         tokio::spawn(async move {
-            _ = handle(store, Caller::Local, reader, writer)
+            _ = handle(shared, Caller::Local, reader, writer)
                 .await
                 .inspect_err(|err| error!("local connection: {err:#}"));
         });
@@ -451,7 +588,7 @@ fn caller_from_chain<C: AsRef<[u8]>>(chain: Option<&[C]>, source: IpAddr) -> Cal
 /// Serves the TLS listener: enrolment (no client certificate) and
 /// administration (admin certificate).
 pub(crate) async fn serve_tls(
-    store: Arc<Mutex<Store>>,
+    shared: Arc<Shared>,
     listener: TcpListener,
     acceptor: TlsAcceptor,
 ) -> anyhow::Result<()> {
@@ -464,13 +601,13 @@ pub(crate) async fn serve_tls(
                 continue;
             }
         };
-        let (store, acceptor) = (store.clone(), acceptor.clone());
+        let (shared, acceptor) = (shared.clone(), acceptor.clone());
         tokio::spawn(async move {
             let result: anyhow::Result<()> = async {
                 let stream = timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await??;
                 let caller = caller_from_chain(stream.get_ref().1.peer_certificates(), peer.ip());
                 let (reader, writer) = serve_split(stream);
-                handle(store, caller, reader, writer).await
+                handle(shared, caller, reader, writer).await
             }
             .await;
             if let Err(err) = result {
@@ -514,14 +651,21 @@ mod tests {
         PublicKey::from(csr.pem().unwrap())
     }
 
-    async fn store() -> (tempfile::TempDir, Arc<Mutex<Store>>) {
+    async fn store() -> (tempfile::TempDir, Arc<Shared>) {
         LOG_INIT.call_once(|| {
             env_logger::init();
         });
         init_ids();
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().join("db"), dir.path()).await.unwrap();
-        (dir, Arc::new(Mutex::new(store)))
+        let audit = Audit::open(dir.path().join("audit.jsonl"), "authd").unwrap();
+        (
+            dir,
+            Arc::new(Shared {
+                store: Mutex::new(store),
+                audit,
+            }),
+        )
     }
 
     fn add_account(n: u128) -> Request {
@@ -637,11 +781,23 @@ mod tests {
         let local = Caller::Local;
 
         // first admin: bootstrapped, a second bootstrap is refused
-        let first = store.lock().await.bootstrap_admin("alice", &csr()).unwrap();
-        assert!(store.lock().await.bootstrap_admin("eve", &csr()).is_err());
+        let first = store
+            .store
+            .lock()
+            .await
+            .bootstrap_admin("alice", &csr())
+            .unwrap();
+        assert!(
+            store
+                .store
+                .lock()
+                .await
+                .bootstrap_admin("eve", &csr())
+                .is_err()
+        );
         assert_eq!(first.role, Role::from("admin"));
 
-        let admins = store.lock().await.list_admins().unwrap();
+        let admins = store.store.lock().await.list_admins().unwrap();
         assert_eq!(admins.len(), 1);
         let alice = admins[0].id;
         let alice_caller = Caller::Admin {
@@ -681,7 +837,7 @@ mod tests {
                 ..
             }))
         ));
-        assert_eq!(store.lock().await.list_admins().unwrap().len(), 2);
+        assert_eq!(store.store.lock().await.list_admins().unwrap().len(), 2);
 
         // an invite is single use
         let again = dispatch(
@@ -698,6 +854,7 @@ mod tests {
 
         // alice revokes carol, then she is the last admin and can not go
         let carol = store
+            .store
             .lock()
             .await
             .list_admins()
@@ -743,10 +900,110 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn everything_is_audited_and_nothing_secret_is_logged() {
+        let (dir, store) = store().await;
+        store
+            .store
+            .lock()
+            .await
+            .bootstrap_admin("alice", &csr())
+            .unwrap();
+        let alice = Caller::Local;
+
+        let Response::Admin(admin::Response::InviteAck(admin::InviteAck {
+            result: Ok(token), ..
+        })) = dispatch(
+            &store,
+            &alice,
+            Request::Admin(admin::Request::Invite(admin::Invite {
+                correlation_id: CorrelationId::from(1),
+                handle: "carol".into(),
+            })),
+        )
+        .await
+        else {
+            panic!("invite must succeed");
+        };
+        let anonymous = Caller::Anonymous {
+            source: Some("192.0.2.7".parse().unwrap()),
+        };
+        dispatch(&store, &anonymous, add_account(2)).await;
+        dispatch(
+            &store,
+            &anonymous,
+            Request::Session(session::Request::Auth(session::Auth {
+                correlation_id: CorrelationId::from(3),
+                token: token.clone(),
+                public_key: csr(),
+            })),
+        )
+        .await;
+
+        let path = dir.path().join("audit.jsonl");
+        let (count, _) = audit::verify(&path).unwrap();
+        assert_eq!(
+            count, 5,
+            "invite attempt+result, one denied, redeem attempt+result"
+        );
+        let log = std::fs::read_to_string(&path).unwrap();
+
+        // who did what, with what result
+        assert!(log.contains(r#""event":"Admin.Invite""#));
+        assert!(log.contains(r#""actor":"local""#));
+        assert!(log.contains(r#""outcome":"attempt""#));
+        assert!(log.contains(r#""outcome":"denied""#));
+        assert!(log.contains(r#""actor":"anonymous@192.0.2.7""#));
+        assert!(log.contains(r#""event":"Session.Auth""#));
+
+        // secrets stay out
+        let token: String = token.into();
+        assert!(!log.contains(&token), "token leaked into the audit log");
+        assert!(!log.contains("BEGIN"), "key material leaked");
+    }
+
+    #[tokio::test]
+    async fn changes_are_refused_when_the_audit_log_is_broken() {
+        let (_dir, store) = store().await;
+        store.audit.poison();
+
+        // a change is refused and does not happen
+        let response = dispatch(&store, &Caller::Local, add_account(1)).await;
+        assert!(
+            format!("{response:?}").contains("audit log unavailable"),
+            "{response:?}"
+        );
+        assert!(store.store.lock().await.list_admins().unwrap().is_empty());
+        let invite = Request::Admin(admin::Request::Invite(admin::Invite {
+            correlation_id: CorrelationId::from(2),
+            handle: "carol".into(),
+        }));
+        let response = dispatch(&store, &Caller::Local, invite).await;
+        assert!(format!("{response:?}").contains("audit log unavailable"));
+
+        // reads keep working
+        let list = Request::Admin(admin::Request::List(admin::List {
+            correlation_id: CorrelationId::from(3),
+        }));
+        let response = dispatch(&store, &Caller::Local, list).await;
+        assert!(matches!(
+            response,
+            Response::Admin(admin::Response::ListAck(admin::ListAck {
+                result: Ok(_),
+                ..
+            }))
+        ));
+    }
+
+    #[tokio::test]
     async fn expired_admin_connection_is_refused() {
         let (_dir, store) = store().await;
-        store.lock().await.bootstrap_admin("alice", &csr()).unwrap();
-        let id = store.lock().await.list_admins().unwrap()[0].id;
+        store
+            .store
+            .lock()
+            .await
+            .bootstrap_admin("alice", &csr())
+            .unwrap();
+        let id = store.store.lock().await.list_admins().unwrap()[0].id;
         let caller = Caller::Admin {
             id,
             not_after: SystemTime::now() - Duration::from_secs(1),

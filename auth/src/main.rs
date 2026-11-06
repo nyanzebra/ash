@@ -70,6 +70,9 @@ enum Args {
         /// Unix socket for the local root and `ashd`.
         #[arg(long, default_value = "/run/ash-auth/authd.sock")]
         socket: PathBuf,
+        /// The tamper-evident audit log, see the `audit` crate.
+        #[arg(long, default_value = "/var/log/ash-auth/audit.jsonl")]
+        audit_log: PathBuf,
     },
 }
 
@@ -120,17 +123,33 @@ async fn main() -> anyhow::Result<()> {
         Args::Uninstall => {
             daemon()?.uninstall()?;
         }
-        Args::Start { listen, socket } => {
-            let store = Arc::new(Mutex::new(Store::new(DB_PATH, ROOT).await?));
-            let acceptor = tls::acceptor(store.lock().await.ca_paths())?;
+        Args::Start {
+            listen,
+            socket,
+            audit_log,
+        } => {
+            let store = Store::new(DB_PATH, ROOT).await?;
+            let acceptor = tls::acceptor(store.ca_paths())?;
+            // Refuses to start on a log that does not verify.
+            let audit = audit::Audit::open(&audit_log, "authd")?;
+            audit.record(
+                "authd.start",
+                audit::Outcome::Ok,
+                "authd",
+                audit::detail([("version", env!("CARGO_PKG_VERSION").to_owned())]),
+            )?;
+            let shared = Arc::new(service::Shared {
+                store: Mutex::new(store),
+                audit,
+            });
 
             let tcp = TcpListener::bind(listen).await?;
             let unix = bind_unix(&socket)?;
             log::info!("listening on {listen} and {}", socket.display());
 
             tokio::select! {
-                res = service::serve_tls(store.clone(), tcp, acceptor) => res?,
-                res = service::serve_unix(store, unix) => res?,
+                res = service::serve_tls(shared.clone(), tcp, acceptor) => res?,
+                res = service::serve_unix(shared, unix) => res?,
                 _ = tokio::signal::ctrl_c() => log::info!("shutting down"),
             }
         }
