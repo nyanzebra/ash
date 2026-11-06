@@ -1,0 +1,84 @@
+#:schema https://raw.githubusercontent.com/nyanzebra/daemon/main/schemas/daemon-schema.json
+
+help = """
+ash-priv installed. Put role definitions in /etc/ash/roles/<role>.toml
+(owned by root, not writable by others), then: systemctl start ash-priv
+"""
+
+groups = []
+users = []
+
+[[directories]]
+permissions = 0o755
+user = "root"
+group = "root"
+
+[directories.path]
+Configuration = "ash/roles"
+
+[[directories]]
+permissions = 0o755
+user = "root"
+group = "root"
+
+[directories.path]
+State = "ash/home"
+
+[[directories]]
+permissions = 0o750
+user = "root"
+group = "root"
+
+[directories.path]
+Logs = "ash-priv"
+
+[binary]
+name = "ash-priv"
+src = "./target/release/ash-priv"
+dst = "/usr/local/bin/ash-priv"
+
+# This is the only unit that runs as root. It creates the Unix users of
+# accounts, cgroups and eBPF filters, and starts shells as those users.
+[service]
+name = "ash-priv"
+content = """
+[Unit]
+Description=ASH privileged helper
+Documentation=https://github.com/nyanzebra/ash
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ash-priv start
+User=root
+
+RuntimeDirectory=ash-priv
+RuntimeDirectoryMode=0755
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ash-priv
+
+Restart=on-failure
+RestartSec=5s
+# Killing the helper must not leave shells behind
+KillMode=control-group
+
+# It writes /etc/passwd and friends (useradd), applies ACLs wherever roles
+# say, and manages cgroups, so the file system can not be made read-only.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_BPF CAP_PERFMON CAP_SYS_RESOURCE CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_KILL CAP_AUDIT_WRITE
+NoNewPrivileges=false
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=true
+
+LimitNOFILE=65536
+TasksMax=infinity
+Delegate=yes
+
+[Install]
+WantedBy=multi-user.target
+"""

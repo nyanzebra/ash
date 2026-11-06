@@ -125,6 +125,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "ash-priv"
+version = "0.1.0"
+dependencies = [
+ "access-control",
+ "anyhow",
+ "api",
+ "audit",
+ "aws-lc-rs",
+ "cgroups",
+ "clap",
+ "daemon",
+ "ebpf",
+ "env_logger",
+ "libc",
+ "log",
+ "nix 0.31.3",
+ "priv-api",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "ashd"
 version = "0.1.0"
 dependencies = [

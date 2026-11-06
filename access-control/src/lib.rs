@@ -115,7 +115,9 @@ where
 /// applying the same rules twice gives the same ACL.
 fn merge(acl: &mut Vec<AclEntry>, entry: AclEntry) {
     acl.retain(|existing| {
-        !(existing.kind == entry.kind && existing.name == entry.name && existing.allow == entry.allow)
+        !(existing.kind == entry.kind
+            && existing.name == entry.name
+            && existing.allow == entry.allow)
     });
     acl.push(entry);
 }

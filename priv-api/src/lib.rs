@@ -15,9 +15,7 @@ use std::{
     os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd},
 };
 
-use nix::sys::socket::{
-    ControlMessage, ControlMessageOwned, MsgFlags, recvmsg, sendmsg,
-};
+use nix::sys::socket::{ControlMessage, ControlMessageOwned, MsgFlags, recvmsg, sendmsg};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _, Interest},
@@ -68,10 +66,16 @@ pub struct Open {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
     /// The shell is running, the PTY master is attached to this message.
-    Opened { pid: i32 },
+    Opened {
+        pid: i32,
+    },
     /// The shell exited, `status` is its exit code or `128 + signal`.
-    Exited { status: i32 },
-    Error { reason: String },
+    Exited {
+        status: i32,
+    },
+    Error {
+        reason: String,
+    },
 }
 
 fn encode<T: Serialize>(message: &T) -> Result<Vec<u8>> {
@@ -178,10 +182,7 @@ pub async fn read_frame<T: DeserializeOwned>(
 ///
 /// Returns the PTY master and the lease. Keep the lease alive for as long as
 /// the session should run, dropping it ends the session.
-pub async fn open(
-    socket: impl AsRef<std::path::Path>,
-    request: Open,
-) -> Result<(OwnedFd, Lease)> {
+pub async fn open(socket: impl AsRef<std::path::Path>, request: Open) -> Result<(OwnedFd, Lease)> {
     let mut stream = UnixStream::connect(socket).await?;
     write_frame(&mut stream, &Request::Open(request), None).await?;
     let (response, fd): (Response, _) = read_frame(&mut stream).await?;
@@ -246,9 +247,13 @@ mod tests {
         let (mut a, mut b) = UnixStream::pair().unwrap();
 
         let (read_end, write_end) = nix::unistd::pipe().unwrap();
-        write_frame(&mut a, &Response::Opened { pid: 42 }, Some(write_end.as_raw_fd()))
-            .await
-            .unwrap();
+        write_frame(
+            &mut a,
+            &Response::Opened { pid: 42 },
+            Some(write_end.as_raw_fd()),
+        )
+        .await
+        .unwrap();
         drop(write_end);
 
         let (got, fd): (Response, _) = read_frame(&mut b).await.unwrap();
@@ -260,7 +265,9 @@ mod tests {
         writer.write_all(b"hello").unwrap();
         drop(writer);
         let mut text = String::new();
-        std::fs::File::from(read_end).read_to_string(&mut text).unwrap();
+        std::fs::File::from(read_end)
+            .read_to_string(&mut text)
+            .unwrap();
         assert_eq!(text, "hello");
     }
 
@@ -281,7 +288,9 @@ mod tests {
     #[tokio::test]
     async fn oversized_and_malformed_frames_are_refused() {
         let (mut a, mut b) = UnixStream::pair().unwrap();
-        a.write_all(&(MAX_FRAME as u32 + 1).to_be_bytes()).await.unwrap();
+        a.write_all(&(MAX_FRAME as u32 + 1).to_be_bytes())
+            .await
+            .unwrap();
         assert!(matches!(
             read_frame::<Request>(&mut b).await,
             Err(Error::TooLarge(_))
@@ -298,7 +307,9 @@ mod tests {
         // unknown request kinds are refused too
         let (mut a, mut b) = UnixStream::pair().unwrap();
         let body = br#"{"type":"format_disk"}"#;
-        a.write_all(&(body.len() as u32).to_be_bytes()).await.unwrap();
+        a.write_all(&(body.len() as u32).to_be_bytes())
+            .await
+            .unwrap();
         a.write_all(body).await.unwrap();
         assert!(matches!(
             read_frame::<Request>(&mut b).await,

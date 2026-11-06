@@ -129,7 +129,7 @@ impl CgroupSkbIngress {
     /// to `block_ipv4_in`/`block_ipv6_in`/`block_in` to scope rules to this
     /// specific container/session rather than any other cgroup attached to
     /// this same filter.
-    pub fn attach(&mut self, cgroup: Cgroup) -> Result<u64> {
+    pub fn attach(&mut self, cgroup: &Cgroup) -> Result<u64> {
         let cgroup_file = File::open(cgroup.path())?;
         let cgroup_id = cgroup_file.metadata()?.ino();
 
@@ -209,7 +209,7 @@ impl CgroupSkbEgress {
     /// to `block_ipv4_out`/`block_ipv6_out`/`block_out` to scope rules to
     /// this specific container/session rather than any other cgroup
     /// attached to this same filter.
-    pub fn attach(&mut self, cgroup: Cgroup) -> Result<u64> {
+    pub fn attach(&mut self, cgroup: &Cgroup) -> Result<u64> {
         let cgroup_file = File::open(cgroup.path())?;
         let cgroup_id = cgroup_file.metadata()?.ino();
 
@@ -685,7 +685,7 @@ mod tests {
 
         let cgroup = Cgroup::build("cats", &cgroups::Config::default()).expect("cgroup");
 
-        match filter.attach(cgroup) {
+        match filter.attach(&cgroup) {
             Ok(cgroup_id) => {
                 println!("Successfully attached to cgroup (id {cgroup_id})");
                 assert!(filter.cgroups.contains_key("cats"));

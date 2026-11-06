@@ -42,8 +42,8 @@ impl Sandbox {
 
             // The rules are keyed by the cgroup id, which is only known once
             // the program is attached.
-            let ingress_id = ingress.attach(cgroup.clone())?;
-            let egress_id = egress.attach(cgroup.clone())?;
+            let ingress_id = ingress.attach(&cgroup)?;
+            let egress_id = egress.attach(&cgroup)?;
 
             for Address { ip, port } in network.denied_addresses.iter() {
                 let ip = ip.parse::<IpAddr>()?;
