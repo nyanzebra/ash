@@ -27,3 +27,7 @@ target
 *.key.pem
 *.p12
 *.pfx
+
+# Local environment
+.env
+.direnv/
