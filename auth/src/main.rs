@@ -12,6 +12,8 @@ use futures_util::io::AsyncReadExt as _;
 use log::{error, warn};
 use tokio::{net::UnixListener, sync::Mutex};
 use tokio_util::compat::TokioAsyncReadCompatExt as _;
+#[cfg(test)]
+use tokio_util::compat::TokioAsyncWriteCompatExt as _;
 
 mod accounts;
 mod ca;
@@ -277,6 +279,10 @@ mod tests {
     use super::*;
 
     static LOG_INIT: Once = Once::new();
+    // The id generator and the process cwd are global, so tests that use
+    // `run` must not overlap. Remove once X-02/A-20 make them injectable.
+    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
 
     #[tokio::test]
     async fn accounts_add() -> anyhow::Result<()> {
@@ -346,7 +352,8 @@ mod tests {
             env_logger::init();
         });
 
-        static COUNTER: AtomicU64 = AtomicU64::new(1);
+        let _serial = SERIAL.lock().await;
+        COUNTER.store(1, Ordering::SeqCst);
         fn generator() -> u128 {
             let val = COUNTER.fetch_add(1, Ordering::SeqCst);
             val as u128
@@ -364,8 +371,12 @@ mod tests {
 
         let store = Arc::new(Mutex::new(Store::new(temp_dir.path()).await?));
         println!("store created");
-        let (request_reader, mut request_writer) = tokio::io::duplex(1024);
-        let (mut response_reader, response_writer) = tokio::io::duplex(1024);
+        let (request_reader, request_writer) = tokio::io::duplex(1024);
+        let (response_reader, response_writer) = tokio::io::duplex(1024);
+        let (request_reader, mut request_writer) =
+            (request_reader.compat(), request_writer.compat_write());
+        let mut response_reader = response_reader.compat();
+        let response_writer = response_writer.compat_write();
 
         {
             let requests = requests.iter().map(|x| x.clone()).collect::<Vec<_>>();
