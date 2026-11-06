@@ -18,27 +18,47 @@ where
     Deny(Entry<P, F>),
 }
 
+fn flags_of(bits: u32) -> Option<Flag> {
+    let flags = Flag::from_bits_truncate(bits);
+    if flags.is_empty() { None } else { Some(flags) }
+}
+
 impl TryFrom<config::Permission> for Permission<Perm, Flag> {
     type Error = crate::Error;
 
     fn try_from(perm: config::Permission) -> std::result::Result<Self, Self::Error> {
-        let me = match perm {
-            config::Permission::User { name, flags, perms } => Permission::Allow(Entry::User {
+        let (deny, entry) = match perm {
+            config::Permission::User {
                 name,
-                perms: Perm::from_str(&perms).map_err(|err| Error::Exacl(err.to_string()))?,
-                flags: {
-                    let flags = Flag::from_bits_truncate(flags);
-                    if flags.is_empty() { None } else { Some(flags) }
+                flags,
+                perms,
+                deny,
+            } => (
+                deny,
+                Entry::User {
+                    name,
+                    perms: Perm::from_str(&perms).map_err(|err| Error::Exacl(err.to_string()))?,
+                    flags: flags_of(flags),
                 },
-            }),
-            config::Permission::Group { name, flags, perms } => Permission::Allow(Entry::Group {
+            ),
+            config::Permission::Group {
                 name,
-                perms: Perm::from_str(&perms).map_err(|err| Error::Exacl(err.to_string()))?,
-                flags: {
-                    let flags = Flag::from_bits_truncate(flags);
-                    if flags.is_empty() { None } else { Some(flags) }
+                flags,
+                perms,
+                deny,
+            } => (
+                deny,
+                Entry::Group {
+                    name,
+                    perms: Perm::from_str(&perms).map_err(|err| Error::Exacl(err.to_string()))?,
+                    flags: flags_of(flags),
                 },
-            }),
+            ),
+        };
+        let me = if deny {
+            Permission::Deny(entry)
+        } else {
+            Permission::Allow(entry)
         };
         Ok(me)
     }
@@ -182,5 +202,48 @@ mod merge_tests {
             flags: None,
         };
         assert_eq!(into_acl_entry(deny, false).perms, Perm::empty());
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    fn group(deny: bool) -> config::Permission {
+        config::Permission::Group {
+            name: "ashr-ro".into(),
+            flags: 0,
+            perms: "r-x".into(),
+            deny,
+        }
+    }
+
+    #[test]
+    fn deny_in_the_config_becomes_a_deny_rule() {
+        assert!(matches!(
+            Permission::try_from(group(false)).unwrap(),
+            Permission::Allow(Entry::Group { .. })
+        ));
+        assert!(matches!(
+            Permission::try_from(group(true)).unwrap(),
+            Permission::Deny(Entry::Group { .. })
+        ));
+    }
+
+    #[test]
+    fn deny_defaults_to_false_in_files() {
+        let rule: config::Permission =
+            toml::from_str(r#"Group = { name = "g", flags = 0, perms = "r--" }"#).unwrap();
+        assert!(matches!(
+            Permission::try_from(rule).unwrap(),
+            Permission::Allow(_)
+        ));
+        let rule: config::Permission =
+            toml::from_str(r#"Group = { name = "g", flags = 0, perms = "r--", deny = true }"#)
+                .unwrap();
+        assert!(matches!(
+            Permission::try_from(rule).unwrap(),
+            Permission::Deny(_)
+        ));
     }
 }

@@ -13,6 +13,9 @@ shell = "/bin/sh"
 [acl]
 rules = [
   { path = "/srv/data", permissions = [{ Group = { name = "ashr-read-only", flags = 0, perms = "r-x" } }] },
+  # `deny = true` grants that user or group nothing. POSIX ACLs have no real
+  # deny entries, so this only masks access given through the group class.
+  # { path = "/srv/secret", permissions = [{ Group = { name = "ashr-read-only", flags = 0, perms = "rwx", deny = true } }] },
 ]
 
 # Resource limits of every session of this role (cgroup v2).

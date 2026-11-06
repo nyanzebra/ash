@@ -17,11 +17,17 @@ pub enum Permission {
         name: String,
         flags: u32,
         perms: String,
+        /// Deny instead of allow. POSIX ACLs have no deny entries, so this
+        /// grants the user an empty set, see `set_perms`.
+        #[serde(default)]
+        deny: bool,
     },
     Group {
         name: String,
         flags: u32,
         perms: String,
+        #[serde(default)]
+        deny: bool,
     },
 }
 
@@ -39,11 +45,13 @@ mod tests {
                         name: "root".to_string(),
                         flags: 0,
                         perms: "rwx".to_string(),
+                        deny: false,
                     },
                     Permission::Group {
                         name: "foo".to_string(),
                         flags: 0,
                         perms: "-w-".to_string(),
+                        deny: true,
                     },
                 ],
             }],
