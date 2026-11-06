@@ -33,9 +33,6 @@ pub(crate) enum Error {
     #[error("proto error: '{0}'")]
     Proto(#[from] proto::Error),
 
-    #[error("x509: '{0}'")]
-    X509(String),
-
     #[error("configuration error: '{0}'")]
     Config(String),
 

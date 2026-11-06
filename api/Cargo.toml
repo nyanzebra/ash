@@ -17,6 +17,14 @@ derive_more = {
 
 uuid = { workspace = true, features = ["serde", "v4"] }
 
+# Reading the claims out of certificates, for `authd` and `ashd`.
+x509-parser = { workspace = true, optional = true }
+
+[dev-dependencies]
+rcgen = { workspace = true }
+time = { workspace = true }
+x509-parser = { workspace = true }
+
 [build-dependencies]
 broto-buff = {
   git = "https://github.com/nyanzebra/broto-buff.git",
@@ -30,3 +38,4 @@ yaml_serde = "0.10"
 
 [features]
 tests = []
+x509 = ["dep:x509-parser"]

@@ -89,8 +89,11 @@ dependencies = [
  "broto-buff",
  "derive_more",
  "proto",
+ "rcgen",
  "serde",
+ "time",
  "uuid",
+ "x509-parser",
  "yaml_serde",
 ]
 
@@ -139,7 +142,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "toml",
- "x509-parser",
 ]
 
 [[package]]

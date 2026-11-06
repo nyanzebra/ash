@@ -8,6 +8,13 @@ use crate::{AccountId, Id, Role, session::SessionId};
 pub const URN_ROLE: &str = "urn:ash:role:";
 pub const URN_ACCOUNT: &str = "urn:ash:account:";
 pub const URN_SESSION: &str = "urn:ash:session:";
+pub const URN_ADMIN: &str = "urn:ash:admin:";
+
+/// Common name of the CA that signs administrator certificates.
+pub const ADMIN_CA_COMMON_NAME: &str = "ASH Admin CA";
+
+#[cfg(feature = "x509")]
+pub mod x509;
 
 /// Longest role name, role names end up in file names and Unix group names.
 pub const MAX_ROLE_LEN: usize = 32;
