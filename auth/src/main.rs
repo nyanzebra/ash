@@ -94,6 +94,10 @@ enum Args {
         /// The tamper-evident audit log, see the `audit` crate.
         #[arg(long, default_value = "/var/log/ash-auth/audit.jsonl")]
         audit_log: PathBuf,
+        /// Start a new audit file after this many bytes (0 = never). Rotated
+        /// files are named `<log>.<last seq>` and stay part of the chain.
+        #[arg(long, default_value_t = 64 * 1024 * 1024)]
+        audit_max_bytes: u64,
         /// The user `ashd` runs as, it may ask about sessions over the Unix
         /// socket (and nothing else).
         #[arg(long, default_value = "ash")]
@@ -154,6 +158,7 @@ async fn main() -> anyhow::Result<()> {
             listen,
             socket,
             audit_log,
+            audit_max_bytes,
             server_user,
         } => {
             let server_uid = nix::unistd::User::from_name(&server_user)?.map(|u| u.uid.as_raw());
@@ -163,7 +168,13 @@ async fn main() -> anyhow::Result<()> {
             let store = Store::new(&db_path, &root).await?;
             let acceptor = tls::acceptor(store.ca_paths())?;
             // Refuses to start on a log that does not verify.
-            let audit = audit::Audit::open(&audit_log, "authd")?;
+            let audit = audit::Audit::open_with(
+                &audit_log,
+                "authd",
+                audit::Options {
+                    max_bytes: (audit_max_bytes > 0).then_some(audit_max_bytes),
+                },
+            )?;
             audit.record(
                 "authd.start",
                 audit::Outcome::Ok,

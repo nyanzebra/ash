@@ -34,6 +34,10 @@ enum Args {
         home_base: PathBuf,
         #[arg(long, default_value = "/var/log/ash-priv/audit.jsonl")]
         audit_log: PathBuf,
+        /// Start a new audit file after this many bytes (0 = never). Rotated
+        /// files are named `<log>.<last seq>` and stay part of the chain.
+        #[arg(long, default_value_t = 64 * 1024 * 1024)]
+        audit_max_bytes: u64,
     },
 }
 
@@ -55,6 +59,7 @@ async fn main() -> anyhow::Result<()> {
             uid_max,
             home_base,
             audit_log,
+            audit_max_bytes,
         } => {
             anyhow::ensure!(
                 nix::unistd::geteuid().is_root(),
@@ -65,7 +70,13 @@ async fn main() -> anyhow::Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("no user '{ashd_user}'"))?;
 
             ash_priv::cgroup_bootstrap();
-            let audit = audit::Audit::open(&audit_log, "ash-priv")?;
+            let audit = audit::Audit::open_with(
+                &audit_log,
+                "ash-priv",
+                audit::Options {
+                    max_bytes: (audit_max_bytes > 0).then_some(audit_max_bytes),
+                },
+            )?;
             audit.record(
                 "ash-priv.start",
                 audit::Outcome::Ok,
