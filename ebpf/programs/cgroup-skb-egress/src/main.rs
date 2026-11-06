@@ -1,8 +1,6 @@
 #![no_std]
 #![no_main]
 
-use core::mem::transmute;
-
 use aya_ebpf::{
     EbpfContext,
     bindings::sk_action::{SK_DROP, SK_PASS},
@@ -11,10 +9,11 @@ use aya_ebpf::{
     programs::SkBuffContext,
 };
 use aya_log_ebpf::error;
-use common::{firewall_should_block_ipv4, firewall_should_block_ipv6};
-use network_types::ip::{IpProto, Ipv4Hdr, Ipv6Hdr};
-use network_types::tcp::TcpHdr;
-use network_types::udp::UdpHdr;
+use common::{default_denies, firewall_should_block_ipv4, firewall_should_block_ipv6};
+use network_types::ip::{Ipv4Hdr, Ipv6Hdr};
+
+const TCP: u8 = 6;
+const UDP: u8 = 17;
 
 #[cgroup_skb(egress)]
 pub fn cgroup_network_filter_egress(ctx: SkBuffContext) -> i32 {
@@ -22,23 +21,36 @@ pub fn cgroup_network_filter_egress(ctx: SkBuffContext) -> i32 {
         Ok(ret) => ret as i32,
         Err(err) => {
             error!(&ctx, "error occurred {}", err);
-            err as i32
+            // Fail closed. The kernel reads any non-zero return as "allow",
+            // so the error code itself must never be returned.
+            SK_DROP as i32
         }
     }
 }
 
+/// The ports of a TCP or UDP header at `offset`. Other protocols have none,
+/// and are judged as port 0: they match rules for a whole address (`*`) and
+/// nothing narrower.
+fn ports(ctx: &SkBuffContext, protocol: u8, offset: usize) -> Result<(u16, u16), i64> {
+    if protocol != TCP && protocol != UDP {
+        return Ok((0, 0));
+    }
+    // Source and destination port come first in both headers.
+    let mut buffer = [0u8; 4];
+    ctx.load_bytes(offset, &mut buffer)?;
+    Ok((
+        u16::from_be_bytes([buffer[0], buffer[1]]),
+        u16::from_be_bytes([buffer[2], buffer[3]]),
+    ))
+}
+
 fn try_firewall(ctx: &SkBuffContext) -> Result<u32, i64> {
-    // NOTE: cgroup_skb hooks see the packet starting at the IP header —
-    // there is no Ethernet header here (unlike XDP, which sees the full
-    // frame). Reading an EthHdr at offset 0 here would misparse the start
-    // of the real IP header as a fake ethertype and never match.
+    // NOTE: cgroup_skb hooks see the packet starting at the IP header, there
+    // is no Ethernet header here (unlike XDP, which sees the full frame).
     let mut version_byte = [0u8; 1];
     ctx.load_bytes(0, &mut version_byte)?;
     let ip_version = version_byte[0] >> 4;
 
-    // See TODO in module docs: verify the exact way to reach the raw
-    // *mut __sk_buff from `SkBuffContext` against the installed aya-ebpf
-    // version — this assumes `EbpfContext::as_ptr()` returns it.
     let cgroup_id = unsafe { bpf_skb_cgroup_id(ctx.as_ptr() as *mut _) };
 
     match ip_version {
@@ -49,25 +61,14 @@ fn try_firewall(ctx: &SkBuffContext) -> Result<u32, i64> {
             let source_address = unsafe { (*ipv4_header).src_addr() };
             let destination_address = unsafe { (*ipv4_header).dst_addr() };
 
+            // The header is longer than 20 bytes when it has options, which
+            // an unprivileged socket can set. The ports follow the options.
+            let header_len = ((version_byte[0] & 0x0f) as usize) * 4;
+            if header_len < Ipv4Hdr::LEN {
+                return Ok(SK_DROP);
+            }
             let (source_port, destination_port) =
-                match unsafe { transmute::<u8, IpProto>((*ipv4_header).proto) } {
-                    IpProto::Tcp => {
-                        let mut buffer = [0; TcpHdr::LEN];
-                        ctx.load_bytes(Ipv4Hdr::LEN, &mut buffer)?;
-                        let tcp_header: *const TcpHdr = buffer.as_ptr() as *const TcpHdr;
-                        (
-                            u16::from_be_bytes(unsafe { (*tcp_header).source }),
-                            u16::from_be_bytes(unsafe { (*tcp_header).dest }),
-                        )
-                    }
-                    IpProto::Udp => {
-                        let mut buffer = [0; UdpHdr::LEN];
-                        ctx.load_bytes(Ipv4Hdr::LEN, &mut buffer)?;
-                        let udp_header: *const UdpHdr = buffer.as_ptr() as *const UdpHdr;
-                        unsafe { ((*udp_header).src_port(), (*udp_header).dst_port()) }
-                    }
-                    _ => return Ok(SK_PASS),
-                };
+                ports(ctx, unsafe { (*ipv4_header).proto }, header_len)?;
 
             if firewall_should_block_ipv4(
                 ctx,
@@ -87,25 +88,10 @@ fn try_firewall(ctx: &SkBuffContext) -> Result<u32, i64> {
             let source_address = unsafe { (*ipv6_header).src_addr() };
             let destination_address = unsafe { (*ipv6_header).dst_addr() };
 
+            // Behind an extension header the ports are not where the fixed
+            // header ends, `ports` then answers 0 for them.
             let (source_port, destination_port) =
-                match unsafe { transmute::<u8, IpProto>((*ipv6_header).next_hdr) } {
-                    IpProto::Tcp => {
-                        let mut buffer = [0; TcpHdr::LEN];
-                        ctx.load_bytes(Ipv6Hdr::LEN, &mut buffer)?;
-                        let tcp_header: *const TcpHdr = buffer.as_ptr() as *const TcpHdr;
-                        (
-                            u16::from_be_bytes(unsafe { (*tcp_header).source }),
-                            u16::from_be_bytes(unsafe { (*tcp_header).dest }),
-                        )
-                    }
-                    IpProto::Udp => {
-                        let mut buffer = [0; UdpHdr::LEN];
-                        ctx.load_bytes(Ipv6Hdr::LEN, &mut buffer)?;
-                        let udp_header: *const UdpHdr = buffer.as_ptr() as *const UdpHdr;
-                        unsafe { ((*udp_header).src_port(), (*udp_header).dst_port()) }
-                    }
-                    _ => return Ok(SK_PASS),
-                };
+                ports(ctx, unsafe { (*ipv6_header).next_hdr }, Ipv6Hdr::LEN)?;
 
             if firewall_should_block_ipv6(
                 ctx,
@@ -118,7 +104,13 @@ fn try_firewall(ctx: &SkBuffContext) -> Result<u32, i64> {
                 return Ok(SK_DROP);
             }
         }
-        _ => return Ok(SK_PASS),
+        _ => {
+            return Ok(if default_denies(cgroup_id) {
+                SK_DROP
+            } else {
+                SK_PASS
+            });
+        }
     }
 
     Ok(SK_PASS)

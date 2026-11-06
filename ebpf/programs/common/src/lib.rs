@@ -38,6 +38,28 @@ unsafe impl aya::Pod for Ipv4Key {}
 #[cfg(feature = "user")]
 unsafe impl aya::Pod for Ipv6Key {}
 
+/// `NET_MODE` value of a cgroup whose default is to drop. Absent, or any other
+/// value, means the default is to pass.
+pub const MODE_WHITELIST: u8 = 1;
+
+/// Per cgroup: whether traffic that no rule names is dropped (whitelist) or
+/// passed (blacklist, the default). A deny rule always wins over an allow
+/// rule. Set by userspace before any process joins the cgroup.
+#[map]
+static NET_MODE: HashMap<u64, u8> = HashMap::with_max_entries(4096, 0);
+
+#[map]
+static ALLOWED_OUT_IPV4: HashMap<Ipv4Key, [u16; 2]> = HashMap::with_max_entries(4096, 0);
+
+#[map]
+static ALLOWED_IN_IPV4: HashMap<Ipv4Key, [u16; 2]> = HashMap::with_max_entries(4096, 0);
+
+#[map]
+static ALLOWED_OUT_IPV6: HashMap<Ipv6Key, [u16; 2]> = HashMap::with_max_entries(4096, 0);
+
+#[map]
+static ALLOWED_IN_IPV6: HashMap<Ipv6Key, [u16; 2]> = HashMap::with_max_entries(4096, 0);
+
 #[map]
 static BLOCKED_OUT_IPV4: HashMap<Ipv4Key, [u16; 2]> = HashMap::with_max_entries(4096, 0);
 
@@ -49,6 +71,23 @@ static BLOCKED_OUT_IPV6: HashMap<Ipv6Key, [u16; 2]> = HashMap::with_max_entries(
 
 #[map]
 static BLOCKED_IN_IPV6: HashMap<Ipv6Key, [u16; 2]> = HashMap::with_max_entries(4096, 0);
+
+/// Whether `cgroup_id` drops what no rule allows.
+#[inline(always)]
+pub fn default_denies(cgroup_id: u64) -> bool {
+    match unsafe { NET_MODE.get(cgroup_id) } {
+        Some(mode) => *mode == MODE_WHITELIST,
+        None => false,
+    }
+}
+
+#[inline(always)]
+fn in_range(range: Option<&[u16; 2]>, port: u16) -> bool {
+    match range {
+        Some(range) => port >= range[0] && port <= range[1],
+        None => false,
+    }
+}
 
 pub fn firewall_should_block_ipv4<C>(
     ctx: &C,
@@ -102,6 +141,14 @@ where
             cgroup_id
         );
         return true;
+    }
+
+    // Nothing denied it. A whitelisted cgroup also needs a rule that allows
+    // it, in one direction (each hook only has rules for its own).
+    if default_denies(cgroup_id) {
+        let allowed = in_range(unsafe { ALLOWED_IN_IPV4.get(in_key) }, source_port)
+            || in_range(unsafe { ALLOWED_OUT_IPV4.get(out_key) }, destination_port);
+        return !allowed;
     }
 
     false
@@ -159,6 +206,12 @@ where
             cgroup_id
         );
         return true;
+    }
+
+    if default_denies(cgroup_id) {
+        let allowed = in_range(unsafe { ALLOWED_IN_IPV6.get(in_key) }, source_port)
+            || in_range(unsafe { ALLOWED_OUT_IPV6.get(out_key) }, destination_port);
+        return !allowed;
     }
 
     false

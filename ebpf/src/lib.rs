@@ -17,7 +17,7 @@ use aya::{
 };
 
 mod config;
-pub use config::{Address, Config, PortRange};
+pub use config::{Address, AllowList, Config, NetworkConfig, NetworkMode, PortRange};
 
 mod error;
 pub use error::{Error, Result};
@@ -89,6 +89,73 @@ struct AttachedCgroup {
 struct CgroupRules {
     ipv4: Vec<Ipv4Addr>,
     ipv6: Vec<Ipv6Addr>,
+    allow_ipv4: Vec<Ipv4Addr>,
+    allow_ipv6: Vec<Ipv6Addr>,
+    whitelist: bool,
+}
+
+/// The names of the maps one direction's rules live in.
+struct Maps {
+    blocked_v4: &'static str,
+    blocked_v6: &'static str,
+    allowed_v4: &'static str,
+    allowed_v6: &'static str,
+}
+
+const IN_MAPS: Maps = Maps {
+    blocked_v4: "BLOCKED_IN_IPV4",
+    blocked_v6: "BLOCKED_IN_IPV6",
+    allowed_v4: "ALLOWED_IN_IPV4",
+    allowed_v6: "ALLOWED_IN_IPV6",
+};
+
+const OUT_MAPS: Maps = Maps {
+    blocked_v4: "BLOCKED_OUT_IPV4",
+    blocked_v6: "BLOCKED_OUT_IPV6",
+    allowed_v4: "ALLOWED_OUT_IPV4",
+    allowed_v6: "ALLOWED_OUT_IPV6",
+};
+
+/// Removes everything recorded for `cgroup_id`. Tries every entry even if one
+/// fails (a rule left behind is worse than an error), then reports the first
+/// failure.
+fn clear_rules(ebpf: &mut Ebpf, cgroup_id: u64, rules: CgroupRules, maps: &Maps) -> Result<()> {
+    let mut first = Ok(());
+    let mut note = |result: Result<()>| {
+        if first.is_ok() {
+            first = result;
+        }
+    };
+    for addr in rules.ipv4 {
+        note(remove_ipv4_rule(ebpf, maps.blocked_v4, cgroup_id, addr));
+    }
+    for addr in rules.ipv6 {
+        note(remove_ipv6_rule(ebpf, maps.blocked_v6, cgroup_id, addr));
+    }
+    for addr in rules.allow_ipv4 {
+        note(remove_ipv4_rule(ebpf, maps.allowed_v4, cgroup_id, addr));
+    }
+    for addr in rules.allow_ipv6 {
+        note(remove_ipv6_rule(ebpf, maps.allowed_v6, cgroup_id, addr));
+    }
+    if rules.whitelist {
+        note(set_mode(ebpf, cgroup_id, false));
+    }
+    first
+}
+
+/// Makes the default of `cgroup_id` "drop" (`true`) or "pass" (`false`).
+fn set_mode(ebpf: &mut Ebpf, cgroup_id: u64, whitelist: bool) -> Result<()> {
+    let map = ebpf
+        .map_mut("NET_MODE")
+        .ok_or_else(|| Error::EbpfMapNotFound("NET_MODE".to_owned()))?;
+    let mut modes: aya::maps::HashMap<_, u64, u8> = aya::maps::HashMap::try_from(map)?;
+    if whitelist {
+        modes.insert(cgroup_id, common::MODE_WHITELIST, 0)?;
+    } else {
+        modes.remove(&cgroup_id)?;
+    }
+    Ok(())
 }
 
 pub struct CgroupSkbIngress {
@@ -148,15 +215,13 @@ impl CgroupSkbIngress {
     /// shared maps don't accumulate dead entries once the session ends.
     pub fn detach(&mut self, name: &str) -> Result<()> {
         if let Some(AttachedCgroup { link, cgroup_id }) = self.cgroups.remove(name) {
-            if let Some(rules) = self.rules.remove(&cgroup_id) {
-                for addr in rules.ipv4 {
-                    self.remove_ipv4_in(cgroup_id, addr)?;
-                }
-                for addr in rules.ipv6 {
-                    self.remove_ipv6_in(cgroup_id, addr)?;
-                }
-            }
+            // Whatever happens to the rules, the program must come off.
+            let cleared = match self.rules.remove(&cgroup_id) {
+                Some(rules) => clear_rules(&mut self.ebpf, cgroup_id, rules, &IN_MAPS),
+                None => Ok(()),
+            };
             self.program()?.detach(link)?;
+            cleared?;
         }
         Ok(())
     }
@@ -228,15 +293,13 @@ impl CgroupSkbEgress {
     /// shared maps don't accumulate dead entries once the session ends.
     pub fn detach(&mut self, name: &str) -> Result<()> {
         if let Some(AttachedCgroup { link, cgroup_id }) = self.cgroups.remove(name) {
-            if let Some(rules) = self.rules.remove(&cgroup_id) {
-                for addr in rules.ipv4 {
-                    self.remove_ipv4_out(cgroup_id, addr)?;
-                }
-                for addr in rules.ipv6 {
-                    self.remove_ipv6_out(cgroup_id, addr)?;
-                }
-            }
+            // Whatever happens to the rules, the program must come off.
+            let cleared = match self.rules.remove(&cgroup_id) {
+                Some(rules) => clear_rules(&mut self.ebpf, cgroup_id, rules, &OUT_MAPS),
+                None => Ok(()),
+            };
             self.program()?.detach(link)?;
+            cleared?;
         }
         Ok(())
     }
@@ -410,6 +473,64 @@ macro_rules! firewall_global {
         }
     };
 }
+
+/// Allow rules and the default mode of one cgroup, for a whitelisted role.
+/// Allows are exact addresses, like denies. A deny rule always wins.
+macro_rules! allowance_scoped {
+    ($t:ty, $allow_dir:ident, $whitelist:ident, $map_v4:literal, $map_v6:literal) => {
+        impl $t {
+            /// Makes the default for `cgroup_id` "drop": only what an allow
+            /// rule names gets through. Call before any process joins.
+            pub fn $whitelist(&mut self, cgroup_id: u64) -> Result<()> {
+                set_mode(&mut self.ebpf, cgroup_id, true)?;
+                self.rules.entry(cgroup_id).or_default().whitelist = true;
+                Ok(())
+            }
+
+            pub fn $allow_dir(
+                &mut self,
+                cgroup_id: u64,
+                addr: IpAddr,
+                port_range: [u16; 2],
+            ) -> Result<()> {
+                match addr {
+                    IpAddr::V4(addr) => {
+                        insert_ipv4_rule(&mut self.ebpf, $map_v4, cgroup_id, addr, port_range)?;
+                        self.rules
+                            .entry(cgroup_id)
+                            .or_default()
+                            .allow_ipv4
+                            .push(addr);
+                    }
+                    IpAddr::V6(addr) => {
+                        insert_ipv6_rule(&mut self.ebpf, $map_v6, cgroup_id, addr, port_range)?;
+                        self.rules
+                            .entry(cgroup_id)
+                            .or_default()
+                            .allow_ipv6
+                            .push(addr);
+                    }
+                }
+                Ok(())
+            }
+        }
+    };
+}
+
+allowance_scoped!(
+    CgroupSkbIngress,
+    allow_in,
+    whitelist_in,
+    "ALLOWED_IN_IPV4",
+    "ALLOWED_IN_IPV6"
+);
+allowance_scoped!(
+    CgroupSkbEgress,
+    allow_out,
+    whitelist_out,
+    "ALLOWED_OUT_IPV4",
+    "ALLOWED_OUT_IPV6"
+);
 
 firewall_scoped!(
     CgroupSkbIngress,
@@ -641,6 +762,29 @@ mod tests {
         println!("Successfully removed all block rules");
 
         let _ = filter.unload();
+    }
+
+    #[test]
+    fn test_whitelist_rules_are_stored_and_cleared() {
+        // Needs root, like the rest: only checks the maps accept the rules.
+        let Ok(mut egress) = CgroupSkbEgress::load() else {
+            println!("skipped: can't load eBPF here");
+            return;
+        };
+        let id = 4242;
+        egress.whitelist_out(id).unwrap();
+        egress
+            .allow_out(id, "10.0.0.5".parse().unwrap(), [443, 443])
+            .unwrap();
+        egress
+            .allow_out(id, "::1".parse().unwrap(), [0, u16::MAX])
+            .unwrap();
+        let rules = egress.rules.remove(&id).unwrap();
+        assert!(rules.whitelist);
+        assert_eq!((rules.allow_ipv4.len(), rules.allow_ipv6.len()), (1, 1));
+        clear_rules(&mut egress.ebpf, id, rules, &OUT_MAPS).unwrap();
+        // idempotent enough to not leave the mode behind
+        assert!(set_mode(&mut egress.ebpf, id, false).is_err());
     }
 
     #[test]

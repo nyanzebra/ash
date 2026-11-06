@@ -348,6 +348,7 @@ cert_ttl = "8h"            # optional, capped at 24h
 
 - **Blacklist** mode (default allow, listed addresses denied) and **whitelist** mode (default deny, listed addresses allowed). **Deny rules win** if both are present. 🔶
 - Per-session filters attach to the session cgroup (cgroup-skb ingress and egress).
+- Whitelist is exact, with nothing implied: DNS resolvers and loopback have to be listed. Role file keys: `mode`, `allowed_addresses`, `denied_addresses`; `allowed_addresses` without `mode = "whitelist"` is rejected.
 - **XDP** is for optional **global** (host-wide) rules, keyed with global cgroup id 0.
 
 **Unix identity** ✅ (one user per account and role)
@@ -491,7 +492,7 @@ flowchart LR
 | `ash-priv` helper                            | `ash-priv/`, protocol in `priv-api/`        | Written, **not yet run as root** (see tracker P-12). One connection per session, the connection is the lease.                                                          |
 | Per-account-role Unix users                  | `ash-priv/src/{names,users}.rs`             | Written. `ash-<12 hex>`, uid range enforced, existing users only touched if the GECOS label matches. Removal: authd tells `ash-priv` (own socket, own peer uid) after an account/role/account-role removal; users are locked and killed, the home is kept 30 days and purged by an hourly task (written, untested as root, P-04, P-06).                     |
 | Role-level ACL provisioning                  | `access-control`, `ash-priv`                | Idempotent (replace per user/group). Applied on every open, not once per role (S-08). `Deny` grants an empty set because POSIX ACLs have no deny entries.              |
-| Network policy                               | `ebpf`                                      | Deny-list only. Allow-list/default mode is open (X-14).                                                                                                                |
+| Network policy                               | `ebpf`, `ash-priv/src/filters.rs`           | Blacklist (default) and whitelist modes, deny wins, exact IPs only (no CIDR). Written and compiles, **never loaded into a kernel** (X-14, P-12). Packets with no ports are matched as port 0.                                                                                                                |
 | Syscall logging                              | none                                        | Open (X-10, S-33).                                                                                                                                                     |
 | Audit log                                    | `audit/`                                    | Done for authd, ashd and ash-priv: hash chained, verified at start, fails closed. In-process size rotation keeps one chain, `ash-audit verify` checks it. `chattr +a` is open (L-05, L-06).                                      |
 | Revocation + expiry enforcement              | `server/src/{authd,watch,session}.rs`       | Polling (30 s) instead of a push stream. A revocation ends the session at the next check.                                                                              |

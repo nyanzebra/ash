@@ -92,18 +92,71 @@ pub struct Address {
     pub port: PortRange,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct NetworkConfig {
-    pub denied_addresses: AllowList<Address>,
+/// What happens to traffic that no rule names.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NetworkMode {
+    /// Everything is allowed except `denied_addresses`.
+    #[default]
+    Blacklist,
+    /// Everything is dropped except `allowed_addresses`, and `denied_addresses`
+    /// still wins over those.
+    Whitelist,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// Network policy of a role. Addresses are exact IPs (no CIDR yet) and the
+/// ports are those of the *remote* end, in both directions.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkConfig {
+    #[serde(default)]
+    pub mode: NetworkMode,
+    #[serde(default)]
+    pub denied_addresses: AllowList<Address>,
+    #[serde(default)]
+    pub allowed_addresses: AllowList<Address>,
+}
+
+impl NetworkConfig {
+    /// Rejects a policy that can not mean what its author thought.
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        if self.mode == NetworkMode::Blacklist && !self.allowed_addresses.0.is_empty() {
+            return Err(
+                "allowed_addresses has no effect in blacklist mode, set mode = \"whitelist\""
+                    .to_owned(),
+            );
+        }
+        for Address { ip, port } in self
+            .denied_addresses
+            .iter()
+            .chain(self.allowed_addresses.iter())
+        {
+            ip.parse::<std::net::IpAddr>()
+                .map_err(|_| format!("invalid address '{ip}'"))?;
+            if let PortRange::Range(start, end) = port
+                && start > end
+            {
+                return Err(format!("invalid port range {port}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     pub network: NetworkConfig,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AllowList<T>(pub Vec<T>);
+
+impl<T> Default for AllowList<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
 
 impl<T> AllowList<T> {
     pub fn iter(&self) -> impl Iterator<Item = &T> {
@@ -301,5 +354,51 @@ mod tests {
 
         assert_eq!(list1, list2);
         assert_ne!(list1, list3);
+    }
+
+    fn network(toml: &str) -> NetworkConfig {
+        toml::from_str(toml).unwrap()
+    }
+
+    #[test]
+    fn network_defaults_to_an_open_blacklist() {
+        let config = network("");
+        assert_eq!(config.mode, NetworkMode::Blacklist);
+        assert!(config.denied_addresses.0.is_empty());
+        assert!(config.allowed_addresses.0.is_empty());
+        config.validate().unwrap();
+    }
+
+    #[test]
+    fn a_whitelist_needs_no_allowed_addresses_and_then_allows_nothing() {
+        let config = network("mode = \"whitelist\"");
+        config.validate().unwrap();
+        assert!(config.allowed_addresses.0.is_empty());
+    }
+
+    #[test]
+    fn allowed_addresses_without_whitelist_are_refused() {
+        let config = network("allowed_addresses = [{ ip = \"10.0.0.1\", port = \"443\" }]");
+        assert!(config.validate().unwrap_err().contains("whitelist"));
+    }
+
+    #[test]
+    fn typos_are_errors_not_silent_holes() {
+        assert!(toml::from_str::<NetworkConfig>("denyed_addresses = []").is_err());
+        assert!(toml::from_str::<NetworkConfig>("mode = \"allowlist\"").is_err());
+    }
+
+    #[test]
+    fn bad_addresses_and_ranges_are_refused() {
+        for bad in [
+            "denied_addresses = [{ ip = \"example.com\", port = \"*\" }]",
+            "denied_addresses = [{ ip = \"10.0.0.0/8\", port = \"*\" }]",
+            "denied_addresses = [{ ip = \"10.0.0.1\", port = \"90-80\" }]",
+        ] {
+            assert!(network(bad).validate().is_err(), "{bad}");
+        }
+        network("denied_addresses = [{ ip = \"::1\", port = \"1-65535\" }]")
+            .validate()
+            .unwrap();
     }
 }

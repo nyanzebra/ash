@@ -66,6 +66,11 @@ pub fn load(dir: &Path, role: &api::Role, owner_uid: u32) -> Result<RoleConfig> 
     if !config.shell.is_absolute() {
         return Err(Error::Refused("shell must be an absolute path".to_owned()));
     }
+    config
+        .ebpf
+        .network
+        .validate()
+        .map_err(|e| Error::Refused(format!("{}: network policy: {e}", path.display())))?;
     Ok(config)
 }
 
@@ -135,6 +140,31 @@ denied_addresses = []
         write(dir.path(), "rw.toml", GOOD, 0o644); // says role = "ro"
         assert!(load(dir.path(), &api::Role::from("rw"), me()).is_err());
         assert!(load(dir.path(), &api::Role::from("missing"), me()).is_err());
+    }
+
+    #[test]
+    fn refuses_a_network_policy_that_cannot_mean_what_it_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let with = |network: &str| GOOD.replace("denied_addresses = []", network);
+        write(
+            dir.path(),
+            "ro.toml",
+            &with(r#"allowed_addresses = [{ ip = "10.0.0.1", port = "443" }]"#),
+            0o644,
+        );
+        assert!(load(dir.path(), &api::Role::from("ro"), me()).is_err());
+        write(
+            dir.path(),
+            "ro.toml",
+            &with(
+                "mode = \"whitelist\"\nallowed_addresses = [{ ip = \"10.0.0.1\", port = \"443\" }]",
+            ),
+            0o644,
+        );
+        assert!(load(dir.path(), &api::Role::from("ro"), me()).is_ok());
+        // a typo in a key is not ignored
+        write(dir.path(), "ro.toml", &with("denyed_addresses = []"), 0o644);
+        assert!(load(dir.path(), &api::Role::from("ro"), me()).is_err());
     }
 
     #[test]

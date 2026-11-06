@@ -18,9 +18,25 @@ rules = [
 # Resource limits of every session of this role (cgroup v2).
 [cgroup]
 
-# Network: addresses the role may not reach, in both directions.
-# Ports are "80", "1000-2000" or "*".
+# Network policy, in both directions. Addresses are exact IPs (no CIDR yet) and
+# the port is the remote end's: "80", "1000-2000" or "*".
+#
+# mode = "blacklist" (the default): everything is allowed except
+#   denied_addresses.
+# mode = "whitelist": everything is dropped except allowed_addresses, and
+#   denied_addresses still win. Nothing is implied: DNS resolvers, and loopback
+#   if the role needs it, have to be listed. Protocols without ports (ICMP) are
+#   matched by an address with port "*".
 [ebpf.network]
+mode = "blacklist"
 denied_addresses = [
   { ip = "169.254.169.254", port = "*" },
 ]
+
+# A whitelisted role would instead look like:
+#
+#   mode = "whitelist"
+#   allowed_addresses = [
+#     { ip = "10.0.0.53", port = "53" },
+#     { ip = "10.0.0.20", port = "443" },
+#   ]

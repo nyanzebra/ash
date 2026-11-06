@@ -372,7 +372,7 @@ impl Server {
         self.filters
             .lock()
             .await
-            .attach(&confinement.cgroup, &role.ebpf.network.denied_addresses.0)?;
+            .attach(&confinement.cgroup, &role.ebpf.network)?;
 
         let plan = Plan {
             user: identity.name.clone(),
