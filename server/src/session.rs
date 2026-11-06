@@ -8,9 +8,9 @@ use audit::{Audit, Outcome};
 use log::{error, info, warn};
 use priv_api::Open;
 use tokio::{
-    io::{AsyncRead, AsyncWrite, copy, split},
+    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, split},
     net::{TcpListener, TcpStream, ToSocketAddrs},
-    sync::Semaphore,
+    sync::{Semaphore, watch},
     time::{interval, sleep, timeout},
 };
 use tokio_rustls::TlsAcceptor;
@@ -19,16 +19,27 @@ use crate::{
     authd::Authd,
     error::{Error, Result},
     identity::{self, Identity},
-    pty::Pty,
+    pty::{Pty, Resizer},
     watch::{Check, End, Watch},
 };
 
 /// A client that does not finish the TLS handshake in this time is dropped.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Terminal size until the protocol can carry resizes (tracker D-01).
-const ROWS: u16 = 24;
-const COLS: u16 = 80;
+/// The client must say hello within this time of the handshake.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A client that does not read for this long is cut off.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long output is forwarded after the shell exits.
+const DRAIN: Duration = Duration::from_secs(1);
+
+/// How long to wait for the exit status once the terminal has closed.
+const EXIT_WAIT: Duration = Duration::from_secs(2);
+
+/// Window sizes are kept within this, like `ash-priv` does.
+const MAX_SIZE: u16 = 1000;
 
 /// What a session needs from the outside.
 pub(crate) struct Context {
@@ -118,11 +129,145 @@ fn record(
         .map_err(|e| Error::Other(format!("audit: {e}")))
 }
 
+/// Why the relay stopped, which decides what the client is told.
+enum Why {
+    ClientGone,
+    TerminalClosed,
+    Exited(Option<i32>),
+    Authd(End),
+    Expired,
+}
+
+/// What the output task is asked to do.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Mode {
+    Run,
+    /// The shell is gone: forward what is left, briefly, then stop.
+    Drain,
+    Stop,
+}
+
+struct Output<W> {
+    writer: W,
+    /// The client stopped taking data, nothing more can be sent to it.
+    broken: bool,
+}
+
+/// Sends `frame`, giving up on a client that does not read: a stalled
+/// client must not hold the session open past revocation or expiry.
+async fn send<W: AsyncWrite + Unpin>(writer: &mut W, frame: &term_proto::Server) -> bool {
+    matches!(
+        timeout(WRITE_TIMEOUT, term_proto::write_server(writer, frame)).await,
+        Ok(Ok(()))
+    )
+}
+
+/// Terminal to client. Runs until the terminal closes, the client stops
+/// reading, or it is told to stop.
+async fn output<R, W>(mut pty: R, mut writer: W, mut mode: watch::Receiver<Mode>) -> Output<W>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut buffer = vec![0u8; 8 * 1024];
+    let mut deadline: Option<tokio::time::Instant> = None;
+    loop {
+        let read = async {
+            match deadline {
+                Some(deadline) => tokio::time::timeout_at(deadline, pty.read(&mut buffer))
+                    .await
+                    .unwrap_or(Ok(0)),
+                None => pty.read(&mut buffer).await,
+            }
+        };
+        tokio::select! {
+            changed = mode.changed() => {
+                let current = *mode.borrow();
+                if changed.is_err() || current == Mode::Stop {
+                    return Output { writer, broken: false };
+                }
+                if current == Mode::Drain && deadline.is_none() {
+                    deadline = Some(tokio::time::Instant::now() + DRAIN);
+                }
+            }
+            n = read => match n {
+                Ok(n) if n > 0 => {
+                    let frame = term_proto::Server::Data(buffer[..n].to_vec());
+                    if !send(&mut writer, &frame).await {
+                        return Output { writer, broken: true };
+                    }
+                }
+                _ => return Output { writer, broken: false },
+            },
+        }
+    }
+}
+
+/// Client to terminal. Ends when the client goes, or breaks the protocol.
+async fn input<R, W>(mut client: R, mut pty: W, resizer: Resizer)
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    loop {
+        match term_proto::read_client(&mut client).await {
+            Ok(Some(term_proto::Client::Data(data))) => {
+                if pty.write_all(&data).await.is_err() {
+                    return;
+                }
+            }
+            Ok(Some(term_proto::Client::Resize { rows, cols })) => {
+                let (rows, cols) = (rows.clamp(1, MAX_SIZE), cols.clamp(1, MAX_SIZE));
+                if let Err(err) = resizer.resize(rows, cols) {
+                    warn!("unable to resize the terminal: {err}");
+                }
+            }
+            // `Hello` is only valid once, and anything unreadable ends it.
+            Ok(Some(term_proto::Client::Hello { .. })) | Ok(None) | Err(_) => return,
+        }
+    }
+}
+
+/// The client's first frame: protocol version and terminal size.
+async fn hello<R: AsyncRead + Unpin>(client: &mut R) -> Result<(u16, u16)> {
+    let frame = timeout(HELLO_TIMEOUT, term_proto::read_client(client))
+        .await
+        .map_err(|_| Error::PermissionDenied("no hello".to_owned()))?
+        .map_err(|e| Error::PermissionDenied(format!("bad hello: {e}")))?;
+    match frame {
+        Some(term_proto::Client::Hello {
+            version: term_proto::VERSION,
+            rows,
+            cols,
+        }) => Ok((rows.clamp(1, MAX_SIZE), cols.clamp(1, MAX_SIZE))),
+        Some(term_proto::Client::Hello { version, .. }) => Err(Error::PermissionDenied(format!(
+            "unsupported protocol version {version}, this server speaks {}",
+            term_proto::VERSION
+        ))),
+        _ => Err(Error::PermissionDenied("expected hello".to_owned())),
+    }
+}
+
 /// Runs one authenticated session on `stream` until it ends for any reason.
 pub(crate) async fn session<S>(stream: S, id: Identity, ctx: &Context) -> Result<()>
 where
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let (mut client_in, mut client_out) = split(stream);
+
+    // Tells the client why, then fails. Only text that is safe to show.
+    macro_rules! refuse {
+        ($shown:expr, $err:expr) => {{
+            let _ = send(&mut client_out, &term_proto::Server::Error($shown)).await;
+            return Err($err);
+        }};
+    }
+
+    let (rows, cols) = match hello(&mut client_in).await {
+        Ok(size) => size,
+        Err(err) => refuse!(err.to_string(), err),
+    };
+
     // Nothing happens before this is on record.
     record(ctx, "session.open", Outcome::Attempt, &id, &[])?;
 
@@ -141,7 +286,10 @@ where
                 &id,
                 &[("reason", reason.to_owned())],
             );
-            return Err(Error::PermissionDenied(reason.to_owned()));
+            refuse!(
+                reason.to_owned(),
+                Error::PermissionDenied(reason.to_owned())
+            );
         }
     }
 
@@ -149,8 +297,8 @@ where
         account_id: id.account_id.to_string(),
         role: id.role.to_string(),
         session_id: id.session_id.to_string(),
-        rows: ROWS,
-        cols: COLS,
+        rows,
+        cols,
     };
     let (master, mut lease) = match priv_api::open(&ctx.priv_socket, open).await {
         Ok(opened) => opened,
@@ -162,10 +310,18 @@ where
                 &id,
                 &[("reason", err.to_string())],
             );
-            return Err(Error::Other(format!("unable to open the session: {err}")));
+            let shown = match &err {
+                priv_api::Error::Refused(reason) => reason.clone(),
+                _ => "unable to open the session".to_owned(),
+            };
+            refuse!(
+                shown,
+                Error::Other(format!("unable to open the session: {err}"))
+            );
         }
     };
     let pty = Pty::new(master)?;
+    let resizer = pty.resizer()?;
     record(
         ctx,
         "session.open",
@@ -177,30 +333,89 @@ where
         "account '{}' in role '{}': session '{}' open",
         id.account_id, id.role, id.session_id
     );
+    if !send(&mut client_out, &term_proto::Server::Ready).await {
+        return Ok(());
+    }
 
     let remaining = id
         .not_after
         .duration_since(SystemTime::now())
         .unwrap_or_default();
 
-    // Either side finishing ends the session: a client that hangs up must
-    // not leave the shell running, and a shell that exits must not leave the
-    // client hanging.
-    let (mut client_in, mut client_out) = split(stream);
-    let (mut pty_out, mut pty_in) = split(pty);
-    let reason = tokio::select! {
-        _ = copy(&mut client_in, &mut pty_in) => "client disconnected".to_owned(),
-        _ = copy(&mut pty_out, &mut client_out) => "terminal closed".to_owned(),
-        status = lease.exited() => match status {
-            Some(status) => format!("shell exited ({status})"),
-            None => "ash-priv went away".to_owned(),
-        },
-        end = watch(ctx, &id) => match end {
-            End::Revoked => "certificate revoked".to_owned(),
-            End::AuthdUnreachable => "authd unreachable".to_owned(),
-        },
-        _ = sleep(remaining) => "certificate expired".to_owned(),
+    // Each direction is its own task so that a full terminal does not hold
+    // up the output, and neither is ever cancelled half way through a frame.
+    let (pty_out, pty_in) = split(pty);
+    let (mode, mode_rx) = watch::channel(Mode::Run);
+    let mut output = tokio::spawn(output(pty_out, client_out, mode_rx));
+    let mut input = tokio::spawn(input(client_in, pty_in, resizer));
+
+    let mut finished = None;
+    let why = tokio::select! {
+        _ = &mut input => Why::ClientGone,
+        out = &mut output => {
+            finished = out.ok();
+            Why::TerminalClosed
+        }
+        status = lease.exited() => Why::Exited(status),
+        end = watch(ctx, &id) => Why::Authd(end),
+        _ = sleep(remaining) => Why::Expired,
     };
+
+    // The shell has exited: let its last output through. Anything else, stop.
+    let _ = mode.send(match why {
+        Why::Exited(_) => Mode::Drain,
+        _ => Mode::Stop,
+    });
+    let finished = match finished {
+        Some(out) => Some(out),
+        None => output.await.ok(),
+    };
+    input.abort();
+
+    // A terminal that closed usually means the shell is exiting: its status
+    // follows in a moment.
+    let status = match &why {
+        Why::Exited(status) => *status,
+        Why::TerminalClosed => timeout(EXIT_WAIT, lease.exited()).await.ok().flatten(),
+        _ => None,
+    };
+
+    let (reason, last) = match &why {
+        Why::ClientGone => ("client disconnected".to_owned(), None),
+        Why::Authd(End::Revoked) => (
+            "certificate revoked".to_owned(),
+            Some(term_proto::Server::Error("certificate revoked".to_owned())),
+        ),
+        Why::Authd(End::AuthdUnreachable) => (
+            "authd unreachable".to_owned(),
+            Some(term_proto::Server::Error("authd unreachable".to_owned())),
+        ),
+        Why::Expired => (
+            "certificate expired".to_owned(),
+            Some(term_proto::Server::Error("certificate expired".to_owned())),
+        ),
+        Why::Exited(_) | Why::TerminalClosed => match status {
+            Some(status) => (
+                format!("shell exited ({status})"),
+                Some(term_proto::Server::Exit { status }),
+            ),
+            None => (
+                match why {
+                    Why::Exited(_) => "ash-priv went away".to_owned(),
+                    _ => "terminal closed".to_owned(),
+                },
+                Some(term_proto::Server::Error(
+                    "the session ended unexpectedly".to_owned(),
+                )),
+            ),
+        },
+    };
+    if let (Some(mut out), Some(frame)) = (finished, last)
+        && !out.broken
+        && send(&mut out.writer, &frame).await
+    {
+        let _ = out.writer.shutdown().await;
+    }
 
     // Dropping the lease at the end of this function makes ash-priv kill and
     // remove the session.
@@ -238,10 +453,7 @@ mod tests {
     use broto::{Decode as _, Encode as _};
     use futures_util::io::AsyncReadExt as _;
     use priv_api::{Response as PrivResponse, write_frame};
-    use tokio::{
-        io::{AsyncReadExt as _, AsyncWriteExt as _},
-        net::UnixListener,
-    };
+    use tokio::net::UnixListener;
     use tokio_util::compat::TokioAsyncReadCompatExt as _;
 
     use super::*;
@@ -306,7 +518,12 @@ mod tests {
     }
 
     /// An ash-priv that hands out a terminal which echoes what it is sent.
-    fn fake_priv(path: &std::path::Path, opens: Arc<AtomicUsize>, closed: Arc<AtomicUsize>) {
+    fn fake_priv(
+        path: &std::path::Path,
+        opens: Arc<AtomicUsize>,
+        closed: Arc<AtomicUsize>,
+        exit: Option<i32>,
+    ) {
         let listener = UnixListener::bind(path).unwrap();
         tokio::spawn(async move {
             loop {
@@ -333,6 +550,11 @@ mod tests {
                     .unwrap();
                     let mut slave = std::fs::File::from(pty.slave);
                     std::thread::spawn(move || {
+                        if exit.is_some() {
+                            // a shell that says goodbye and ends
+                            let _ = slave.write_all(b"bye");
+                            return;
+                        }
                         let mut buf = [0u8; 64];
                         while let Ok(n) = slave.read(&mut buf) {
                             if n == 0 || slave.write_all(&buf[..n]).is_err() {
@@ -348,6 +570,12 @@ mod tests {
                     .await
                     .unwrap();
                     drop(pty.master);
+                    if let Some(status) = exit {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        write_frame(&mut stream, &PrivResponse::Exited { status }, None)
+                            .await
+                            .unwrap();
+                    }
 
                     // the lease: ends when ashd closes the connection
                     let mut byte = [0u8; 1];
@@ -359,11 +587,20 @@ mod tests {
     }
 
     fn fakes(live: bool) -> Fakes {
+        fakes_with(live, None)
+    }
+
+    fn fakes_with(live: bool, exit: Option<i32>) -> Fakes {
         let dir = tempfile::tempdir().unwrap();
         let live = Arc::new(AtomicBool::new(live));
         let (opens, closed) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         fake_authd(&dir.path().join("authd.sock"), live.clone());
-        fake_priv(&dir.path().join("priv.sock"), opens.clone(), closed.clone());
+        fake_priv(
+            &dir.path().join("priv.sock"),
+            opens.clone(),
+            closed.clone(),
+            exit,
+        );
         let ctx = Context {
             authd: Authd::new(dir.path().join("authd.sock")),
             priv_socket: dir.path().join("priv.sock"),
@@ -386,6 +623,41 @@ mod tests {
         std::fs::read_to_string(path).unwrap()
     }
 
+    use term_proto::{Client, Server, read_server, write_client};
+
+    async fn hello<S: AsyncWrite + Unpin>(client: &mut S) {
+        write_client(
+            client,
+            &Client::Hello {
+                version: term_proto::VERSION,
+                rows: 24,
+                cols: 80,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    /// The next frame, failing the test instead of hanging.
+    async fn next<S: AsyncRead + Unpin>(client: &mut S) -> Option<Server> {
+        timeout(Duration::from_secs(5), read_server(client))
+            .await
+            .expect("the server must answer")
+            .unwrap()
+    }
+
+    /// Reads until the stream ends, returns the data and the last frame.
+    async fn until_end<S: AsyncRead + Unpin>(client: &mut S) -> (Vec<u8>, Option<Server>) {
+        let (mut data, mut last) = (vec![], None);
+        while let Some(frame) = next(client).await {
+            match frame {
+                Server::Data(d) => data.extend(d),
+                other => last = Some(other),
+            }
+        }
+        (data, last)
+    }
+
     #[tokio::test]
     async fn the_terminal_is_wired_to_the_client() {
         let f = fakes(true);
@@ -393,10 +665,28 @@ mod tests {
         let ctx = &f.ctx;
         let run = session(server, identity(Duration::from_secs(60)), ctx);
         let drive = async {
-            client.write_all(b"hello").await.unwrap();
-            let mut got = [0u8; 5];
-            client.read_exact(&mut got).await.unwrap();
-            assert_eq!(&got, b"hello");
+            hello(&mut client).await;
+            assert_eq!(next(&mut client).await, Some(Server::Ready));
+            write_client(&mut client, &Client::Data(b"hello".to_vec()))
+                .await
+                .unwrap();
+            write_client(
+                &mut client,
+                &Client::Resize {
+                    rows: 30,
+                    cols: 100,
+                },
+            )
+            .await
+            .unwrap();
+            let mut echoed = vec![];
+            while echoed.len() < 5 {
+                match next(&mut client).await {
+                    Some(Server::Data(d)) => echoed.extend(d),
+                    other => panic!("{other:?}"),
+                }
+            }
+            assert_eq!(echoed, b"hello");
             drop(client);
         };
         let (result, ()) = tokio::join!(run, drive);
@@ -418,11 +708,17 @@ mod tests {
     #[tokio::test]
     async fn a_revoked_certificate_is_refused_and_never_reaches_ash_priv() {
         let f = fakes(false);
-        let (_client, server) = tokio::io::duplex(1024);
+        let (mut client, server) = tokio::io::duplex(1024);
+        hello(&mut client).await;
         let err = session(server, identity(Duration::from_secs(60)), &f.ctx)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("revoked"), "{err}");
+        // and the client is told why
+        assert_eq!(
+            next(&mut client).await,
+            Some(Server::Error("certificate revoked".to_owned()))
+        );
         assert_eq!(f.opens.load(Ordering::SeqCst), 0);
         assert!(log(&f).contains(r#""outcome":"denied""#));
     }
@@ -431,7 +727,8 @@ mod tests {
     async fn an_unreachable_authd_means_no_new_sessions() {
         let mut f = fakes(true);
         f.ctx.authd = Authd::new("/nonexistent/authd.sock");
-        let (_client, server) = tokio::io::duplex(1024);
+        let (mut client, server) = tokio::io::duplex(1024);
+        hello(&mut client).await;
         let err = session(server, identity(Duration::from_secs(60)), &f.ctx)
             .await
             .unwrap_err();
@@ -446,16 +743,16 @@ mod tests {
         let live = f.live.clone();
         let run = session(server, identity(Duration::from_secs(60)), &f.ctx);
         let drive = async {
-            client.write_all(b"x").await.unwrap();
-            let mut got = [0u8; 1];
-            client.read_exact(&mut got).await.unwrap();
-            live.store(false, Ordering::SeqCst);
-            // the server hangs up within a few rechecks
-            let mut rest = vec![];
-            tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut rest))
+            hello(&mut client).await;
+            assert_eq!(next(&mut client).await, Some(Server::Ready));
+            write_client(&mut client, &Client::Data(b"x".to_vec()))
                 .await
-                .expect("the session must end")
                 .unwrap();
+            assert_eq!(next(&mut client).await, Some(Server::Data(b"x".to_vec())));
+            live.store(false, Ordering::SeqCst);
+            // the server tells the client and hangs up within a few rechecks
+            let (_, last) = until_end(&mut client).await;
+            assert_eq!(last, Some(Server::Error("certificate revoked".to_owned())));
         };
         let (result, ()) = tokio::join!(run, drive);
         result.unwrap();
@@ -467,12 +764,15 @@ mod tests {
     #[tokio::test]
     async fn a_session_ends_when_its_certificate_expires() {
         let f = fakes(true);
-        let (_client, server) = tokio::io::duplex(1024);
+        let (mut client, server) = tokio::io::duplex(1024);
+        hello(&mut client).await;
         let started = Instant::now();
         session(server, identity(Duration::from_millis(300)), &f.ctx)
             .await
             .unwrap();
         assert!(started.elapsed() < Duration::from_secs(5));
+        let (_, last) = until_end(&mut client).await;
+        assert_eq!(last, Some(Server::Error("certificate expired".to_owned())));
         assert!(log(&f).contains("certificate expired"));
     }
 
@@ -481,7 +781,8 @@ mod tests {
         let f = fakes(true);
         // authd answers once, then the socket vanishes
         let dir = f._dir.path().to_owned();
-        let (_client, server) = tokio::io::duplex(1024);
+        let (mut client, server) = tokio::io::duplex(1024);
+        hello(&mut client).await;
         let run = session(server, identity(Duration::from_secs(60)), &f.ctx);
         let kill = async {
             tokio::time::sleep(Duration::from_millis(150)).await;
@@ -490,5 +791,78 @@ mod tests {
         let (result, ()) = tokio::join!(run, kill);
         result.unwrap();
         assert!(log(&f).contains("authd unreachable"));
+    }
+
+    #[tokio::test]
+    async fn the_exit_status_and_last_output_reach_the_client() {
+        let f = fakes_with(true, Some(7));
+        let (mut client, server) = tokio::io::duplex(1024);
+        hello(&mut client).await;
+        let run = session(server, identity(Duration::from_secs(60)), &f.ctx);
+        let drive = async {
+            assert_eq!(next(&mut client).await, Some(Server::Ready));
+            until_end(&mut client).await
+        };
+        let (result, (data, last)) = tokio::join!(run, drive);
+        result.unwrap();
+        assert_eq!(data, b"bye");
+        assert_eq!(last, Some(Server::Exit { status: 7 }));
+        assert!(log(&f).contains("shell exited (7)"));
+    }
+
+    #[tokio::test]
+    async fn the_first_frame_must_be_a_matching_hello() {
+        let f = fakes(true);
+
+        // data before hello
+        let (mut client, server) = tokio::io::duplex(1024);
+        write_client(&mut client, &Client::Data(b"x".to_vec()))
+            .await
+            .unwrap();
+        assert!(
+            session(server, identity(Duration::from_secs(60)), &f.ctx)
+                .await
+                .is_err()
+        );
+        assert!(matches!(next(&mut client).await, Some(Server::Error(_))));
+
+        // a protocol this server does not speak
+        let (mut client, server) = tokio::io::duplex(1024);
+        write_client(
+            &mut client,
+            &Client::Hello {
+                version: 99,
+                rows: 24,
+                cols: 80,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            session(server, identity(Duration::from_secs(60)), &f.ctx)
+                .await
+                .is_err()
+        );
+        match next(&mut client).await {
+            Some(Server::Error(text)) => assert!(text.contains("version"), "{text}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(f.opens.load(Ordering::SeqCst), 0, "nothing was opened");
+    }
+
+    #[tokio::test]
+    async fn a_second_hello_ends_the_session() {
+        let f = fakes(true);
+        let (mut client, server) = tokio::io::duplex(1024);
+        hello(&mut client).await;
+        let run = session(server, identity(Duration::from_secs(60)), &f.ctx);
+        let drive = async {
+            assert_eq!(next(&mut client).await, Some(Server::Ready));
+            hello(&mut client).await;
+            let _ = until_end(&mut client).await;
+        };
+        let (result, ()) = tokio::join!(run, drive);
+        result.unwrap();
+        assert!(log(&f).contains("client disconnected"));
     }
 }

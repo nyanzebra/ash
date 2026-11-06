@@ -113,7 +113,7 @@ _Decision (v3):_ `server/src/sandbox.rs` and `cgroup.rs` logic moves into the ne
 | S-17 | 🟠  | ?    | [x]    | If the client disconnects, `Pty::wait` awaits `pty_to_socket` first, which blocks until the shell exits, so the shell may linger. Needs a proper select over both directions, child exit and socket close.                                         |
 | S-18 | 🟠  | ✔    | [x]    | Errors in the spawned per-connection task are lost: the `JoinHandle` is dropped, and TLS handshake errors and role failures are never logged.                                                                                                      |
 | S-19 | 🟡  | ✔    | [x]    | `while let Ok(..) = listener.accept()` exits silently on the first accept error.                                                                                                                                                                   |
-| S-20 | 🟡  | ✔    | [ ]    | No wire protocol or framing: raw bytes only (no resize, exit status, exec, forwarding). PTY fixed at 24x80. _Decision:_ deferred until after cleanup; scope is interactive shell only. Update `README.md` claim of "all the functionality of ssh". |
+| S-20 | 🟡  | ✔    | [~]    | Framing done: `term-proto` (Hello/Ready, Data, Resize, Exit, Error), see design 5.1. Still open: exec without a PTY and forwarding (D-04, D-05). The README claim was reworded (D-08). |
 | S-21 | 🟡  | ✔    | [x]    | Blocking `spawn_blocking` read/write loops per direction per session. Consider `AsyncFd` or a dedicated thread per PTY.                                                                                                                            |
 
 ### Config / daemon (`main.rs`, `config.rs`, `daemon.toml`)
@@ -312,17 +312,17 @@ Not part of the cleanup or core design. Revisit once the items above are done.
 
 | ID   | Item                                                                                                                                                                                                                  | Related     |
 | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| D-01 | **Session framing protocol** on the mTLS stream: `Data`, `Resize(rows, cols)`, `Exit(code)`, versioned. Replaces raw byte copy. Needs `ash-priv` to expose PTY resize (`TIOCSWINSZ`).                                  | S-20        |
-| D-02 | Terminal resize: client SIGWINCH handling plus initial size at session open (PTY is fixed at 24x80 today).                                                                                                            | C-06, D-01  |
-| D-03 | Exit-status propagation: shell exit code or signal returned to `ash`, which exits with it.                                                                                                                            | C-06, D-01  |
+| D-01 | ✔ **Done.** Session framing protocol in `term-proto`, used by `ashd` and `ash`. | S-20 |
+| D-02 | ✔ **Done.** Initial size in `Hello`, SIGWINCH to `Resize`, `TIOCSWINSZ` in `ashd`. | C-06, D-01 |
+| D-03 | ✔ **Done.** `Exit { status }`; `ash connect` exits with it (255 if ash itself failed). | C-06, D-01 |
 | D-04 | Remote command execution (`ash host -- cmd`) without a PTY, with separate stdout and stderr.                                                                                                                          | D-01        |
 | D-05 | Port forwarding, subject to role network policy.                                                                                                                                                                      | D-01, P-09  |
 | D-06 | Bring-your-own token generator, to bridge the out-of-band token delivery step (pluggable source for invites).                                                                                                         | C-10, A-29  |
 | D-07 | Syscall **enforcement** (log-only first).                                                                                                                                                                             | X-10, L-04  |
-| D-08 | Update `README.md` "all the functionality of ssh" claim to match the shipped scope (interactive shell only until D-01..D-05 land).                                                                                    | S-20        |
-| D-09 | Async PTY pump rework (`AsyncFd` instead of `spawn_blocking` loops) and proper select over socket, child exit and cert expiry.                                                                                         | S-17, S-21  |
+| D-08 | ✔ **Done.** README reworded. | S-20 |
+| D-09 | ✔ **Done** (earlier): async PTY via `AsyncFd`; now a task per direction plus select over exit, revocation and expiry. | S-17, S-21 |
 | D-10 | sd_notify and watchdog support in `ashd`, `authd`, `ash-priv`, then switch the units to `Type=notify`.                                                                                                                | S-25        |
-| D-11 | Optional audit log forwarding to journald/syslog and `ash audit verify`.                                                                                                                                              | L-05, L-06  |
+| D-11 | `ash-audit verify` is done (L-06). Forwarding to journald/syslog is open. | L-05, L-06 |
 
 ---
 

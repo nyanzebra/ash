@@ -1,5 +1,5 @@
 # A(uthorized) SH(ell) or ASH
-An advanced ssh replacement that supports all the functionality of ssh but also RBAC over system resources.
+An ssh replacement built on mTLS, with role-based access control over system resources. Today it gives you an interactive shell with window resizing and the shell's exit status; remote commands and port forwarding are not there yet (see `docs/TRACKER.md`, D-04 and D-05).
 
 ## The ASH API
 

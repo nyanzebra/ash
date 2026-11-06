@@ -115,6 +115,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "term-proto",
  "termion",
  "thiserror",
  "time",
@@ -170,6 +171,7 @@ dependencies = [
  "rustls-pki-types",
  "serde",
  "tempfile",
+ "term-proto",
  "thiserror",
  "time",
  "tokio",
@@ -2068,6 +2070,14 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "term-proto"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

@@ -303,6 +303,35 @@ Requirements
 - `ashd` never chooses a uid, path or command. It passes IDs; `ash-priv` resolves them from root-owned state. 🔶
 - Per-session resources are owned by one session object whose teardown runs on every exit path.
 
+### 5.1 Terminal protocol (`term-proto`)
+
+After the TLS handshake the stream carries frames: `tag: u8`, `length: u32 BE`, payload. The length is checked (max 64 KiB) before anything is allocated.
+
+```mermaid
+sequenceDiagram
+    participant C as ash
+    participant S as ashd
+    C->>S: Hello (version, rows, cols)
+    Note over S: audit, authd check, ash-priv open
+    alt refused
+        S-->>C: Error (reason shown to the user)
+    else opened
+        S-->>C: Ready
+        loop session
+            C->>S: Data (keys) or Resize (rows, cols)
+            S-->>C: Data (terminal output)
+        end
+        S-->>C: Exit (status, 128+n for a signal) or Error (revoked, expired, ...)
+    end
+```
+
+- `Hello` is required first and only once. An unknown version is refused with an `Error`.
+- `ash` takes the terminal (raw mode) only after `Ready`, so refusals print normally.
+- `Resize` goes to `TIOCSWINSZ` on the PTY master (the kernel sends `SIGWINCH`). Sizes are clamped to 1..=1000.
+- When the shell exits `ashd` forwards the remaining output (up to 1 s) before `Exit`.
+- `ash connect` exits with the shell's status, or 255 if the session did not end with an `Exit` (like `ssh`).
+- A client that stops reading is cut off after 10 s, so it can not hold a session past revocation or expiry.
+
 ---
 
 ## 6. Roles: provisioning versus per-session
@@ -496,6 +525,7 @@ flowchart LR
 | Syscall logging                              | none                                        | Open (X-10, S-33).                                                                                                                                                     |
 | Audit log                                    | `audit/`                                    | Done for authd, ashd and ash-priv: hash chained, verified at start, fails closed. In-process size rotation keeps one chain, `ash-audit verify` checks it. `chattr +a` is open (L-05, L-06).                                      |
 | Revocation + expiry enforcement              | `server/src/{authd,watch,session}.rs`       | Polling (30 s) instead of a push stream. A revocation ends the session at the next check.                                                                              |
+| Terminal protocol                            | `term-proto/`, `server/src/session.rs`, `client/src/connect.rs` | Done and tested with in-memory streams: Hello/Ready, Data, Resize, Exit/Error, exit status propagated, clean refusals. Not yet run over a real TLS connection with a real `ash-priv`. |
 | Client enrolment and cert storage            | `client/`                                   | Done: `ash enrol`, `ash connect`, `ash admin ...`; profiles under `~/.config/ash/`.                                                                                    |
 | TOTP                                         | removed                                     | Done.                                                                                                                                                                  |
 
@@ -507,7 +537,7 @@ flowchart LR
 - `Session.Get` returns an empty list (not an error) for an account without certificates.
 - Mutating requests are written to the audit log **before** they run (outcome `attempt`) and again with the result.
 - authd to `ash-priv` removals are best effort: certificates are revoked first, so a failed notification leaves an unreachable user, and is audited (`privilege.deprovision`). There is no retry yet.
-- `ashd` and `ash-priv` have no terminal framing yet: fixed 24x80 terminal, no resize, no exit status for the client (D-01..D-05).
+- Terminal framing (D-01..D-03) is done, see 5.1. Remote commands without a PTY (`ash host -- cmd`) and port forwarding are still open (D-04, D-05).
 
 ---
 
@@ -519,4 +549,4 @@ Everything else is decided (✅ or 🔶 above). Remaining:
 2. ✅ `ash-priv` is a separate crate (implemented that way).
 3. **Audit rotation** is not implemented. Recommendation unchanged: in-process, size based, with the last hash carried into the new file.
 4. **First run on a real host.** `ash-priv` (users, cgroups, eBPF, ACLs) has only been tested for its pure parts and the PTY plumbing. It needs a run as root before it is trusted.
-5. ✅ Framing protocol (resize, exit status, exec) is deferred, tracked as D-01..D-11.
+5. 🔶 Framing protocol: resize and exit status are done (5.1); exec and forwarding are tracked as D-04, D-05.

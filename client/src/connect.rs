@@ -1,15 +1,15 @@
 //! `ash connect`: open a shell on ashd with a stored session certificate.
 
-use std::{
-    io::{self, Write as _},
-    time::SystemTime,
-};
+use std::{io, time::SystemTime};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use api::identity::x509::{self, Claims, Subject};
 use clap::Args as ClapArgs;
 use termion::raw::IntoRawMode as _;
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
+    sync::mpsc,
+};
 
 use crate::{
     profile::{self, Profile},
@@ -30,7 +30,8 @@ pub struct Args {
     address: Option<String>,
 }
 
-pub async fn run(args: Args) -> Result<()> {
+/// Opens the shell and returns its exit status.
+pub async fn run(args: Args) -> Result<u8> {
     let root = profile::config_root()?;
     let profile = Profile::select(&root, args.profile.as_deref())?;
     let (identity, claims) = load_session(&profile, &args.role, SystemTime::now())?;
@@ -53,10 +54,24 @@ pub async fn run(args: Args) -> Result<()> {
     let stream = tls::connect(&address, &connector).await?;
     eprintln!("Connected.");
 
-    let reason = transmit(stream).await?;
-    eprintln!("Connection closed: {reason}");
-    Ok(())
+    match transmit(stream).await? {
+        Outcome::Exit(status) => {
+            eprintln!("Connection closed.");
+            Ok(status.clamp(0, 255) as u8)
+        }
+        Outcome::Error(reason) => {
+            eprintln!("Session ended by the server: {reason}");
+            Ok(ERROR_STATUS)
+        }
+        Outcome::Closed(reason) => {
+            eprintln!("Connection closed: {reason}");
+            Ok(ERROR_STATUS)
+        }
+    }
 }
+
+/// Like `ssh`: the shell's own status is passed on, this one means ash failed.
+const ERROR_STATUS: u8 = 255;
 
 /// The stored certificate for `role`: it must be a session certificate for
 /// exactly that role, with more than a minute left.
@@ -98,61 +113,326 @@ pub fn load_session(profile: &Profile, role: &str, now: SystemTime) -> Result<(I
     Ok((identity, claims))
 }
 
-/// Pipes the terminal to the connection until either side ends and returns
-/// why. Nothing is printed while the terminal is raw.
-async fn transmit<S>(stream: S) -> Result<&'static str>
+/// How a session ended.
+#[derive(Debug, Eq, PartialEq)]
+pub enum Outcome {
+    /// The shell exited with this status (`128 + n` if killed by signal `n`).
+    Exit(i32),
+    /// The server ended the session and said why.
+    Error(String),
+    /// The connection went away without the server saying anything.
+    Closed(&'static str),
+}
+
+/// Speaks the terminal protocol on `stream`: says hello with `size`, waits
+/// for the server to accept, calls `ready` (which puts the terminal into raw
+/// mode, the returned guard is dropped before this returns), then relays
+/// `input` and `output` and forwards `resizes` until the session ends.
+async fn converse<S, I, O, G>(
+    stream: S,
+    (rows, cols): (u16, u16),
+    mut input: I,
+    mut output: O,
+    mut resizes: mpsc::Receiver<(u16, u16)>,
+    ready: impl FnOnce() -> Result<G>,
+) -> Result<Outcome>
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+    I: AsyncRead + Send + Unpin + 'static,
+    O: AsyncWrite + Send + Unpin + 'static,
+{
+    let (mut from_server, mut to_server) = tokio::io::split(stream);
+    term_proto::write_client(
+        &mut to_server,
+        &term_proto::Client::Hello {
+            version: term_proto::VERSION,
+            rows,
+            cols,
+        },
+    )
+    .await?;
+    match term_proto::read_server(&mut from_server).await? {
+        Some(term_proto::Server::Ready) => {}
+        Some(term_proto::Server::Error(reason)) => return Ok(Outcome::Error(reason)),
+        Some(_) => bail!("the server answered with something unexpected"),
+        None => bail!("the server closed the connection without answering"),
+    }
+    let _guard = ready()?;
+
+    // One task owns the write side, the others send it frames.
+    let (frames, mut queue) = mpsc::channel::<term_proto::Client>(32);
+    let mut writer = tokio::spawn(async move {
+        while let Some(frame) = queue.recv().await {
+            if term_proto::write_client(&mut to_server, &frame)
+                .await
+                .is_err()
+            {
+                return Outcome::Closed("connection error");
+            }
+        }
+        Outcome::Closed("connection error")
+    });
+
+    let keys = frames.clone();
+    let mut keyboard = tokio::spawn(async move {
+        let mut buffer = [0u8; 4096];
+        loop {
+            match input.read(&mut buffer).await {
+                Ok(0) => return Outcome::Closed("end of input"),
+                Ok(n) => {
+                    let data = term_proto::Client::Data(buffer[..n].to_vec());
+                    if keys.send(data).await.is_err() {
+                        return Outcome::Closed("connection error");
+                    }
+                }
+                Err(_) => return Outcome::Closed("cannot read from the terminal"),
+            }
+        }
+    });
+
+    let mut window = tokio::spawn(async move {
+        while let Some((rows, cols)) = resizes.recv().await {
+            if frames
+                .send(term_proto::Client::Resize { rows, cols })
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        std::future::pending::<Outcome>().await
+    });
+
+    let mut screen = tokio::spawn(async move {
+        loop {
+            match term_proto::read_server(&mut from_server).await {
+                Ok(Some(term_proto::Server::Data(data))) => {
+                    if output.write_all(&data).await.is_err() || output.flush().await.is_err() {
+                        return Outcome::Closed("cannot write to the terminal");
+                    }
+                }
+                Ok(Some(term_proto::Server::Exit { status })) => return Outcome::Exit(status),
+                Ok(Some(term_proto::Server::Error(reason))) => return Outcome::Error(reason),
+                Ok(Some(term_proto::Server::Ready)) => {
+                    return Outcome::Closed("protocol error");
+                }
+                Ok(None) => return Outcome::Closed("closed by the server"),
+                Err(_) => return Outcome::Closed("connection error"),
+            }
+        }
+    });
+
+    let outcome = tokio::select! {
+        r = &mut screen => r,
+        r = &mut keyboard => r,
+        r = &mut writer => r,
+        r = &mut window => r,
+    };
+    for task in [&screen, &keyboard, &writer, &window] {
+        task.abort();
+    }
+    Ok(outcome.unwrap_or(Outcome::Closed("internal error")))
+}
+
+fn size() -> Option<(u16, u16)> {
+    // termion reports (columns, rows)
+    termion::terminal_size()
+        .ok()
+        .map(|(cols, rows)| (rows, cols))
+}
+
+/// Pipes the terminal to the connection until the session ends.
+async fn transmit<S>(stream: S) -> Result<Outcome>
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
-    let (sock_read, sock_write) = tokio::io::split(stream);
+    let (resize_tx, resize_rx) = mpsc::channel(4);
+    let mut winch = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())?;
+    let watcher = tokio::spawn(async move {
+        while winch.recv().await.is_some() {
+            if let Some(size) = size()
+                && resize_tx.send(size).await.is_err()
+            {
+                break;
+            }
+        }
+    });
 
-    let raw = io::stdout()
-        .into_raw_mode()
-        .context("stdout must be a terminal to run a shell")?;
-
-    let mut to_stdout = tokio::spawn(socket_to_stdout(sock_read));
-    let mut to_socket = tokio::spawn(stdin_to_socket(sock_write));
-
-    let reason = tokio::select! {
-        r = &mut to_stdout => r,
-        r = &mut to_socket => r,
-    };
-    to_stdout.abort();
-    to_socket.abort();
-
-    // Back to a cooked terminal before saying anything.
-    drop(raw);
-    Ok(reason.unwrap_or("internal error"))
+    let outcome = converse(
+        stream,
+        size().unwrap_or((24, 80)),
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+        resize_rx,
+        // Nothing is printed while the terminal is raw.
+        || {
+            io::stdout()
+                .into_raw_mode()
+                .context("stdout must be a terminal to run a shell")
+        },
+    )
+    .await;
+    watcher.abort();
+    outcome
 }
 
-async fn socket_to_stdout(mut socket: impl AsyncRead + Unpin) -> &'static str {
-    let mut buffer = [0u8; 4096];
-    let mut stdout = io::stdout();
-    loop {
-        match socket.read(&mut buffer).await {
-            Ok(0) => return "closed by the server",
-            Ok(n) => {
-                if stdout.write_all(&buffer[..n]).is_err() || stdout.flush().is_err() {
-                    return "cannot write to the terminal";
-                }
-            }
-            Err(_) => return "connection error",
+#[cfg(test)]
+mod tests {
+    use term_proto::{Client, Server, read_client, write_server};
+    use tokio::io::duplex;
+
+    use super::*;
+
+    /// A client wired to in-memory pipes.
+    struct Rig {
+        /// What the user types.
+        keys: tokio::io::DuplexStream,
+        /// What the terminal shows.
+        screen: tokio::io::DuplexStream,
+        resize: mpsc::Sender<(u16, u16)>,
+        /// The server end.
+        server: tokio::io::DuplexStream,
+        outcome: tokio::task::JoinHandle<Result<Outcome>>,
+    }
+
+    fn rig() -> Rig {
+        let (client_end, server) = duplex(4096);
+        let (keys, input) = duplex(4096);
+        let (output, screen) = duplex(4096);
+        let (resize, resizes) = mpsc::channel(4);
+        let outcome = tokio::spawn(converse(
+            client_end,
+            (24, 80),
+            input,
+            output,
+            resizes,
+            || Ok(()),
+        ));
+        Rig {
+            keys,
+            screen,
+            resize,
+            server,
+            outcome,
         }
     }
-}
 
-async fn stdin_to_socket(mut socket: impl AsyncWrite + Unpin) -> &'static str {
-    let mut stdin = tokio::io::stdin();
-    let mut buffer = [0u8; 1024];
-    loop {
-        match stdin.read(&mut buffer).await {
-            Ok(0) => return "end of input",
-            Ok(n) => {
-                if socket.write_all(&buffer[..n]).await.is_err() || socket.flush().await.is_err() {
-                    return "connection error";
-                }
-            }
-            Err(_) => return "cannot read from the terminal",
-        }
+    async fn finished(rig: Rig) -> Outcome {
+        tokio::time::timeout(std::time::Duration::from_secs(5), rig.outcome)
+            .await
+            .expect("the client must finish")
+            .unwrap()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn says_hello_with_the_terminal_size_first() {
+        let mut rig = rig();
+        assert_eq!(
+            read_client(&mut rig.server).await.unwrap(),
+            Some(Client::Hello {
+                version: term_proto::VERSION,
+                rows: 24,
+                cols: 80
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn keys_resizes_output_and_the_exit_status_all_pass_through() {
+        let mut rig = rig();
+        read_client(&mut rig.server).await.unwrap(); // hello
+        write_server(&mut rig.server, &Server::Ready).await.unwrap();
+
+        rig.keys.write_all(b"ls\r").await.unwrap();
+        assert_eq!(
+            read_client(&mut rig.server).await.unwrap(),
+            Some(Client::Data(b"ls\r".to_vec()))
+        );
+
+        rig.resize.send((50, 132)).await.unwrap();
+        assert_eq!(
+            read_client(&mut rig.server).await.unwrap(),
+            Some(Client::Resize {
+                rows: 50,
+                cols: 132
+            })
+        );
+
+        write_server(&mut rig.server, &Server::Data(b"file\r\n".to_vec()))
+            .await
+            .unwrap();
+        let mut shown = [0u8; 6];
+        rig.screen.read_exact(&mut shown).await.unwrap();
+        assert_eq!(&shown, b"file\r\n");
+
+        write_server(&mut rig.server, &Server::Exit { status: 3 })
+            .await
+            .unwrap();
+        assert_eq!(finished(rig).await, Outcome::Exit(3));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_is_reported() {
+        let mut rig = rig();
+        read_client(&mut rig.server).await.unwrap();
+        write_server(
+            &mut rig.server,
+            &Server::Error("certificate revoked".into()),
+        )
+        .await
+        .unwrap();
+        let outcome = rig.outcome.await.unwrap().unwrap();
+        assert_eq!(outcome, Outcome::Error("certificate revoked".into()));
+    }
+
+    #[tokio::test]
+    async fn the_terminal_is_taken_only_after_ready() {
+        let (client_end, mut server) = duplex(4096);
+        let (_keys, input) = duplex(64);
+        let (output, _screen) = duplex(64);
+        let (_resize, resizes) = mpsc::channel(1);
+        let taken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = taken.clone();
+        let run = tokio::spawn(converse(
+            client_end,
+            (1, 1),
+            input,
+            output,
+            resizes,
+            move || {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            },
+        ));
+        read_client(&mut server).await.unwrap();
+        tokio::task::yield_now().await;
+        assert!(!taken.load(std::sync::atomic::Ordering::SeqCst));
+        write_server(&mut server, &Server::Ready).await.unwrap();
+        write_server(&mut server, &Server::Exit { status: 0 })
+            .await
+            .unwrap();
+        assert_eq!(run.await.unwrap().unwrap(), Outcome::Exit(0));
+        assert!(taken.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_server_that_hangs_up_is_a_closed_connection() {
+        let mut rig = rig();
+        read_client(&mut rig.server).await.unwrap();
+        write_server(&mut rig.server, &Server::Ready).await.unwrap();
+        drop(rig.server);
+        rig.server = duplex(1).0;
+        assert_eq!(finished(rig).await, Outcome::Closed("closed by the server"));
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_is_not_ready_is_an_error() {
+        let mut rig = rig();
+        read_client(&mut rig.server).await.unwrap();
+        write_server(&mut rig.server, &Server::Data(vec![1]))
+            .await
+            .unwrap();
+        assert!(rig.outcome.await.unwrap().is_err());
     }
 }

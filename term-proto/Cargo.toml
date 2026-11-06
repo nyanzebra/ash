@@ -1,0 +1,12 @@
+[package]
+name = "term-proto"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

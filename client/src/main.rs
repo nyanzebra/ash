@@ -45,16 +45,16 @@ fn main() -> ExitCode {
     };
     let result = runtime.block_on(async {
         match cli.command {
-            Command::Enrol(args) => enrol::run(args).await,
+            Command::Enrol(args) => enrol::run(args).await.map(|()| 0),
             Command::Connect(args) => connect::run(args).await,
-            Command::Admin(args) => admin::run(args).await,
+            Command::Admin(args) => admin::run(args).await.map(|()| 0),
         }
     });
     // A read of stdin cannot be cancelled, do not wait for it.
     runtime.shutdown_background();
 
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(status) => ExitCode::from(status),
         Err(e) => {
             eprintln!("error: {e:#}");
             ExitCode::FAILURE

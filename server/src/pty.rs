@@ -25,6 +25,38 @@ impl Pty {
     }
 }
 
+/// Changes the window size of a terminal, from any task. The kernel tells the
+/// shell's foreground process group (`SIGWINCH`).
+pub(crate) struct Resizer(OwnedFd);
+
+impl Resizer {
+    pub(crate) fn resize(&self, rows: u16, cols: u16) -> io::Result<()> {
+        use std::os::fd::AsRawFd as _;
+
+        let size = libc::winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: a valid pty fd and a pointer to a live `winsize`.
+        let rc = unsafe { libc::ioctl(self.0.as_raw_fd(), libc::TIOCSWINSZ, &size) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+}
+
+impl Pty {
+    /// A handle that can resize this terminal while the `Pty` itself is busy
+    /// being read and written.
+    pub(crate) fn resizer(&self) -> io::Result<Resizer> {
+        Ok(Resizer(self.fd.get_ref().try_clone()?))
+    }
+}
+
 impl AsyncRead for Pty {
     fn poll_read(
         self: Pin<&mut Self>,
@@ -88,6 +120,24 @@ mod tests {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     use super::*;
+
+    #[tokio::test]
+    async fn the_window_size_reaches_the_terminal() {
+        let pty = nix::pty::openpty(None, None).unwrap();
+        let master = Pty::new(pty.master).unwrap();
+        master.resizer().unwrap().resize(40, 132).unwrap();
+
+        let mut size = libc::winsize {
+            ws_row: 0,
+            ws_col: 0,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        use std::os::fd::AsRawFd as _;
+        let rc = unsafe { libc::ioctl(pty.slave.as_raw_fd(), libc::TIOCGWINSZ, &mut size) };
+        assert_eq!(rc, 0);
+        assert_eq!((size.ws_row, size.ws_col), (40, 132));
+    }
 
     #[tokio::test]
     async fn bytes_flow_both_ways_and_the_close_is_end_of_file() {
