@@ -2,9 +2,6 @@ use std::time::SystemTimeError;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    #[error("Account('{0:?}') already exists")]
-    AccountExists(api::account::Account),
-
     #[error("Account('{0:?}') not found")]
     AccountNotFound(api::AccountId),
 
@@ -20,9 +17,6 @@ pub(crate) enum Error {
     #[error("Proto err: '{0}'")]
     Proto(#[from] proto::Error),
 
-    #[error("Possible replay: '{0}'")]
-    PossibleReplay(String),
-
     #[error("Token clock skew due to: '{0}'")]
     TokenClockSkew(#[from] SystemTimeError),
 
@@ -32,6 +26,9 @@ pub(crate) enum Error {
 
     #[error("Invalid role: '{0}'")]
     InvalidRole(api::Role),
+
+    #[error("Invalid certificate request: {0}")]
+    InvalidCsr(&'static str),
 
     #[error("RCGEN: '{0}'")]
     Rcgen(#[from] rcgen::Error),

@@ -19,7 +19,7 @@ log = { workspace = true }
 rcgen = {
   workspace = true,
   default-features = false,
-  features = ["aws_lc_rs", "aws_lc_rs_unstable", "pem"]
+  features = ["aws_lc_rs", "pem", "x509-parser"]
 }
 thiserror = { workspace = true }
 time = { workspace = true }
@@ -29,6 +29,9 @@ toml = { workspace = true }
 
 [dev-dependencies]
 api = { path = "../api", features = ["tests"] }
+
+pem = "4"
+x509-parser = { version = "0.18", features = ["verify-aws"] }
 
 env_logger = { workspace = true }
 rstest = { workspace = true }

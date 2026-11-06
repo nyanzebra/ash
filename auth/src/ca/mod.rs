@@ -1,30 +1,94 @@
 use std::{
-    fs::{Permissions, set_permissions},
-    os::unix::fs::PermissionsExt as _,
-    path::PathBuf,
+    io::Write as _,
+    os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
+    path::{Path, PathBuf},
 };
 
-use api::{PublicKey, Ttl, session::SessionId};
+use api::{AccountId, PublicKey, Role, Ttl, session::SessionId};
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, CertificateSigningRequestParams,
-    DistinguishedName, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose, PKCS_ML_DSA_65,
+    DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose,
+    PKCS_ECDSA_P256_SHA256, SanType,
 };
 use time::{Duration, OffsetDateTime};
 
 mod store;
 pub(crate) use store::Store;
-use tokio::fs::{create_dir_all, read_dir, read_to_string, remove_file, write};
+use tokio::fs::{create_dir_all, read_dir, read_to_string, remove_file};
 
 use crate::Error;
 
-#[cfg(not(test))]
-const ROOT: &str = "/";
-#[cfg(test)]
-pub const ROOT: &str = "test";
 const SECRET_DIR: &str = "var/lib/ash-auth/ca";
-const SECRET_DIR_ROLES: &str = "var/lib/ash-auth/ca/roles";
 const CERT_DIR: &str = "etc/ash-auth/certs";
-const CERT_DIR_ROLES: &str = "etc/ash-auth/certs/roles";
+const ROLES: &str = "roles";
+
+/// Prefix of every ASH identity carried in a certificate URI SAN.
+pub(crate) const URN_ROLE: &str = "urn:ash:role:";
+pub(crate) const URN_ACCOUNT: &str = "urn:ash:account:";
+pub(crate) const URN_SESSION: &str = "urn:ash:session:";
+
+/// Longest role name, role names end up in file names and Unix group names.
+const MAX_ROLE_LEN: usize = 32;
+
+/// Role names are used in file paths and certificate URIs, so they must be
+/// restricted: `[a-z][a-z0-9_-]{0,31}`.
+pub(crate) fn validate_role(role: &Role) -> crate::Result<()> {
+    let name: &str = role.as_ref();
+    let mut chars = name.chars();
+    let valid = name.len() <= MAX_ROLE_LEN
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+    if valid {
+        Ok(())
+    } else {
+        Err(Error::InvalidRole(role.clone()))
+    }
+}
+
+/// Where the CA material lives, relative to a root directory (`/` in
+/// production).
+#[derive(Clone, Debug)]
+pub(crate) struct Paths {
+    root: PathBuf,
+}
+
+impl Paths {
+    pub(crate) fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    fn secret_dir(&self) -> PathBuf {
+        self.root.join(SECRET_DIR)
+    }
+
+    fn cert_dir(&self) -> PathBuf {
+        self.root.join(CERT_DIR)
+    }
+
+    fn role_secret_dir(&self) -> PathBuf {
+        self.secret_dir().join(ROLES)
+    }
+
+    fn role_cert_dir(&self) -> PathBuf {
+        self.cert_dir().join(ROLES)
+    }
+
+    fn root_key(&self) -> PathBuf {
+        self.secret_dir().join("root.key")
+    }
+
+    fn root_cert(&self) -> PathBuf {
+        self.cert_dir().join("root.crt")
+    }
+
+    fn role_key(&self, role: &str) -> PathBuf {
+        self.role_secret_dir().join(format!("{role}.key"))
+    }
+
+    fn role_cert(&self, role: &str) -> PathBuf {
+        self.role_cert_dir().join(format!("{role}.crt"))
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct CA {
@@ -34,7 +98,7 @@ pub(crate) struct CA {
 
 impl CA {
     fn generate(params: CertificateParams) -> crate::Result<Self> {
-        let key_pair = KeyPair::generate_for(&PKCS_ML_DSA_65)?;
+        let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
 
         let cert = params.clone().self_signed(&key_pair)?;
         let cert_pem = cert.pem();
@@ -44,7 +108,7 @@ impl CA {
     }
 
     fn sign(&self, params: CertificateParams) -> crate::Result<Self> {
-        let key_pair = KeyPair::generate_for(&PKCS_ML_DSA_65)?;
+        let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
 
         let cert = params.clone().signed_by(&key_pair, &self.issuer)?;
         let cert_pem = cert.pem();
@@ -86,35 +150,44 @@ impl PermanentCA {
         })
     }
 
+    /// Saves the CA, refusing to overwrite anything that already exists.
     async fn save(&self) -> crate::Result<()> {
-        if let Some(parent) = self.cert_path.parent() {
+        let key = self.ca.issuer.key().serialize_pem();
+        let cert = self.ca.cert_pem.clone();
+        let (key_path, cert_path) = (self.key_path.clone(), self.cert_path.clone());
+
+        for parent in [key_path.parent(), cert_path.parent()].into_iter().flatten() {
             create_dir_all(parent).await.inspect_err(|err| {
                 log::error!("unable to create parent directory '{parent:?}': {err}")
             })?;
-
-            write(&self.cert_path, &self.ca.cert_pem)
-                .await
-                .inspect_err(|err| {
-                    log::error!("unable to save certificate '{:?}': {err}", self.cert_path)
-                })?;
-            set_permissions(&self.cert_path, Permissions::from_mode(0o644)).inspect_err(|err| {
-                log::error!("unable to set permissions on '{:?}': {err}", self.cert_path)
-            })?;
         }
 
-        if let Some(parent) = self.key_path.parent() {
-            create_dir_all(parent)
-                .await
-                .inspect_err(|err| log::error!("unable to create parent directory: {err}"))?;
-            write(&self.key_path, self.ca.issuer.key().serialize_pem())
-                .await
-                .inspect_err(|err| log::error!("unable to save key: {err}"))?;
-            set_permissions(&self.key_path, Permissions::from_mode(0o600))
-                .inspect_err(|err| log::error!("unable to set permissions: {err}"))?;
-        }
+        tokio::task::spawn_blocking(move || {
+            // Key first: a cert without its key is harmless, the reverse is
+            // not recoverable.
+            write_new(&key_path, key.as_bytes(), 0o600)?;
+            write_new(&cert_path, cert.as_bytes(), 0o644)
+        })
+        .await
+        .map_err(std::io::Error::other)??;
 
         Ok(())
     }
+}
+
+/// Creates `path` with `mode` (no window with looser permissions), failing
+/// if it already exists.
+fn write_new(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)
+        .inspect_err(|err| log::error!("unable to create '{path:?}': {err}"))?;
+    file.write_all(contents)?;
+    file.sync_all()?;
+    // The umask may have removed bits that were asked for.
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
 impl PermanentCA {
@@ -130,21 +203,26 @@ impl PermanentCA {
 #[derive(Debug)]
 pub(crate) struct RootCA {
     ca: PermanentCA,
+    paths: Paths,
 }
 
 impl RootCA {
-    pub(crate) async fn load() -> crate::Result<Self> {
-        let ca = PermanentCA::load(root_cert(), root_secret()).await?;
-        Ok(Self { ca })
+    pub(crate) async fn load(paths: &Paths) -> crate::Result<Self> {
+        let ca = PermanentCA::load(paths.root_key(), paths.root_cert()).await?;
+        Ok(Self {
+            ca,
+            paths: paths.clone(),
+        })
     }
 
     pub(crate) async fn save(&self) -> crate::Result<()> {
         self.ca.save().await
     }
 
-    pub(crate) fn generate() -> crate::Result<Self> {
+    pub(crate) fn generate(paths: &Paths) -> crate::Result<Self> {
         let mut params = CertificateParams::new(vec![])?;
-        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        // The root only signs role intermediates.
+        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         params.not_before = OffsetDateTime::now_utc();
         params.not_after = OffsetDateTime::now_utc() + Duration::days(3650);
@@ -157,18 +235,24 @@ impl RootCA {
         let ca = CA::generate(params)?;
         let permanent_ca = PermanentCA {
             ca,
-            key_path: root_secret(),
-            cert_path: root_cert(),
+            key_path: paths.root_key(),
+            cert_path: paths.root_cert(),
         };
 
-        log::info!("root CA generated (ML-DSA-65) {:?}", permanent_ca);
+        log::info!("root CA generated (ECDSA P-256)");
 
-        Ok(Self { ca: permanent_ca })
+        Ok(Self {
+            ca: permanent_ca,
+            paths: paths.clone(),
+        })
     }
 
-    pub(crate) fn intermediate(&self, role: &str) -> crate::Result<IntermediateCA> {
+    pub(crate) fn intermediate(&self, role: &Role) -> crate::Result<IntermediateCA> {
+        validate_role(role)?;
+
         let mut params = CertificateParams::new(vec![])?;
-        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
+        // Intermediates only sign leaves.
+        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         params.not_before = OffsetDateTime::now_utc();
         params.not_after = OffsetDateTime::now_utc() + Duration::days(365);
@@ -184,22 +268,35 @@ impl RootCA {
         let ca = self.ca.sign(params)?;
         let permanent_ca = PermanentCA {
             ca,
-            key_path: intermediate_secret(role),
-            cert_path: intermediate_cert(role),
+            key_path: self.paths.role_key(role.as_ref()),
+            cert_path: self.paths.role_cert(role.as_ref()),
         };
 
-        log::info!("intermediate CA generated (ML-DSA-44)");
+        log::info!("intermediate CA generated for role '{role}' (ECDSA P-256)");
         Ok(IntermediateCA {
             ca: permanent_ca,
-            role: role.to_owned(),
+            role: role.clone(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cert_pem(&self) -> &str {
+        &self.ca.ca.cert_pem
     }
 }
 
 #[derive(Debug)]
 pub(crate) struct IntermediateCA {
     ca: PermanentCA,
-    role: String,
+    role: Role,
+}
+
+/// A freshly issued leaf certificate.
+pub(crate) struct Issued {
+    pub(crate) cert: Certificate,
+    /// The leaf followed by its intermediate, the root is the trust anchor
+    /// and is not included.
+    pub(crate) chain_pem: String,
 }
 
 impl IntermediateCA {
@@ -207,7 +304,7 @@ impl IntermediateCA {
         self.ca.delete().await
     }
 
-    pub(crate) fn role(&self) -> &str {
+    pub(crate) fn role(&self) -> &Role {
         &self.role
     }
 
@@ -215,13 +312,39 @@ impl IntermediateCA {
         self.ca.save().await
     }
 
+    /// Issues a client certificate for the CSR in `public_key`.
+    ///
+    /// The identity is carried in URI SANs, nothing from the CSR other than
+    /// its (ECDSA P-256) key is trusted:
+    ///
+    /// - `urn:ash:role:<role>`
+    /// - `urn:ash:account:<id>`
+    /// - `urn:ash:session:<id>`
     pub(crate) fn session(
         &self,
         id: SessionId,
-        public_key: PublicKey,
+        account_id: AccountId,
+        public_key: &PublicKey,
         ttl: Ttl,
-    ) -> crate::Result<Certificate> {
+    ) -> crate::Result<Issued> {
         let mut csr = CertificateSigningRequestParams::from_pem(public_key.as_ref())?;
+        if csr.public_key.algorithm() != &PKCS_ECDSA_P256_SHA256 {
+            return Err(Error::InvalidCsr("key must be ECDSA P-256"));
+        }
+
+        let uris = [
+            format!("{URN_ROLE}{}", self.role),
+            format!("{URN_ACCOUNT}{account_id}"),
+            format!("{URN_SESSION}{id}"),
+        ];
+        csr.params.subject_alt_names = uris
+            .into_iter()
+            .map(|uri| {
+                uri.try_into()
+                    .map(SanType::URI)
+                    .map_err(|_| Error::InvalidCsr("identity is not a valid URI"))
+            })
+            .collect::<crate::Result<_>>()?;
 
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, format!("{id}"));
@@ -231,33 +354,22 @@ impl IntermediateCA {
         );
 
         csr.params.distinguished_name = dn;
-        csr.params.is_ca = IsCa::NoCa;
+        csr.params.is_ca = IsCa::ExplicitNoCa;
         csr.params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        csr.params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+        csr.params.custom_extensions = vec![];
         csr.params.not_before = OffsetDateTime::now_utc();
         csr.params.not_after = OffsetDateTime::now_utc() + Duration::seconds(u64::from(ttl) as i64);
 
-        self.ca.signed_by(csr)
+        let cert = self.ca.signed_by(csr)?;
+        let chain_pem = format!("{}{}", cert.pem(), self.ca.ca.cert_pem);
+        Ok(Issued { cert, chain_pem })
     }
 }
 
-fn secret_dir() -> PathBuf {
-    PathBuf::from(ROOT).join(SECRET_DIR)
-}
-
-fn secret_dir_roles() -> PathBuf {
-    PathBuf::from(ROOT).join(SECRET_DIR_ROLES)
-}
-
-fn cert_dir() -> PathBuf {
-    PathBuf::from(ROOT).join(CERT_DIR)
-}
-
-fn cert_dir_roles() -> PathBuf {
-    PathBuf::from(ROOT).join(CERT_DIR_ROLES)
-}
-
-async fn intermediates() -> crate::Result<Vec<IntermediateCA>> {
-    let mut cert_entries = match read_dir(cert_dir_roles()).await {
+/// Loads every role intermediate found on disk.
+async fn intermediates(paths: &Paths) -> crate::Result<Vec<IntermediateCA>> {
+    let mut cert_entries = match read_dir(paths.role_cert_dir()).await {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
         Err(e) => return Err(e.into()),
@@ -268,48 +380,171 @@ async fn intermediates() -> crate::Result<Vec<IntermediateCA>> {
     while let Some(entry) = cert_entries.next_entry().await? {
         let cert_path = entry.path();
 
-        if let Some(role) = cert_path
-            .clone()
+        let Some(role) = cert_path
             .file_name()
             .and_then(|n| n.to_str())
             .and_then(|n| n.strip_suffix(".crt"))
-        {
-            let key_path = secret_dir_roles().join(format!("{}.pem", role));
-
-            if !key_path.exists() {
-                log::warn!("cert found for role '{role}' but no matching key at {key_path:?}");
-            } else {
-                let ca = PermanentCA::load(cert_path, key_path)
-                    .await
-                    .map_err(|e| log::error!("failed to load CA for role '{role}': {e}"))
-                    .ok()
-                    .map(|ca| IntermediateCA {
-                        ca,
-                        role: role.to_owned(),
-                    });
-
-                if let Some(ca) = ca {
-                    res.push(ca);
-                }
-            }
+            .map(|n| Role::from(n.to_owned()))
+        else {
+            continue;
+        };
+        if validate_role(&role).is_err() {
+            log::warn!("ignoring certificate with invalid role name {cert_path:?}");
+            continue;
         }
+
+        let key_path = paths.role_key(role.as_ref());
+        if !key_path.exists() {
+            log::warn!("cert found for role '{role}' but no matching key at {key_path:?}");
+            continue;
+        }
+
+        // A role we cannot load must not silently disappear, the caller
+        // decides what to do about it.
+        let ca = PermanentCA::load(key_path, cert_path).await?;
+        res.push(IntermediateCA { ca, role });
     }
 
     Ok(res)
 }
 
-fn root_secret() -> PathBuf {
-    secret_dir().join("root.key")
-}
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
 
-fn root_cert() -> PathBuf {
-    cert_dir().join("root.crt")
-}
+    use rcgen::CertificateParams;
+    use x509_parser::{
+        extensions::GeneralName,
+        prelude::{FromDer as _, X509Certificate},
+    };
 
-fn intermediate_secret(role: &str) -> PathBuf {
-    secret_dir().join(format!("{}.key", role))
-}
+    use super::*;
+    use crate::test_util::init_ids;
 
-fn intermediate_cert(role: &str) -> PathBuf {
-    cert_dir().join(format!("{}.crt", role))
+    fn csr(alg: &'static rcgen::SignatureAlgorithm) -> (KeyPair, PublicKey) {
+        let key = KeyPair::generate_for(alg).unwrap();
+        let csr = CertificateParams::new(vec!["evil.example".to_string()])
+            .unwrap()
+            .serialize_request(&key)
+            .unwrap();
+        (key, PublicKey::from(csr.pem().unwrap()))
+    }
+
+    fn der(pem: &str) -> Vec<u8> {
+        pem::parse(pem).unwrap().into_contents()
+    }
+
+    fn uris(cert: &X509Certificate<'_>) -> BTreeSet<String> {
+        cert.subject_alternative_name()
+            .unwrap()
+            .expect("san")
+            .value
+            .general_names
+            .iter()
+            .filter_map(|n| match n {
+                GeneralName::URI(u) => Some(u.to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn save_load_roundtrip_and_chain() {
+        init_ids();
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+
+        let root = RootCA::generate(&paths).unwrap();
+        root.save().await.unwrap();
+        let role = Role::from("read-only");
+        let inter = root.intermediate(&role).unwrap();
+        inter.save().await.unwrap();
+
+        // A new process must find both again.
+        let root2 = RootCA::load(&paths).await.unwrap();
+        assert_eq!(root2.cert_pem(), root.cert_pem());
+        let loaded = intermediates(&paths).await.unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].role(), &role);
+
+        // Key files are private.
+        let mode = std::fs::metadata(paths.root_key()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let mode = std::fs::metadata(paths.role_key("read-only")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        // Issue from the reloaded intermediate.
+        let (_key, csr) = csr(&PKCS_ECDSA_P256_SHA256);
+        let session_id = SessionId::generate();
+        let account_id = AccountId::generate();
+        let issued = loaded[0]
+            .session(session_id, account_id, &csr, Ttl::from(3600))
+            .unwrap();
+
+        let certs = pem::parse_many(&issued.chain_pem).unwrap();
+        assert_eq!(certs.len(), 2, "leaf + intermediate");
+        let (_, leaf) = X509Certificate::from_der(certs[0].contents()).unwrap();
+        let (_, inter_cert) = X509Certificate::from_der(certs[1].contents()).unwrap();
+        let root_der = der(root.cert_pem());
+        let (_, root_cert) = X509Certificate::from_der(&root_der).unwrap();
+
+        // chain validates up to the root
+        leaf.verify_signature(Some(inter_cert.public_key())).unwrap();
+        inter_cert.verify_signature(Some(root_cert.public_key())).unwrap();
+        root_cert.verify_signature(None).unwrap();
+
+        // identity is in SAN URIs, nothing from the CSR leaked in
+        assert_eq!(
+            uris(&leaf),
+            BTreeSet::from([
+                format!("{URN_ROLE}read-only"),
+                format!("{URN_ACCOUNT}{account_id}"),
+                format!("{URN_SESSION}{session_id}"),
+            ])
+        );
+        assert!(
+            !leaf
+                .subject_alternative_name()
+                .unwrap()
+                .unwrap()
+                .value
+                .general_names
+                .iter()
+                .any(|n| matches!(n, GeneralName::DNSName(_)))
+        );
+        assert!(!leaf.is_ca());
+        assert!(
+            leaf.extended_key_usage()
+                .unwrap()
+                .unwrap()
+                .value
+                .client_auth
+        );
+        let lifetime = leaf.validity().not_after.timestamp() - leaf.validity().not_before.timestamp();
+        assert_eq!(lifetime, 3600);
+    }
+
+    #[test]
+    fn rejects_non_p256_keys() {
+        init_ids();
+        let paths = Paths::new("/nonexistent");
+        let root = RootCA::generate(&paths).unwrap();
+        let inter = root.intermediate(&Role::from("a")).unwrap();
+        let (_key, csr) = csr(&rcgen::PKCS_ED25519);
+        let err = inter
+            .session(SessionId::generate(), AccountId::generate(), &csr, Ttl::from(60))
+            .err()
+            .expect("must reject");
+        assert!(matches!(err, Error::InvalidCsr(_)), "{err}");
+    }
+
+    #[test]
+    fn role_name_validation() {
+        for ok in ["a", "admin", "read-only", "ro_1", &"a".repeat(32)] {
+            validate_role(&Role::from(ok)).unwrap_or_else(|_| panic!("{ok} must be valid"));
+        }
+        for bad in ["", "A", "1a", "../x", "a/b", "a b", "a:b", "a\0", "é", &"a".repeat(33)] {
+            assert!(validate_role(&Role::from(bad)).is_err(), "{bad:?} must be invalid");
+        }
+    }
 }

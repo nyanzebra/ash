@@ -64,7 +64,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Args::Start => {
             let store = Arc::new(Mutex::new(
-                Store::new("/var/lib/ash-auth/.fjall_data").await?,
+                Store::new("/var/lib/ash-auth/.fjall_data", "/").await?,
             ));
 
             let listener = UnixListener::bind("/run/ash-auth/authd.sock")?;
@@ -284,17 +284,13 @@ where
 #[cfg(test)]
 mod tests {
 
-    use std::{env::set_current_dir, sync::Once};
+    use std::sync::Once;
 
     use api::{AccountId, CorrelationId, Role, account::Account};
-    use tokio::fs::create_dir_all;
 
     use super::*;
 
     static LOG_INIT: Once = Once::new();
-    // The id generator and the process cwd are global, so tests that use
-    // `run` must not overlap. Remove once X-02/A-20 make them injectable.
-    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[tokio::test]
     async fn accounts_add() -> anyhow::Result<()> {
@@ -358,18 +354,12 @@ mod tests {
             env_logger::init();
         });
 
-        let _serial = SERIAL.lock().await;
         test_util::init_ids();
 
         let temp_dir = tempfile::tempdir()?;
         println!("temp_dir: {:?}", temp_dir.path());
 
-        create_dir_all(temp_dir.path().join(ca::ROOT)).await?;
-
-        set_current_dir(temp_dir.path().join(ca::ROOT))?;
-        println!("current_dir: {:?}", std::env::current_dir()?);
-
-        let store = Arc::new(Mutex::new(Store::new(temp_dir.path()).await?));
+        let store = Arc::new(Mutex::new(Store::new(temp_dir.path().join("db"), temp_dir.path()).await?));
         println!("store created");
         let (request_reader, request_writer) = tokio::io::duplex(1024);
         let (response_reader, response_writer) = tokio::io::duplex(1024);
@@ -379,7 +369,7 @@ mod tests {
         let response_writer = response_writer.compat_write();
 
         {
-            let requests = requests.iter().map(|x| x.clone()).collect::<Vec<_>>();
+            let requests = requests.iter().cloned().collect::<Vec<_>>();
             tokio::spawn(async move {
                 for request in requests {
                     _ = proto::Request::from(request)

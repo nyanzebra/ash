@@ -101,6 +101,12 @@ pub struct Cert(#[as_ref(str)] String);
 #[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into)]
 pub struct AccountId(Id);
 
+impl Display for AccountId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 impl AccountId {
     pub fn generate() -> Self {
         Self(Id::generate())
