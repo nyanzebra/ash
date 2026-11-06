@@ -42,13 +42,33 @@ mod test_util {
     /// Ids are unique across the whole test process, tests must not depend on
     /// their concrete values.
     pub(crate) fn init_ids() {
-        api::id::tests::init_generator(generator);
+        api::id::set_generator(generator);
     }
 }
 
 #[derive(Debug, clap::Parser)]
 #[command(version, about = "ASH auth daemon: accounts, roles, tokens and certificates", long_about = None)]
+struct Cli {
+    /// Directory the daemon's state lives below, `/` in production.
+    #[arg(long, global = true, default_value = "/")]
+    root: PathBuf,
+    #[command(subcommand)]
+    command: Args,
+}
+
+#[derive(Debug, clap::Subcommand)]
 enum Args {
+    /// Creates the CAs, the TLS server certificate and the first
+    /// administrator, without touching the system (no root needed). `install`
+    /// does this too.
+    Bootstrap {
+        #[arg(long = "server-name", required = true)]
+        server_names: Vec<String>,
+        #[arg(long, default_value = "admin")]
+        admin_handle: String,
+        #[arg(long, default_value = "/etc/ash-auth/admin")]
+        admin_dir: PathBuf,
+    },
     /// Installs the service (needs root), creates the CAs, the TLS server
     /// certificate and the first administrator.
     Install {
@@ -76,29 +96,31 @@ enum Args {
     },
 }
 
-const ROOT: &str = "/";
-const DB_PATH: &str = "/var/lib/ash-auth/.fjall_data";
+const DB_DIR: &str = "var/lib/ash-auth/.fjall_data";
 const USER: &str = "ash-auth";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    match Args::parse() {
+    let Cli { root, command } = Cli::parse();
+    let db_path = root.join(DB_DIR);
+    match command {
+        Args::Bootstrap {
+            server_names,
+            admin_handle,
+            admin_dir,
+        } => {
+            let done =
+                bootstrap::run(&root, &db_path, &server_names, &admin_handle, &admin_dir).await?;
+            print_bootstrapped(&done);
+        }
         Args::Install {
             server_names,
             admin_handle,
             admin_dir,
         } => {
             daemon()?.install()?;
-            match bootstrap::run(
-                ROOT.as_ref(),
-                DB_PATH.as_ref(),
-                &server_names,
-                &admin_handle,
-                &admin_dir,
-            )
-            .await
-            {
+            match bootstrap::run(&root, &db_path, &server_names, &admin_handle, &admin_dir).await {
                 Ok(done) => {
                     // The service runs as its own user and owns its state.
                     for dir in [
@@ -128,7 +150,7 @@ async fn main() -> anyhow::Result<()> {
             socket,
             audit_log,
         } => {
-            let store = Store::new(DB_PATH, ROOT).await?;
+            let store = Store::new(&db_path, &root).await?;
             let acceptor = tls::acceptor(store.ca_paths())?;
             // Refuses to start on a log that does not verify.
             let audit = audit::Audit::open(&audit_log, "authd")?;
@@ -156,6 +178,15 @@ async fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+fn print_bootstrapped(done: &bootstrap::Bootstrapped) {
+    println!("Admin credentials written to {}", done.admin_dir.display());
+    println!("Root CA SHA-256 fingerprint:\n  {}", done.root_fingerprint);
+    println!(
+        "Copy admin.crt, admin.key and root.crt to the admin machine \
+         (`ash admin import`), then delete them here."
+    );
 }
 
 /// Binds the Unix socket, replacing a stale socket from a previous run but

@@ -147,18 +147,20 @@ _Decision (v3):_ `server/src/sandbox.rs` and `cgroup.rs` logic moves into the ne
 
 | ID   | Sev | Conf | Status | Item                                                                                                                                                                                                                |
 | ---- | --- | ---- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| C-01 | 🟠  | ✔    | [ ]    | No authd integration. _Decision:_ add `ash enrol <invite>` (pin root CA by fingerprint, generate key + CSR, redeem token, store cert chain and key, reuse until expiry) and a way to connect using the stored cert. |
-| C-09 | 🟡  | –    | [ ]    | **[NEW]** Admin CLI (subcommand `ash admin ...`) for Account/Role/Token/Revoke and `Admin.Invite/List/Revoke` using an admin cert; local root break-glass uses the authd Unix socket (no client cert).              |
-| C-10 | 🟠  | –    | [ ]    | **[NEW]** Invite format `ash-invite:v1:<base64url(json)>` with host, port, token, expiry and the **full root CA PEM** (pinned). Client reads it from a file, stdin or prompt, **never argv** (shell history, `ps`). |
-| C-11 | 🟡  | –    | [ ]    | **[NEW]** Cert store: `~/.config/ash/` (0700) holds key (0600) and chain per (account, role); reuse until near expiry, otherwise re-authenticate with a fresh token. Re-enrol replaces the stored cert.             |
-| C-12 | 🟡  | –    | [ ]    | **[NEW]** Generate the keypair client-side (ECDSA P-256) and send only a CSR; key never leaves the client.                                                                                                          |
-| C-02 | 🟡  | ✔    | [ ]    | `--role` is only printed, never sent or validated against the cert.                                                                                                                                                 |
-| C-03 | 🟡  | ✔    | [ ]    | No logger initialised, so `info!` and `error!` output is invisible.                                                                                                                                                 |
-| C-04 | 🟡  | ✔    | [ ]    | `load_cert_chain(ca).remove(0)` panics on an empty file and only the first CA cert is trusted.                                                                                                                      |
-| C-05 | 🟡  | ✔    | [ ]    | SNI hostname is derived with `addr.split(':')`, which breaks IPv6 literals.                                                                                                                                         |
+| C-01 | 🟠  | ✔    | [x]    | No authd integration. _Decision:_ add `ash enrol <invite>` (pin root CA by fingerprint, generate key + CSR, redeem token, store cert chain and key, reuse until expiry) and a way to connect using the stored cert. |
+| C-09 | 🟡  | –    | [x]    | **[NEW]** Admin CLI (subcommand `ash admin ...`) for Account/Role/Token/Revoke and `Admin.Invite/List/Revoke` using an admin cert; local root break-glass uses the authd Unix socket (no client cert).              |
+| C-10 | 🟠  | –    | [x]    | **[NEW]** Invite format `ash-invite:v1:<base64url(json)>` with host, port, token, expiry and the **full root CA PEM** (pinned). Client reads it from a file, stdin or prompt, **never argv** (shell history, `ps`). |
+| C-11 | 🟡  | –    | [x]    | **[NEW]** Cert store: `~/.config/ash/` (0700) holds key (0600) and chain per (account, role); reuse until near expiry, otherwise re-authenticate with a fresh token. Re-enrol replaces the stored cert.             |
+| C-12 | 🟡  | –    | [x]    | **[NEW]** Generate the keypair client-side (ECDSA P-256) and send only a CSR; key never leaves the client.                                                                                                          |
+| C-02 | 🟡  | ✔    | [x]    | `--role` is only printed, never sent or validated against the cert.                                                                                                                                                 |
+| C-03 | 🟡  | ✔    | [x]    | No logger initialised, so `info!` and `error!` output is invisible.                                                                                                                                                 |
+| C-04 | 🟡  | ✔    | [x]    | `load_cert_chain(ca).remove(0)` panics on an empty file and only the first CA cert is trusted.                                                                                                                      |
+| C-05 | 🟡  | ✔    | [x]    | SNI hostname is derived with `addr.split(':')`, which breaks IPv6 literals.                                                                                                                                         |
 | C-06 | 🟡  | ✔    | [ ]    | No terminal resize (SIGWINCH), no exit-code propagation.                                                                                                                                                            |
-| C-07 | ⚪  | ✔    | [ ]    | `println!` while in raw mode causes staircase output. Blocking `std::io::stdout` used in async tasks. Emoji in output.                                                                                              |
+| C-07 | ⚪  | ✔    | [~]    | `println!` while in raw mode causes staircase output. Blocking `std::io::stdout` used in async tasks. Emoji in output. **Partial**: no emoji, nothing printed in raw mode; the blocking stdout writes in async tasks remain. |
 | C-08 | ⚪  | ✔    | [ ]    | Package is named `ash`, the binary is `ash`, and the `Config` struct holds the CLI args. Fine but confusing next to server config.                                                                                  |
+| C-13 | 🟡  | ✔    | [ ]    | **[NEW]** Verified end to end with the real binaries (`authd bootstrap`, `authd start`, `ash admin import/token/...`, `ash enrol`): admin auth, token redemption, single-use token, audit trail. `ash connect` to a real `ashd` is not verified (needs the sandbox, see P-xx). |
+| C-14 | ⚪  | ✔    | [ ]    | **[NEW]** `authd` client helper does not check that the response `correlation_id` matches; one connection per command. |
 
 ---
 
@@ -258,7 +260,7 @@ All privileged work lives here. `ashd` has no capabilities and sends IDs only (n
 | ID   | Sev | Conf | Status | Item                                                                                                                                                                   |
 | ---- | --- | ---- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | X-01 | 🟠  | ✔    | [x]    | See B-02 (`furl` removed). |
-| X-02 | 🟡  | ✔    | [ ]    | `api::id` `tests` feature switches the id generator to a global `OnceLock` that panics if unset; fragile (feature-gating production behaviour).                        |
+| X-02 | 🟡  | ✔    | [x]    | `api::id` `tests` feature switches the id generator to a global `OnceLock` that panics if unset; fragile (feature-gating production behaviour).                        |
 | X-03 | 🟡  | ✔    | [ ]    | `PublicKey` is actually a CSR PEM (naming). `Role` accepts any string (no validation).                                                                                 |
 | X-04 | ⚪  | ✔    | [ ]    | `proto` is generated code with zero tests. `api/build.rs` depends on an external `broto-buff` git branch (`main`): unpinned. Same for `broto`, `daemon` and `cgroups`. |
 

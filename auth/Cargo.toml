@@ -35,8 +35,6 @@ tokio-util = { workspace = true, features = ["io", "compat"] }
 toml = { workspace = true }
 
 [dev-dependencies]
-api = { path = "../api", features = ["tests"] }
-
 pem = "4"
 x509-parser = { version = "0.18", features = ["verify-aws"] }
 

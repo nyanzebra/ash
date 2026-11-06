@@ -387,25 +387,22 @@ mod v1 {
 }
 
 pub mod id {
-    #[cfg(feature = "tests")]
-    pub mod tests {
-        use std::sync::OnceLock;
+    use std::sync::OnceLock;
 
-        pub(super) static GENERATOR: OnceLock<fn() -> u128> = OnceLock::new();
+    static GENERATOR: OnceLock<fn() -> u128> = OnceLock::new();
 
-        pub fn init_generator(generator: fn() -> u128) {
-            GENERATOR.get_or_init(|| generator);
-        }
+    /// Replaces the id generator (random UUIDs by default), so tests can get
+    /// predictable ids. The first call wins and it applies to the whole
+    /// process; it is not a feature flag so that it can never change what a
+    /// production build does.
+    pub fn set_generator(generator: fn() -> u128) {
+        GENERATOR.get_or_init(|| generator);
     }
 
     pub(super) fn id_generator() -> u128 {
-        #[cfg(not(feature = "tests"))]
-        {
-            uuid::Uuid::new_v4().as_u128()
-        }
-        #[cfg(feature = "tests")]
-        {
-            tests::GENERATOR.get().expect("generator must be set")()
+        match GENERATOR.get() {
+            Some(generator) => generator(),
+            None => uuid::Uuid::new_v4().as_u128(),
         }
     }
 }
