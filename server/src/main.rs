@@ -11,7 +11,6 @@ use tokio_rustls::{
 };
 
 // mod cgroup;
-mod auth;
 mod config;
 mod error;
 mod sandbox;
@@ -56,28 +55,12 @@ async fn main() -> anyhow::Result<()> {
                 toml::from_str(&std::fs::read_to_string(PathBuf::from(config))?)?;
             info!("Starting ASH daemon...");
 
-            let auth_tls = build_tls_acceptor(
-                &config.auth_server.tls_cert_path,
-                &config.auth_server.tls_key_path,
-                None,
-            )?;
-
             let session_tls = build_tls_acceptor(
                 &config.session_server.tls_cert_path,
                 &config.session_server.tls_key_path,
                 Some(&config.session_server.ca_cert_path),
             )?;
 
-            tokio::spawn(async move {
-                auth::run(
-                    format!(
-                        "{}:{}",
-                        config.auth_server.bind_address, config.auth_server.port
-                    ),
-                    auth_tls,
-                )
-                .await
-            });
             session::run(
                 format!(
                     "{}:{}",
