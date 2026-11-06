@@ -1,0 +1,15 @@
+[package]
+name = "priv-api"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+nix = { workspace = true, features = ["socket", "uio"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["net", "io-util"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "time"] }

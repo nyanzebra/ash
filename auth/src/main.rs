@@ -94,6 +94,10 @@ enum Args {
         /// The tamper-evident audit log, see the `audit` crate.
         #[arg(long, default_value = "/var/log/ash-auth/audit.jsonl")]
         audit_log: PathBuf,
+        /// The user `ashd` runs as, it may ask about sessions over the Unix
+        /// socket (and nothing else).
+        #[arg(long, default_value = "ash")]
+        server_user: String,
     },
 }
 
@@ -150,7 +154,12 @@ async fn main() -> anyhow::Result<()> {
             listen,
             socket,
             audit_log,
+            server_user,
         } => {
+            let server_uid = nix::unistd::User::from_name(&server_user)?.map(|u| u.uid.as_raw());
+            if server_uid.is_none() {
+                log::warn!("no user '{server_user}', ashd will not be able to query sessions");
+            }
             let store = Store::new(&db_path, &root).await?;
             let acceptor = tls::acceptor(store.ca_paths())?;
             // Refuses to start on a log that does not verify.
@@ -172,7 +181,7 @@ async fn main() -> anyhow::Result<()> {
 
             tokio::select! {
                 res = service::serve_tls(shared.clone(), tcp, acceptor) => res?,
-                res = service::serve_unix(shared, unix) => res?,
+                res = service::serve_unix(shared, unix, server_uid) => res?,
                 _ = tokio::signal::ctrl_c() => log::info!("shutting down"),
             }
         }

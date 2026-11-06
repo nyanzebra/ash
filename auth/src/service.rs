@@ -46,6 +46,9 @@ pub(crate) enum Caller {
     /// Connected over the local Unix socket as root (break-glass) or as the
     /// daemon's own user.
     Local,
+    /// `ashd`, over the Unix socket. May only ask whether a certificate is
+    /// still good.
+    Server,
 }
 
 impl Caller {
@@ -55,6 +58,7 @@ impl Caller {
             Caller::Anonymous { source: None } => "anonymous".to_owned(),
             Caller::Admin { id, .. } => format!("admin:{id}"),
             Caller::Local => "local".to_owned(),
+            Caller::Server => "ashd".to_owned(),
         }
     }
 }
@@ -65,6 +69,7 @@ fn allowed(caller: &Caller, request: &Request) -> bool {
     match caller {
         Caller::Admin { .. } | Caller::Local => true,
         Caller::Anonymous { .. } => matches!(request, Request::Session(session::Request::Auth(_))),
+        Caller::Server => matches!(request, Request::Session(session::Request::Get(_))),
     }
 }
 
@@ -527,7 +532,11 @@ where
 
 /// Serves the local Unix socket. Only root (break-glass) and the daemon's own
 /// user are let in; everything else is dropped before a byte is read.
-pub(crate) async fn serve_unix(shared: Arc<Shared>, listener: UnixListener) -> anyhow::Result<()> {
+pub(crate) async fn serve_unix(
+    shared: Arc<Shared>,
+    listener: UnixListener,
+    server_uid: Option<u32>,
+) -> anyhow::Result<()> {
     let own_uid = nix::unistd::geteuid().as_raw();
     loop {
         let (socket, _) = match listener.accept().await {
@@ -538,8 +547,9 @@ pub(crate) async fn serve_unix(shared: Arc<Shared>, listener: UnixListener) -> a
                 continue;
             }
         };
-        match socket.peer_cred() {
-            Ok(cred) if cred.uid() == 0 || cred.uid() == own_uid => {}
+        let caller = match socket.peer_cred() {
+            Ok(cred) if cred.uid() == 0 || cred.uid() == own_uid => Caller::Local,
+            Ok(cred) if Some(cred.uid()) == server_uid => Caller::Server,
             Ok(cred) => {
                 warn!("refused unix peer with uid {}", cred.uid());
                 continue;
@@ -548,11 +558,11 @@ pub(crate) async fn serve_unix(shared: Arc<Shared>, listener: UnixListener) -> a
                 warn!("unable to read unix peer credentials: {err}");
                 continue;
             }
-        }
+        };
         let shared = shared.clone();
         let (reader, writer) = socket.compat().split();
         tokio::spawn(async move {
-            _ = handle(shared, Caller::Local, reader, writer)
+            _ = handle(shared, caller, reader, writer)
                 .await
                 .inspect_err(|err| error!("local connection: {err:#}"));
         });
@@ -992,6 +1002,35 @@ mod tests {
                 ..
             }))
         ));
+    }
+
+    #[tokio::test]
+    async fn the_server_can_only_look_at_sessions() {
+        let (_dir, store) = store().await;
+        let get = Request::Session(session::Request::Get(session::Get {
+            correlation_id: CorrelationId::from(1),
+            account_id: AccountId::generate(),
+        }));
+        let response = dispatch(&store, &Caller::Server, get).await;
+        assert!(
+            matches!(response, Response::Session(session::Response::GetAck(_))),
+            "{response:?}"
+        );
+        assert!(!format!("{response:?}").contains("Permission denied"));
+
+        for request in [
+            add_account(2),
+            Request::Admin(admin::Request::List(admin::List {
+                correlation_id: CorrelationId::from(3),
+            })),
+            Request::Session(session::Request::Revoke(session::Revoke {
+                correlation_id: CorrelationId::from(4),
+                session_id: session::SessionId::generate(),
+            })),
+        ] {
+            let message = format!("{:?}", dispatch(&store, &Caller::Server, request).await);
+            assert!(message.contains("Permission denied"), "{message}");
+        }
     }
 
     #[tokio::test]
