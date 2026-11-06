@@ -4,7 +4,6 @@ members = [
   "access-control",
   "api",
   "auth",
-  "cgroups",
   "client",
   "ebpf",
   "ebpf/programs/cgroup-skb-egress",
@@ -20,7 +19,6 @@ default-members = [
   "access-control",
   "api",
   "auth",
-  "cgroups",
   "client",
   "ebpf",
   "proto",
@@ -45,6 +43,10 @@ broto = {
   default-features = false,
   features = ["async"]
 }
+cgroups = {
+  git = "https://github.com/nyanzebra/cgroups.git",
+  branch = "main",
+}
 clap = { version = "4", features = ["derive"] }
 daemon = {
   git = "https://github.com/nyanzebra/daemon.git",
@@ -62,8 +64,6 @@ network-types = "0.2"
 nix = "0.31"
 parking_lot = "0.12"
 portable-pty = "0"
-proc-macro2 = "1"
-quote = "1"
 rand = "0.10"
 rcgen = {
   version = "0.14",
@@ -75,7 +75,6 @@ rustix = { version = "1", features = ["termios"] }
 rustls-pki-types = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-syn = { version = "2", features = ["full"] }
 tempfile = "3"
 termion = "4"
 test-case = "*"
