@@ -193,15 +193,6 @@ impl Store {
         self.cas.paths()
     }
 
-    /// See [`ca::Store::renew_server_cert`].
-    pub(crate) async fn renew_server_cert(
-        &self,
-        within: std::time::Duration,
-        force: bool,
-    ) -> crate::Result<Option<i64>> {
-        self.cas.renew_server_cert(within, force).await
-    }
-
     /// Creates the TLS server certificate for `names` unless one exists.
     pub(crate) async fn ensure_server_cert(&self, names: &[String]) -> crate::Result<bool> {
         self.cas.ensure_server_cert(names).await
@@ -512,13 +503,13 @@ mod tests {
         // a fresh certificate is left alone
         let day = Duration::from_secs(86_400);
         assert_eq!(
-            store.renew_server_cert(30 * day, false).await.unwrap(),
+            store.cas.renew_server_cert(30 * day, false).await.unwrap(),
             None
         );
         assert_eq!(std::fs::read(&key).unwrap(), old_key);
 
         // one that expires within the window is replaced, same names
-        let renewed = store.renew_server_cert(400 * day, false).await.unwrap();
+        let renewed = store.cas.renew_server_cert(400 * day, false).await.unwrap();
         assert!(renewed.is_some());
         assert_ne!(std::fs::read(&key).unwrap(), old_key);
         let after = ServerCertInfo::read(&cert).unwrap();
@@ -531,9 +522,70 @@ mod tests {
         );
 
         // and it can be forced
-        assert!(store.renew_server_cert(day, true).await.unwrap().is_some());
+        assert!(
+            store
+                .cas
+                .renew_server_cert(day, true)
+                .await
+                .unwrap()
+                .is_some()
+        );
         // no leftovers
         assert!(!cert.with_extension("crt.new").exists());
+    }
+
+    #[tokio::test]
+    async fn ashd_gets_a_server_certificate_signed_by_the_root() {
+        use crate::ca::ServerCertInfo;
+
+        let (dir, store) = store().await;
+        let out = dir.path().join("etc-ash");
+        let names = vec!["shell.example.com".to_owned()];
+        let me = (
+            nix::unistd::geteuid().as_raw(),
+            nix::unistd::getegid().as_raw(),
+        );
+
+        store
+            .cas
+            .issue_server_cert(&names, &out, Some(me), false)
+            .await
+            .unwrap();
+        assert_eq!(
+            ServerCertInfo::read(&out.join("server.crt")).unwrap().names,
+            names
+        );
+        assert_eq!(
+            std::fs::read_to_string(out.join("root.crt")).unwrap(),
+            store.root_pem()
+        );
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |f: &str| std::fs::metadata(out.join(f)).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode("server.key"), mode("server.crt")), (0o600, 0o644));
+
+        // existing files are not overwritten by accident
+        let key = std::fs::read(out.join("server.key")).unwrap();
+        assert!(
+            store
+                .cas
+                .issue_server_cert(&names, &out, Some(me), false)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(out.join("server.key")).unwrap(), key);
+        store
+            .cas
+            .issue_server_cert(&names, &out, Some(me), true)
+            .await
+            .unwrap();
+        assert_ne!(std::fs::read(out.join("server.key")).unwrap(), key);
+        assert!(
+            store
+                .cas
+                .issue_server_cert(&[], &out, Some(me), true)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

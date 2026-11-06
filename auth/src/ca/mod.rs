@@ -200,6 +200,34 @@ pub(crate) fn write_new(path: &Path, contents: &[u8], mode: u32) -> std::io::Res
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
+/// Writes `contents` to `path` by way of a new file renamed over it, so a
+/// reader sees the old or the new file, never half of one. With `owner` the
+/// file is handed to that (uid, gid) first, otherwise it keeps the owner of
+/// the file it replaces, if there is one.
+pub(crate) fn replace_file(
+    path: &Path,
+    contents: &[u8],
+    mode: u32,
+    owner: Option<(u32, u32)>,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let owner = owner.or_else(|| {
+        std::fs::metadata(path)
+            .ok()
+            .map(|meta| (meta.uid(), meta.gid()))
+    });
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".new");
+    let tmp = PathBuf::from(tmp);
+    let _ = std::fs::remove_file(&tmp);
+    write_new(&tmp, contents, mode)?;
+    if let Some((uid, gid)) = owner {
+        std::os::unix::fs::chown(&tmp, Some(uid), Some(gid))?;
+    }
+    std::fs::rename(&tmp, path)
+}
+
 impl PermanentCA {
     fn sign(&self, params: CertificateParams) -> crate::Result<CA> {
         self.ca.sign(params)
@@ -402,27 +430,13 @@ impl ServerCert {
     /// are written next to them and renamed), keeping their owner. Used to
     /// renew: a reader sees the old pair or the new one, never half of one.
     pub(crate) async fn replace(&self, paths: &Paths) -> crate::Result<()> {
-        use std::os::unix::fs::MetadataExt as _;
-
         let (cert_path, key_path) = (paths.server_cert(), paths.server_key());
         let (cert, key) = (self.cert_pem.clone(), self.key_pem.clone());
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
             // The key goes first: a key without its certificate is only
             // a failed start, the other way round could serve a bad pair.
-            for (path, contents, mode) in [
-                (&key_path, key.as_bytes(), 0o600),
-                (&cert_path, cert.as_bytes(), 0o644),
-            ] {
-                let owner = std::fs::metadata(path)?;
-                let mut tmp = path.clone().into_os_string();
-                tmp.push(".new");
-                let tmp = PathBuf::from(tmp);
-                let _ = std::fs::remove_file(&tmp);
-                write_new(&tmp, contents, mode)?;
-                std::os::unix::fs::chown(&tmp, Some(owner.uid()), Some(owner.gid()))?;
-                std::fs::rename(&tmp, path)?;
-            }
-            Ok(())
+            replace_file(&key_path, key.as_bytes(), 0o600, None)?;
+            replace_file(&cert_path, cert.as_bytes(), 0o644, None)
         })
         .await
         .map_err(std::io::Error::other)??;

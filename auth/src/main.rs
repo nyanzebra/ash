@@ -95,6 +95,22 @@ enum Args {
         #[arg(long)]
         force: bool,
     },
+    /// Issue the TLS server certificate for `ashd` (signed by the ASH root,
+    /// which is also what clients trust) and write `server.crt`,
+    /// `server.key` and `root.crt` for it. Run again with --force to renew.
+    IssueServerCert {
+        #[arg(long = "server-name", required = true)]
+        server_names: Vec<String>,
+        /// Where `ashd`'s config expects the files.
+        #[arg(long, default_value = "/etc/ash")]
+        out_dir: PathBuf,
+        /// The user that owns the files, the one `ashd` runs as.
+        #[arg(long, default_value = "ash")]
+        owner: String,
+        /// Replace files that exist.
+        #[arg(long)]
+        force: bool,
+    },
     Start {
         /// TLS listener for enrolment and administration.
         #[arg(long, default_value = "0.0.0.0:2223")]
@@ -170,10 +186,33 @@ async fn main() -> anyhow::Result<()> {
         Args::Uninstall => {
             daemon()?.uninstall()?;
         }
+        Args::IssueServerCert {
+            server_names,
+            out_dir,
+            owner,
+            force,
+        } => {
+            let owner = nix::unistd::User::from_name(&owner)?
+                .ok_or_else(|| anyhow::anyhow!("no user '{owner}'"))?;
+            let cas = ca::Store::new(&root).await?;
+            cas.issue_server_cert(
+                &server_names,
+                &out_dir,
+                Some((owner.uid.as_raw(), owner.gid.as_raw())),
+                force,
+            )
+            .await?;
+            println!(
+                "Wrote server.crt, server.key and root.crt to {}. Restart ashd.",
+                out_dir.display()
+            );
+        }
         Args::RenewServerCert { within_days, force } => {
-            let store = Store::new(&db_path, &root).await?;
+            // Only the CA files, not the database: authd holds that open
+            // while it runs, and renewing must work then.
+            let cas = ca::Store::new(&root).await?;
             let within = std::time::Duration::from_secs(within_days * 86_400);
-            match store.renew_server_cert(within, force).await? {
+            match cas.renew_server_cert(within, force).await? {
                 Some(not_after) => {
                     println!(
                         "Issued a new server certificate, valid until {}. Restart authd.",

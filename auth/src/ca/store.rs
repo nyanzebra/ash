@@ -121,6 +121,49 @@ impl Store {
         ))
     }
 
+    /// Issues a TLS server certificate for `names` signed by the root CA and
+    /// writes `server.crt`, `server.key` and `root.crt` into `dir`, the files
+    /// `ashd` is configured with. Existing files are kept unless `force`.
+    /// With `owner` (uid, gid) they belong to that user.
+    pub(crate) async fn issue_server_cert(
+        &self,
+        names: &[String],
+        dir: &Path,
+        owner: Option<(u32, u32)>,
+        force: bool,
+    ) -> crate::Result<()> {
+        if names.is_empty() {
+            return Err(crate::Error::Tls(
+                "at least one server name is needed".into(),
+            ));
+        }
+        let cert = self.root.server_cert(names)?;
+        let root = self.root.cert_pem().to_owned();
+        let dir = dir.to_owned();
+        tokio::task::spawn_blocking(move || -> crate::Result<()> {
+            std::fs::create_dir_all(&dir)?;
+            let files = [
+                ("server.key", cert.key_pem.as_bytes(), 0o600),
+                ("server.crt", cert.cert_pem.as_bytes(), 0o644),
+                ("root.crt", root.as_bytes(), 0o644),
+            ];
+            if !force
+                && let Some((name, _, _)) = files.iter().find(|(n, _, _)| dir.join(n).exists())
+            {
+                return Err(crate::Error::Tls(format!(
+                    "{} already exists, use --force to replace it",
+                    dir.join(name).display()
+                )));
+            }
+            for (name, contents, mode) in files {
+                super::replace_file(&dir.join(name), contents, mode, owner)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(std::io::Error::other)?
+    }
+
     pub(crate) fn get(&self, role: &Role) -> Option<&IntermediateCA> {
         self.roles.get(role)
     }
