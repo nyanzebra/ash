@@ -26,20 +26,15 @@ pub(crate) enum Error {
     #[error("Token clock skew due to: '{0}'")]
     TokenClockSkew(#[from] SystemTimeError),
 
-    #[error("Invalid token: '{0:?}'")]
-    InvalidToken(api::Token),
+    // Deliberately carries no token value, it would end up in logs.
+    #[error("Invalid token")]
+    InvalidToken,
 
     #[error("Invalid role: '{0}'")]
     InvalidRole(api::Role),
 
     #[error("RCGEN: '{0}'")]
     Rcgen(#[from] rcgen::Error),
-
-    #[error("SecretParseError: '{0}'")]
-    SecretParseError(#[from] totp_rs::SecretParseError),
-
-    #[error("Totp: '{0}'")]
-    Totp(#[from] totp_rs::TotpUrlError),
 
     #[error("Deserialize Toml: '{0}'")]
     DeserializeToml(#[from] toml::de::Error),

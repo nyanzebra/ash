@@ -1,7 +1,4 @@
-use std::{
-    collections::{HashMap, HashSet},
-    path::Path,
-};
+use std::{collections::HashMap, path::Path};
 
 use api::{
     AccountId, Cert, PublicKey, Role, Token, Ttl,
@@ -16,7 +13,7 @@ use crate::{
     accounts::Accounts,
     ca::{self},
     sessions::Sessions,
-    tokens::Tokens,
+    tokens::{Grant, Tokens},
     unix_now,
 };
 
@@ -26,8 +23,6 @@ pub(crate) struct Store {
     sessions: Sessions,
     tokens: Tokens,
 
-    active_tokens: HashMap<AccountId, HashSet<Token>>,
-    active_requests: HashMap<Token, (AccountId, Role)>,
     active_certs: HashMap<SessionId, Certificate>,
 }
 
@@ -36,15 +31,13 @@ impl Store {
         let accounts = Accounts::new(db_path)?;
         let cas = ca::Store::new().await?;
         let sessions = Sessions::default();
-        let tokens = Tokens::new()?;
+        let tokens = Tokens::default();
 
         Ok(Self {
             accounts,
             cas,
             sessions,
             tokens,
-            active_tokens: Default::default(),
-            active_requests: Default::default(),
             active_certs: Default::default(),
         })
     }
@@ -72,8 +65,10 @@ impl Store {
         &mut self,
         account_id: AccountId,
     ) -> crate::Result<Vec<SessionId>> {
-        let sessions = self.sessions.remove_all(account_id);
         self.accounts.remove(account_id)?;
+        self.tokens.revoke_account(account_id);
+        let sessions = self.sessions.remove_all(account_id);
+        self.forget_certs(&sessions);
         Ok(sessions)
     }
 
@@ -100,7 +95,11 @@ impl Store {
         roles: &[Role],
     ) -> crate::Result<Vec<SessionId>> {
         self.accounts.remove_roles(account_id, roles)?;
+        for role in roles {
+            self.tokens.revoke_account_role(account_id, role);
+        }
         let sessions = self.sessions.remove_roles(account_id, roles);
+        self.forget_certs(&sessions);
         Ok(sessions)
     }
 }
@@ -116,14 +115,11 @@ impl Store {
         if !self.accounts.get(account_id)?.roles.contains(&role) {
             return Err(crate::Error::AccountNoRole(account_id, role));
         }
-        let token = self.tokens.generate(ttl);
-        self.active_tokens
-            .entry(account_id)
-            .or_default()
-            .insert(token.clone());
-        self.active_requests
-            .insert(token.clone(), (account_id, role));
-        Ok(token)
+        Ok(self.tokens.generate(Grant {
+            account_id,
+            role,
+            ttl,
+        }))
     }
 }
 
@@ -133,20 +129,17 @@ impl Store {
         token: Token,
         public_key: PublicKey,
     ) -> crate::Result<Session> {
-        self.sessions.cleanup(unix_now());
-        // Check active_requests first — before consuming anything
-        let (account_id, role) = self
-            .active_requests
-            .get(&token)
-            .cloned()
-            .ok_or_else(|| Error::InvalidToken(token.clone()))?;
+        let now = unix_now();
+        let expired = self.sessions.cleanup(now);
+        self.forget_certs(&expired);
 
-        // Now consume the token — if this fails the request map entry is still there
-        // so the caller can't retry with a replayed token, but at least we fail cleanly
-        let ttl = self.tokens.verify(&token)?;
-
-        // Remove from active_requests only after both checks pass
-        self.active_requests.remove(&token);
+        // Nothing is consumed until the certificate has been issued, so a
+        // failure here does not burn the token.
+        let Grant {
+            account_id,
+            role,
+            ttl,
+        } = self.tokens.peek(&token)?;
 
         let Some(intermediate) = self.cas.get(&role) else {
             return Err(Error::InvalidRole(role));
@@ -161,8 +154,10 @@ impl Store {
             cert: Cert::from(cert.pem()),
             ttl,
         };
-        self.sessions.add(account_id, session.clone());
+        let replaced = self.sessions.add(account_id, session.clone(), now);
+        self.forget_certs(&replaced);
         self.active_certs.insert(id, cert);
+        self.tokens.consume(&token);
         Ok(session)
     }
 
@@ -171,10 +166,15 @@ impl Store {
     }
 
     pub(crate) fn revoke_session(&mut self, session_id: SessionId) -> crate::Result<()> {
-        if let Some(_cert) = self.active_certs.remove(&session_id) {
-            self.sessions.remove(session_id);
-        }
+        self.active_certs.remove(&session_id);
+        self.sessions.remove(session_id);
         Ok(())
+    }
+
+    fn forget_certs(&mut self, ids: &[SessionId]) {
+        for id in ids {
+            self.active_certs.remove(id);
+        }
     }
 }
 
@@ -185,6 +185,7 @@ impl Store {
 
     pub(crate) async fn remove_role(&mut self, role: &Role) -> crate::Result<Vec<SessionId>> {
         self.cas.remove(role).await;
+        self.tokens.revoke_role(role);
 
         let mut sessions = vec![];
         let account_ids = self.accounts.remove_role_from_accounts(role)?;
@@ -192,6 +193,7 @@ impl Store {
         for account_id in account_ids {
             sessions.extend(self.sessions.remove_role(account_id, role));
         }
+        self.forget_certs(&sessions);
 
         Ok(sessions)
     }

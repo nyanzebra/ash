@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use api::{
-    AccountId, Role, Ttl,
+    AccountId, Role,
     session::{Session, SessionId},
 };
 
@@ -9,124 +9,118 @@ use api::{
 pub(crate) struct Sessions {
     sessions: HashMap<AccountId, HashMap<SessionId, Session>>,
     inverse: HashMap<SessionId, AccountId>,
-    session_cleanup: BTreeMap<Ttl, HashMap<SessionId, AccountId>>,
+    /// Absolute expiry (unix seconds) of every live session.
+    expiry: HashMap<SessionId, u64>,
+    /// Sessions grouped by absolute expiry (unix seconds).
+    session_cleanup: BTreeMap<u64, Vec<SessionId>>,
 }
 
 impl Sessions {
     /// Adds a session for the given account, if a session for a given `Role`
     /// already exists, it is replaced.
-    pub(crate) fn add(&mut self, account_id: AccountId, session: Session) {
-        let session_id = session.id;
-
-        let same_role = self
+    ///
+    /// `now` is the issue time (unix seconds), the session expires at
+    /// `now + session.ttl`.
+    ///
+    /// Returns the ids of the sessions that were replaced.
+    pub(crate) fn add(
+        &mut self,
+        account_id: AccountId,
+        session: Session,
+        now: u64,
+    ) -> Vec<SessionId> {
+        let replaced = self
             .sessions
             .get(&account_id)
-            .is_some_and(|s| s.values().any(|s| s.role == session.role));
-
-        // Remove any existing session with the same role, if one exists.
-        if same_role
-            && let Some(session) = self
-                .sessions
-                .get_mut(&account_id)
-                .unwrap_or_else(|| panic!("account_id not found: {account_id:?}"))
-                .remove(&session_id)
-        {
-            self.session_cleanup
-                .entry(session.ttl)
-                .or_default()
-                .remove(&session_id);
+            .into_iter()
+            .flat_map(|s| s.values())
+            .filter(|s| s.role == session.role)
+            .map(|s| s.id)
+            .collect::<Vec<_>>();
+        for id in &replaced {
+            self.unlink(*id);
         }
 
+        let session_id = session.id;
+        let expires_at = now.saturating_add(u64::from(session.ttl));
+        self.expiry.insert(session_id, expires_at);
         self.session_cleanup
-            .entry(session.ttl)
+            .entry(expires_at)
             .or_default()
-            .insert(session_id, account_id);
+            .push(session_id);
         self.sessions
             .entry(account_id)
             .or_default()
             .insert(session_id, session);
         self.inverse.insert(session_id, account_id);
+        replaced
+    }
+
+    /// Removes a session from every index, returning `true` if it existed.
+    fn unlink(&mut self, session_id: SessionId) -> bool {
+        let Some(account_id) = self.inverse.remove(&session_id) else {
+            return false;
+        };
+
+        if let Some(expires_at) = self.expiry.remove(&session_id)
+            && let Some(ids) = self.session_cleanup.get_mut(&expires_at)
+        {
+            ids.retain(|id| *id != session_id);
+            if ids.is_empty() {
+                self.session_cleanup.remove(&expires_at);
+            }
+        }
+
+        if let Some(sessions) = self.sessions.get_mut(&account_id) {
+            sessions.remove(&session_id);
+            if sessions.is_empty() {
+                self.sessions.remove(&account_id);
+            }
+        }
+        true
     }
 
     /// Removes all sessions for the given account ID, cleaning up the session
     /// cleanup map as well.
     pub(crate) fn remove_all(&mut self, account_id: AccountId) -> Vec<SessionId> {
-        let mut removed = Vec::new();
-        if let Some(sessions) = self.sessions.get_mut(&account_id) {
-            for (session_id, session) in sessions.drain() {
-                if let Some(sessions) = self.session_cleanup.get_mut(&session.ttl) {
-                    sessions.remove(&session_id);
-                }
-                self.inverse.remove(&session_id);
-                removed.push(session_id);
-            }
-            self.sessions.remove(&account_id);
+        let ids = self
+            .sessions
+            .get(&account_id)
+            .into_iter()
+            .flat_map(|s| s.keys().copied())
+            .collect::<Vec<_>>();
+        for id in &ids {
+            self.unlink(*id);
         }
-        removed
+        ids
     }
 
     pub(crate) fn remove_role(&mut self, account_id: AccountId, role: &Role) -> Vec<SessionId> {
-        let mut removed = Vec::new();
-        if let Some(sessions) = self.sessions.get_mut(&account_id) {
-            for (session_id, session) in sessions.iter() {
-                if session.role == *role {
-                    if let Some(sessions) = self.session_cleanup.get_mut(&session.ttl) {
-                        sessions.remove(session_id);
-                    }
-                    removed.push(*session_id);
-                }
-            }
-
-            // Remove the role from the sessions
-            let killed_sessions = sessions
-                .iter()
-                .filter(|(_, session)| session.role == *role)
-                .map(|(session_id, _)| session_id)
-                .collect::<Vec<_>>();
-            for session_id in killed_sessions {
-                self.inverse.remove(session_id);
-            }
-            sessions.retain(|_, session| session.role != *role);
-
-            // Remove the account if there are no more sessions for it
-            if sessions.is_empty() {
-                self.sessions.remove(&account_id);
-            }
+        let ids = self
+            .sessions
+            .get(&account_id)
+            .into_iter()
+            .flat_map(|s| s.values())
+            .filter(|s| s.role == *role)
+            .map(|s| s.id)
+            .collect::<Vec<_>>();
+        for id in &ids {
+            self.unlink(*id);
         }
-        removed
+        ids
     }
 
     pub(crate) fn remove_roles(&mut self, account_id: AccountId, roles: &[Role]) -> Vec<SessionId> {
-        let mut removed = Vec::new();
-        for role in roles {
-            removed.extend(self.remove_role(account_id, role));
-        }
-        removed
+        roles
+            .iter()
+            .flat_map(|role| self.remove_role(account_id, role))
+            .collect()
     }
 
     /// Removes a session by its ID, returning `true` if the session was found
     /// and removed.
     pub(crate) fn remove(&mut self, session_id: SessionId) -> bool {
-        let Some(account_id) = self.inverse.remove(&session_id) else {
-            return false;
-        };
-
-        if let Some(sessions) = self.sessions.get_mut(&account_id) {
-            if let Some(session) = sessions.remove(&session_id) {
-                if let Some(sessions) = self.session_cleanup.get_mut(&session.ttl) {
-                    sessions.remove(&session_id);
-                }
-                // Remove the account if there are no more sessions for it
-                if sessions.is_empty() {
-                    self.sessions.remove(&account_id);
-                }
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        }
+        self.unlink(session_id)
     }
 
     pub(crate) fn get_sessions(&self, account_id: AccountId) -> Option<Vec<Session>> {
@@ -138,32 +132,116 @@ impl Sessions {
     /// Removes all expired sessions from the store. Returns a list of session
     /// IDs that were removed.
     pub(crate) fn cleanup(&mut self, now: u64) -> Vec<SessionId> {
-        let mut removed = Vec::new();
-        for (ttl, sessions) in self.session_cleanup.iter_mut() {
-            if u64::from(*ttl) <= now {
-                for (session_id, account_id) in sessions.drain() {
-                    self.sessions
-                        .get_mut(&account_id)
-                        .and_then(|sessions| sessions.remove(&session_id));
-                    self.inverse.remove(&session_id);
-                    removed.push(session_id);
-                }
-            }
+        let expired = self
+            .session_cleanup
+            .range(..=now)
+            .flat_map(|(_, ids)| ids.iter().copied())
+            .collect::<Vec<_>>();
+        for id in &expired {
+            self.unlink(*id);
         }
-        removed
+        expired
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use api::{Cert, Ttl};
+
     use super::*;
 
+    fn session(id: u128, role: &str, ttl: u64) -> Session {
+        Session {
+            id: SessionId::from(api::Id::from(id)),
+            role: Role::from(role),
+            cert: Cert::from(String::new()),
+            ttl: Ttl::from(ttl),
+        }
+    }
+
+    fn account(id: u128) -> AccountId {
+        AccountId::from(api::Id::from(id))
+    }
+
     #[test]
-    fn test_cleanup() {
+    fn test_cleanup_empty() {
         let mut sessions = Sessions::default();
-        let now = 100;
-        sessions.cleanup(now);
+        assert!(sessions.cleanup(100).is_empty());
         assert!(sessions.sessions.is_empty());
+        assert!(sessions.session_cleanup.is_empty());
+    }
+
+    #[test]
+    fn cleanup_only_removes_expired() {
+        let mut sessions = Sessions::default();
+        sessions.add(account(1), session(1, "a", 10), 100); // expires 110
+        sessions.add(account(1), session(2, "b", 1000), 100); // expires 1100
+
+        assert!(sessions.cleanup(109).is_empty());
+        assert_eq!(sessions.get_sessions(account(1)).unwrap().len(), 2);
+
+        assert_eq!(sessions.cleanup(110), vec![session(1, "a", 10).id]);
+        let left = sessions.get_sessions(account(1)).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].role, Role::from("b"));
+        assert_eq!(sessions.session_cleanup.len(), 1);
+    }
+
+    #[test]
+    fn add_replaces_same_role_session() {
+        let mut sessions = Sessions::default();
+        sessions.add(account(1), session(1, "a", 10), 100);
+        let replaced = sessions.add(account(1), session(2, "a", 10), 100);
+        assert_eq!(replaced, vec![session(1, "a", 10).id]);
+
+        let live = sessions.get_sessions(account(1)).unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].id, session(2, "a", 10).id);
+        assert!(!sessions.inverse.contains_key(&session(1, "a", 10).id));
+        assert!(!sessions.expiry.contains_key(&session(1, "a", 10).id));
+        assert_eq!(sessions.session_cleanup[&110], vec![session(2, "a", 10).id]);
+    }
+
+    #[test]
+    fn add_keeps_other_roles_and_accounts() {
+        let mut sessions = Sessions::default();
+        sessions.add(account(1), session(1, "a", 10), 100);
+        sessions.add(account(1), session(2, "b", 10), 100);
+        sessions.add(account(2), session(3, "a", 10), 100);
+
+        assert_eq!(sessions.get_sessions(account(1)).unwrap().len(), 2);
+        assert_eq!(sessions.get_sessions(account(2)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn remove_role_and_all_clean_every_index() {
+        let mut sessions = Sessions::default();
+        sessions.add(account(1), session(1, "a", 10), 100);
+        sessions.add(account(1), session(2, "b", 10), 100);
+
+        assert_eq!(
+            sessions.remove_role(account(1), &Role::from("a")),
+            vec![session(1, "a", 10).id]
+        );
+        assert_eq!(sessions.inverse.len(), 1);
+        assert_eq!(sessions.expiry.len(), 1);
+
+        assert_eq!(
+            sessions.remove_all(account(1)),
+            vec![session(2, "b", 10).id]
+        );
+        assert!(sessions.sessions.is_empty());
+        assert!(sessions.inverse.is_empty());
+        assert!(sessions.expiry.is_empty());
+        assert!(sessions.session_cleanup.is_empty());
+    }
+
+    #[test]
+    fn remove_by_id() {
+        let mut sessions = Sessions::default();
+        sessions.add(account(1), session(1, "a", 10), 100);
+        assert!(sessions.remove(session(1, "a", 10).id));
+        assert!(!sessions.remove(session(1, "a", 10).id));
         assert!(sessions.session_cleanup.is_empty());
     }
 }

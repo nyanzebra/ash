@@ -27,6 +27,23 @@ use store::Store;
 
 mod tokens;
 
+#[cfg(test)]
+mod test_util {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+
+    fn generator() -> u128 {
+        COUNTER.fetch_add(1, Ordering::SeqCst) as u128
+    }
+
+    /// Ids are unique across the whole test process, tests must not depend on
+    /// their concrete values.
+    pub(crate) fn init_ids() {
+        api::id::tests::init_generator(generator);
+    }
+}
+
 #[derive(Debug, clap::Parser)]
 #[command(version, about = "ASH Daemon - Secure containerized shell server", long_about = None)]
 enum Args {
@@ -154,10 +171,12 @@ where
                         .await
                         .remove_account_roles(account_id, &roles)
                         .map_err(|e| Reason::new(format!("{}", e)));
-                    Response::Role(role::Response::RemoveAck(role::RemoveAck {
-                        correlation_id,
-                        result,
-                    }))
+                    Response::Account(account::Response::RemoveRolesAck(
+                        account::RemoveRolesAck {
+                            correlation_id,
+                            result,
+                        },
+                    ))
                 }
             },
             Request::Role(request) => match request {
@@ -265,13 +284,7 @@ where
 #[cfg(test)]
 mod tests {
 
-    use std::{
-        env::set_current_dir,
-        sync::{
-            Once,
-            atomic::{AtomicU64, Ordering},
-        },
-    };
+    use std::{env::set_current_dir, sync::Once};
 
     use api::{AccountId, CorrelationId, Role, account::Account};
     use tokio::fs::create_dir_all;
@@ -282,7 +295,6 @@ mod tests {
     // The id generator and the process cwd are global, so tests that use
     // `run` must not overlap. Remove once X-02/A-20 make them injectable.
     static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    static COUNTER: AtomicU64 = AtomicU64::new(1);
 
     #[tokio::test]
     async fn accounts_add() -> anyhow::Result<()> {
@@ -297,15 +309,8 @@ mod tests {
         ))];
         let responses = run(&requests).await?;
 
-        assert_eq!(
-            responses,
-            [api::Response::Account(api::account::Response::AddAck(
-                api::account::AddAck {
-                    correlation_id: CorrelationId::from(1),
-                    result: Ok(AccountId::from(1)),
-                },
-            ))]
-        );
+        assert_eq!(responses.len(), 1);
+        add_ack(&responses[0], 1).expect("account must be added");
 
         Ok(())
     }
@@ -330,21 +335,22 @@ mod tests {
         ];
         let responses = run(&requests).await?;
 
-        assert_eq!(
-            responses,
-            [
-                api::Response::Account(api::account::Response::AddAck(api::account::AddAck {
-                    correlation_id: CorrelationId::from(1),
-                    result: Ok(AccountId::from(1)),
-                })),
-                api::Response::Account(api::account::Response::AddAck(api::account::AddAck {
-                    correlation_id: CorrelationId::from(2),
-                    result: Ok(AccountId::from(1)),
-                })),
-            ]
-        );
+        assert_eq!(responses.len(), 2);
+        let first = add_ack(&responses[0], 1).expect("account must be added");
+        let second = add_ack(&responses[1], 2).expect("account must be updated");
+        assert_eq!(first, second, "upsert must keep the account id");
 
         Ok(())
+    }
+
+    fn add_ack(response: &Response, correlation_id: u128) -> Option<AccountId> {
+        match response {
+            api::Response::Account(api::account::Response::AddAck(api::account::AddAck {
+                correlation_id: id,
+                result: Ok(account_id),
+            })) if *id == CorrelationId::from(correlation_id) => Some(*account_id),
+            _ => None,
+        }
     }
 
     async fn run(requests: &[Request]) -> anyhow::Result<Vec<Response>> {
@@ -353,13 +359,7 @@ mod tests {
         });
 
         let _serial = SERIAL.lock().await;
-        COUNTER.store(1, Ordering::SeqCst);
-        fn generator() -> u128 {
-            let val = COUNTER.fetch_add(1, Ordering::SeqCst);
-            val as u128
-        }
-
-        api::id::tests::init_generator(generator);
+        test_util::init_ids();
 
         let temp_dir = tempfile::tempdir()?;
         println!("temp_dir: {:?}", temp_dir.path());

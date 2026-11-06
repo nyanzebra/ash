@@ -26,7 +26,6 @@ time = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true, features = ["io", "compat"] }
 toml = { workspace = true }
-totp-rs = { workspace = true, features = ["gen_secret"] }
 
 [dev-dependencies]
 api = { path = "../api", features = ["tests"] }

@@ -36,7 +36,6 @@ aws-lc-rs = "1.17"
 aya = "0.14"
 aya-ebpf = "0.2"
 aya-log-ebpf = "0.2"
-base32 = "0.5"
 broto = {
   git = "https://github.com/nyanzebra/broto.git",
   branch = "main",
@@ -85,7 +84,6 @@ tokio-rustls = "0"
 tokio-stream = { version = "0.1" }
 tokio-util = { version = "0.7" }
 toml = "1.1"
-totp-rs = "5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = { version = "2", features = ["serde"] }
