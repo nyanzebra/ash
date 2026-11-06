@@ -5,7 +5,7 @@ edition.workspace = true
 repository.workspace = true
 
 [dependencies]
-api = { path = "../api" }
+api = { path = "../api", features = ["x509"] }
 proto = { path = "../proto" }
 
 daemon = { workspace = true }
@@ -17,6 +17,10 @@ clap = { workspace = true }
 fjall = { workspace = true }
 futures-util = { workspace = true }
 log = { workspace = true }
+nix = { workspace = true, features = ["user", "fs"] }
+rustls-pki-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 rcgen = {
   workspace = true,
   default-features = false,
@@ -25,6 +29,7 @@ rcgen = {
 thiserror = { workspace = true }
 time = { workspace = true }
 tokio = { workspace = true }
+tokio-rustls = { workspace = true }
 tokio-util = { workspace = true, features = ["io", "compat"] }
 toml = { workspace = true }
 

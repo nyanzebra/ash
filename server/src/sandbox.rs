@@ -72,8 +72,8 @@ impl Sandbox {
             cgroup,
             role,
             session_id,
-            ingress: ingress,
-            egress: egress,
+            ingress,
+            egress,
         })
     }
 

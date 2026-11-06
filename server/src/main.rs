@@ -133,7 +133,9 @@ mod tests {
     #[test]
     fn bootstrap_config_parses() {
         let daemon = toml::from_str::<toml::Table>(include_str!("../daemon.toml")).unwrap();
-        let content = daemon["bootstrap"]["configs"][0]["content"].as_str().unwrap();
+        let content = daemon["bootstrap"]["configs"][0]["content"]
+            .as_str()
+            .unwrap();
         toml::from_str::<crate::config::ServerConfig>(content)
             .expect("the seeded config must parse");
     }

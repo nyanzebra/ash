@@ -53,7 +53,10 @@ mod tests {
 
     use super::*;
 
-    fn ca(cn: &str, parent: Option<&Issuer<'static, KeyPair>>) -> (Issuer<'static, KeyPair>, Vec<u8>) {
+    fn ca(
+        cn: &str,
+        parent: Option<&Issuer<'static, KeyPair>>,
+    ) -> (Issuer<'static, KeyPair>, Vec<u8>) {
         let mut params = CertificateParams::new(vec![]).unwrap();
         params.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign];

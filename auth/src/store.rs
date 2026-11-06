@@ -1,8 +1,9 @@
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, net::IpAddr, path::Path};
 
 use api::{
-    AccountId, Cert, PublicKey, Role, Token, Ttl,
+    AccountId, AdminId, Cert, PublicKey, Role, Token, Ttl,
     account::Account,
+    admin::AdminInfo,
     session::{Session, SessionId},
 };
 
@@ -11,17 +12,38 @@ use rcgen::Certificate;
 use crate::{
     Error,
     accounts::Accounts,
+    admins::Admins,
     ca::{self},
+    ratelimit::Limiter,
     sessions::Sessions,
-    tokens::{Grant, Tokens},
+    tokens::{Grant, Purpose, Tokens},
     unix_now,
 };
 
+/// Role certificates are never longer lived than this, whatever was asked.
+const MAX_CERT_TTL_SECS: u64 = 24 * 60 * 60;
+/// Administrator certificates are renewed about quarterly.
+const ADMIN_CERT_TTL_SECS: u64 = 90 * 24 * 60 * 60;
+/// The label in `Session.role` of an administrator enrolment.
+pub(crate) const ADMIN_ROLE_LABEL: &str = "admin";
+
+/// `[a-z][a-z0-9_]{0,15}`, the handle ends up in logs and Unix names.
+fn valid_handle(handle: &str) -> bool {
+    let mut chars = handle.chars();
+    handle.len() <= 16
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
 pub(crate) struct Store {
+    // Keeps the database open for the keyspaces below.
+    _db: fjall::Database,
     accounts: Accounts,
+    admins: Admins,
     cas: ca::Store,
     sessions: Sessions,
     tokens: Tokens,
+    limiter: Limiter,
 
     active_certs: HashMap<SessionId, Certificate>,
 }
@@ -33,16 +55,21 @@ impl Store {
         db_path: impl AsRef<Path>,
         ca_root: impl AsRef<Path>,
     ) -> crate::Result<Self> {
-        let accounts = Accounts::new(db_path)?;
+        let db = fjall::Database::builder(db_path).open()?;
+        let accounts = Accounts::new(&db)?;
+        let admins = Admins::new(&db)?;
         let cas = ca::Store::new(ca_root).await?;
         let sessions = Sessions::default();
         let tokens = Tokens::default();
 
         Ok(Self {
+            _db: db,
             accounts,
+            admins,
             cas,
             sessions,
             tokens,
+            limiter: Limiter::default(),
             active_certs: Default::default(),
         })
     }
@@ -121,55 +148,173 @@ impl Store {
         account_id: AccountId,
         role: Role,
         ttl: Ttl,
+        additional_device: bool,
     ) -> crate::Result<Token> {
         ca::validate_role(&role)?;
         // First check if the account has the role
         if !self.accounts.get(account_id)?.roles.contains(&role) {
             return Err(crate::Error::AccountNoRole(account_id, role));
         }
-        Ok(self.tokens.generate(Grant {
-            account_id,
-            role,
-            ttl,
-        }))
+        let ttl = Ttl::from(u64::from(ttl).min(MAX_CERT_TTL_SECS));
+        Ok(self
+            .tokens
+            .generate(Grant::session(account_id, role, ttl, additional_device)))
+    }
+
+    /// A token that enrols a new administrator.
+    pub(crate) fn invite_admin(&mut self, handle: &str) -> crate::Result<Token> {
+        if !valid_handle(handle) {
+            return Err(Error::InvalidHandle);
+        }
+        Ok(self.tokens.generate(Grant::admin(
+            handle.to_owned(),
+            Ttl::from(ADMIN_CERT_TTL_SECS),
+        )))
     }
 }
 
 impl Store {
+    pub(crate) fn root_pem(&self) -> &str {
+        self.cas.root_pem()
+    }
+
+    pub(crate) fn ca_paths(&self) -> &ca::Paths {
+        self.cas.paths()
+    }
+
+    /// Creates the TLS server certificate for `names` unless one exists.
+    pub(crate) async fn ensure_server_cert(&self, names: &[String]) -> crate::Result<bool> {
+        self.cas.ensure_server_cert(names).await
+    }
+
+    pub(crate) fn has_admins(&self) -> crate::Result<bool> {
+        Ok(!self.admins.list()?.is_empty())
+    }
+
+    pub(crate) fn is_admin_active(&self, id: AdminId) -> bool {
+        self.admins.is_active(id, unix_now())
+    }
+
+    pub(crate) fn list_admins(&self) -> crate::Result<Vec<AdminInfo>> {
+        Ok(self
+            .admins
+            .list()?
+            .into_iter()
+            .map(|(id, admin)| AdminInfo {
+                id,
+                handle: admin.handle,
+                not_after: admin.not_after,
+                revoked: admin.revoked,
+            })
+            .collect())
+    }
+
+    /// `force` skips the last-admin guard, only for the local root.
+    pub(crate) fn revoke_admin(&mut self, id: AdminId, force: bool) -> crate::Result<()> {
+        self.admins.revoke(id, unix_now(), force)
+    }
+
+    /// Enrols the very first admin, without a token. Fails once any admin
+    /// exists, later admins come in with `Admin.Invite`.
+    pub(crate) fn bootstrap_admin(
+        &mut self,
+        handle: &str,
+        public_key: &PublicKey,
+    ) -> crate::Result<Session> {
+        if !self.admins.list()?.is_empty() {
+            return Err(Error::PermissionDenied);
+        }
+        self.issue_admin(handle, public_key)
+    }
+
+    fn issue_admin(&mut self, handle: &str, public_key: &PublicKey) -> crate::Result<Session> {
+        if !valid_handle(handle) {
+            return Err(Error::InvalidHandle);
+        }
+        let now = unix_now();
+        let id = AdminId::generate();
+        let ttl = Ttl::from(ADMIN_CERT_TTL_SECS);
+        let issued = self.cas.admin().issue(id, handle, public_key, ttl)?;
+        self.admins
+            .add(id, handle.to_owned(), now + ADMIN_CERT_TTL_SECS)?;
+        Ok(Session {
+            id: SessionId::generate(),
+            role: Role::from(ADMIN_ROLE_LABEL),
+            cert: Cert::from(issued.chain_pem),
+            ttl,
+        })
+    }
+}
+
+impl Store {
+    /// Redeems `token` for a certificate for the CSR in `public_key`.
+    ///
+    /// `source` is the peer address, failed attempts are rate limited per
+    /// source.
     pub(crate) fn create_session(
         &mut self,
         token: Token,
         public_key: PublicKey,
+        source: Option<IpAddr>,
     ) -> crate::Result<Session> {
         let now = unix_now();
+        if let Some(source) = source
+            && !self.limiter.allowed(source, now)
+        {
+            return Err(Error::RateLimited);
+        }
+
+        let result = self.redeem(&token, &public_key, now);
+        match (&result, source) {
+            (Err(Error::InvalidToken), Some(source)) => self.limiter.record_failure(source, now),
+            (Ok(_), Some(source)) => self.limiter.record_success(source),
+            _ => {}
+        }
+        result
+    }
+
+    fn redeem(
+        &mut self,
+        token: &Token,
+        public_key: &PublicKey,
+        now: u64,
+    ) -> crate::Result<Session> {
         let expired = self.sessions.cleanup(now);
         self.forget_certs(&expired);
 
         // Nothing is consumed until the certificate has been issued, so a
         // failure here does not burn the token.
         let Grant {
-            account_id,
-            role,
+            purpose,
             ttl,
-        } = self.tokens.peek(&token)?;
+            additional_device,
+        } = self.tokens.peek(token)?;
 
-        let Some(intermediate) = self.cas.get(&role) else {
-            return Err(Error::InvalidRole(role));
+        let session = match purpose {
+            Purpose::Admin { handle } => self.issue_admin(&handle, public_key)?,
+            Purpose::Session { account_id, role } => {
+                let Some(intermediate) = self.cas.get(&role) else {
+                    return Err(Error::InvalidRole(role));
+                };
+
+                let id = SessionId::generate();
+                let issued = intermediate.session(id, account_id, public_key, ttl)?;
+
+                let session = Session {
+                    id,
+                    role,
+                    cert: Cert::from(issued.chain_pem),
+                    ttl,
+                };
+                let replaced =
+                    self.sessions
+                        .add(account_id, session.clone(), now, additional_device);
+                self.forget_certs(&replaced);
+                self.active_certs.insert(id, issued.cert);
+                session
+            }
         };
-
-        let id = SessionId::generate();
-        let issued = intermediate.session(id, account_id, &public_key, ttl)?;
-
-        let session = Session {
-            id,
-            role,
-            cert: Cert::from(issued.chain_pem),
-            ttl,
-        };
-        let replaced = self.sessions.add(account_id, session.clone(), now);
-        self.forget_certs(&replaced);
-        self.active_certs.insert(id, issued.cert);
-        self.tokens.consume(&token);
+        self.tokens.consume(token);
         Ok(session)
     }
 
@@ -250,18 +395,18 @@ mod tests {
         let (_dir, mut store) = store().await;
         let id = account(&mut store, "a@x.com", &["ro"]).await;
         let token = store
-            .generate_token_for_account(id, Role::from("ro"), Ttl::from(60))
+            .generate_token_for_account(id, Role::from("ro"), Ttl::from(60), false)
             .unwrap();
 
         let bad = PublicKey::from("not a csr".to_owned());
-        assert!(store.create_session(token.clone(), bad).is_err());
+        assert!(store.create_session(token.clone(), bad, None).is_err());
 
-        let session = store.create_session(token.clone(), csr()).unwrap();
+        let session = store.create_session(token.clone(), csr(), None).unwrap();
         assert_eq!(session.role, Role::from("ro"));
 
         // single use
         assert!(matches!(
-            store.create_session(token, csr()),
+            store.create_session(token, csr(), None),
             Err(Error::InvalidToken)
         ));
     }
@@ -271,7 +416,7 @@ mod tests {
         let (_dir, mut store) = store().await;
         let id = account(&mut store, "a@x.com", &["ro"]).await;
         assert!(matches!(
-            store.generate_token_for_account(id, Role::from("rw"), Ttl::from(60)),
+            store.generate_token_for_account(id, Role::from("rw"), Ttl::from(60), false),
             Err(Error::AccountNoRole(..))
         ));
     }
@@ -297,9 +442,9 @@ mod tests {
         let mut ids = vec![];
         for _ in 0..2 {
             let token = store
-                .generate_token_for_account(id, Role::from("ro"), Ttl::from(60))
+                .generate_token_for_account(id, Role::from("ro"), Ttl::from(60), false)
                 .unwrap();
-            ids.push(store.create_session(token, csr()).unwrap().id);
+            ids.push(store.create_session(token, csr(), None).unwrap().id);
         }
         let live = store.get_sessions(id).unwrap();
         assert_eq!(live.len(), 1);
@@ -313,12 +458,12 @@ mod tests {
         let id = account(&mut store, "a@x.com", &["ro", "rw"]).await;
 
         let t_ro = store
-            .generate_token_for_account(id, Role::from("ro"), Ttl::from(60))
+            .generate_token_for_account(id, Role::from("ro"), Ttl::from(60), false)
             .unwrap();
         let t_rw = store
-            .generate_token_for_account(id, Role::from("rw"), Ttl::from(60))
+            .generate_token_for_account(id, Role::from("rw"), Ttl::from(60), false)
             .unwrap();
-        let live = store.create_session(t_rw, csr()).unwrap();
+        let live = store.create_session(t_rw, csr(), None).unwrap();
 
         let killed = store.remove_account_roles(id, &[Role::from("rw")]).unwrap();
         assert_eq!(killed, vec![live.id]);
@@ -327,7 +472,7 @@ mod tests {
 
         // outstanding token for the other role dies with the account
         store.remove_account(id).unwrap();
-        assert!(store.create_session(t_ro, csr()).is_err());
+        assert!(store.create_session(t_ro, csr(), None).is_err());
     }
 
     #[tokio::test]
@@ -337,7 +482,9 @@ mod tests {
         let first = Store::new(dir.path().join("db"), dir.path()).await.unwrap();
         let pem = first.cas.root_pem().to_owned();
         drop(first);
-        let second = Store::new(dir.path().join("db2"), dir.path()).await.unwrap();
+        let second = Store::new(dir.path().join("db2"), dir.path())
+            .await
+            .unwrap();
         assert_eq!(second.cas.root_pem(), pem);
     }
 
@@ -348,7 +495,11 @@ mod tests {
         drop(Store::new(dir.path().join("db"), dir.path()).await.unwrap());
         let key = dir.path().join("var/lib/ash-auth/ca/root.key");
         std::fs::write(&key, "garbage").unwrap();
-        assert!(Store::new(dir.path().join("db2"), dir.path()).await.is_err());
+        assert!(
+            Store::new(dir.path().join("db2"), dir.path())
+                .await
+                .is_err()
+        );
         assert_eq!(std::fs::read_to_string(key).unwrap(), "garbage");
     }
 }

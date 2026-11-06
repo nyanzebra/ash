@@ -2,10 +2,12 @@ use std::{collections::HashMap, path::Path};
 
 use api::Role;
 
-use super::{IntermediateCA, Paths, RootCA, intermediates, validate_role};
+use super::{AdminCA, IntermediateCA, Paths, RootCA, ServerCert, intermediates, validate_role};
 
 pub(crate) struct Store {
+    paths: Paths,
     root: RootCA,
+    admin: AdminCA,
     roles: HashMap<Role, IntermediateCA>,
 }
 
@@ -21,13 +23,27 @@ impl Store {
             let root = RootCA::load(&paths)
                 .await
                 .inspect_err(|err| log::error!("unable to load root CA: {err}"))?;
+            let admin = if paths.admin_key().exists() || paths.admin_cert().exists() {
+                AdminCA::load(&paths)
+                    .await
+                    .inspect_err(|err| log::error!("unable to load admin CA: {err}"))?
+            } else {
+                let admin = root.admin()?;
+                admin.save().await?;
+                admin
+            };
             let roles = intermediates(&paths)
                 .await
                 .inspect_err(|err| log::error!("unable to load intermediate CAs: {err}"))?
                 .into_iter()
                 .map(|ca| (ca.role().clone(), ca))
                 .collect::<HashMap<_, _>>();
-            return Ok(Self { root, roles });
+            return Ok(Self {
+                paths,
+                root,
+                admin,
+                roles,
+            });
         }
 
         log::info!("no root CA found, generating");
@@ -36,8 +52,12 @@ impl Store {
         root.save()
             .await
             .inspect_err(|err| log::error!("unable to save root CA: {err}"))?;
+        let admin = root.admin()?;
+        admin.save().await?;
         Ok(Self {
+            paths,
             root,
+            admin,
             roles: Default::default(),
         })
     }
@@ -54,9 +74,27 @@ impl Store {
         Ok(())
     }
 
-    #[cfg(test)]
     pub(crate) fn root_pem(&self) -> &str {
         self.root.cert_pem()
+    }
+
+    pub(crate) fn admin(&self) -> &AdminCA {
+        &self.admin
+    }
+
+    pub(crate) fn paths(&self) -> &Paths {
+        &self.paths
+    }
+
+    /// Creates the TLS server certificate for `names` unless one exists.
+    /// Returns whether it was created.
+    pub(crate) async fn ensure_server_cert(&self, names: &[String]) -> crate::Result<bool> {
+        if self.paths.server_cert().exists() || self.paths.server_key().exists() {
+            return Ok(false);
+        }
+        let cert: ServerCert = self.root.server_cert(names)?;
+        cert.save(&self.paths).await?;
+        Ok(true)
     }
 
     pub(crate) fn get(&self, role: &Role) -> Option<&IntermediateCA> {

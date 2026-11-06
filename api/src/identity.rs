@@ -47,6 +47,11 @@ pub fn leaf_uris(role: &Role, account_id: AccountId, session_id: SessionId) -> [
     ]
 }
 
+/// The URI SAN of an administrator certificate.
+pub fn admin_uri(admin_id: crate::AdminId) -> String {
+    format!("{URN_ADMIN}{admin_id}")
+}
+
 /// Parses the decimal form that `Display` writes for ids.
 pub fn parse_id(s: &str) -> Option<Id> {
     s.parse::<u128>().ok().map(Id::from)

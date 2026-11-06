@@ -16,8 +16,9 @@ pub(crate) struct Sessions {
 }
 
 impl Sessions {
-    /// Adds a session for the given account, if a session for a given `Role`
-    /// already exists, it is replaced.
+    /// Adds a session for the given account. If a session for the same `Role`
+    /// already exists it is replaced, unless `keep_existing` is set (an
+    /// additional device).
     ///
     /// `now` is the issue time (unix seconds), the session expires at
     /// `now + session.ttl`.
@@ -28,13 +29,14 @@ impl Sessions {
         account_id: AccountId,
         session: Session,
         now: u64,
+        keep_existing: bool,
     ) -> Vec<SessionId> {
         let replaced = self
             .sessions
             .get(&account_id)
             .into_iter()
             .flat_map(|s| s.values())
-            .filter(|s| s.role == session.role)
+            .filter(|s| !keep_existing && s.role == session.role)
             .map(|s| s.id)
             .collect::<Vec<_>>();
         for id in &replaced {
@@ -174,8 +176,8 @@ mod tests {
     #[test]
     fn cleanup_only_removes_expired() {
         let mut sessions = Sessions::default();
-        sessions.add(account(1), session(1, "a", 10), 100); // expires 110
-        sessions.add(account(1), session(2, "b", 1000), 100); // expires 1100
+        sessions.add(account(1), session(1, "a", 10), 100, false); // expires 110
+        sessions.add(account(1), session(2, "b", 1000), 100, false); // expires 1100
 
         assert!(sessions.cleanup(109).is_empty());
         assert_eq!(sessions.get_sessions(account(1)).unwrap().len(), 2);
@@ -190,8 +192,8 @@ mod tests {
     #[test]
     fn add_replaces_same_role_session() {
         let mut sessions = Sessions::default();
-        sessions.add(account(1), session(1, "a", 10), 100);
-        let replaced = sessions.add(account(1), session(2, "a", 10), 100);
+        sessions.add(account(1), session(1, "a", 10), 100, false);
+        let replaced = sessions.add(account(1), session(2, "a", 10), 100, false);
         assert_eq!(replaced, vec![session(1, "a", 10).id]);
 
         let live = sessions.get_sessions(account(1)).unwrap();
@@ -203,11 +205,20 @@ mod tests {
     }
 
     #[test]
+    fn additional_device_keeps_the_existing_session() {
+        let mut sessions = Sessions::default();
+        sessions.add(account(1), session(1, "a", 10), 100, false);
+        let replaced = sessions.add(account(1), session(2, "a", 10), 100, true);
+        assert!(replaced.is_empty());
+        assert_eq!(sessions.get_sessions(account(1)).unwrap().len(), 2);
+    }
+
+    #[test]
     fn add_keeps_other_roles_and_accounts() {
         let mut sessions = Sessions::default();
-        sessions.add(account(1), session(1, "a", 10), 100);
-        sessions.add(account(1), session(2, "b", 10), 100);
-        sessions.add(account(2), session(3, "a", 10), 100);
+        sessions.add(account(1), session(1, "a", 10), 100, false);
+        sessions.add(account(1), session(2, "b", 10), 100, false);
+        sessions.add(account(2), session(3, "a", 10), 100, false);
 
         assert_eq!(sessions.get_sessions(account(1)).unwrap().len(), 2);
         assert_eq!(sessions.get_sessions(account(2)).unwrap().len(), 1);
@@ -216,8 +227,8 @@ mod tests {
     #[test]
     fn remove_role_and_all_clean_every_index() {
         let mut sessions = Sessions::default();
-        sessions.add(account(1), session(1, "a", 10), 100);
-        sessions.add(account(1), session(2, "b", 10), 100);
+        sessions.add(account(1), session(1, "a", 10), 100, false);
+        sessions.add(account(1), session(2, "b", 10), 100, false);
 
         assert_eq!(
             sessions.remove_role(account(1), &Role::from("a")),
@@ -239,7 +250,7 @@ mod tests {
     #[test]
     fn remove_by_id() {
         let mut sessions = Sessions::default();
-        sessions.add(account(1), session(1, "a", 10), 100);
+        sessions.add(account(1), session(1, "a", 10), 100, false);
         assert!(sessions.remove(session(1, "a", 10).id));
         assert!(!sessions.remove(session(1, "a", 10).id));
         assert!(sessions.session_cleanup.is_empty());

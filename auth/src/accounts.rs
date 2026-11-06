@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use api::{AccountId, Id, Role, account::Account};
 
 use crate::Error;
@@ -52,11 +50,13 @@ pub(crate) struct Accounts {
 }
 
 impl Accounts {
-    pub(crate) fn new(db_path: impl AsRef<Path>) -> crate::Result<Self> {
-        let db = fjall::Database::builder(db_path).open()?;
+    pub(crate) fn new(db: &fjall::Database) -> crate::Result<Self> {
         let accounts = db.keyspace("accounts_v2", fjall::KeyspaceCreateOptions::default)?;
 
-        Ok(Self { accounts, db })
+        Ok(Self {
+            accounts,
+            db: db.clone(),
+        })
     }
 
     fn batch(&self, capacity: usize) -> fjall::OwnedWriteBatch {
@@ -189,7 +189,8 @@ mod tests {
     fn accounts() -> (tempfile::TempDir, Accounts) {
         crate::test_util::init_ids();
         let dir = tempfile::tempdir().unwrap();
-        let accounts = Accounts::new(dir.path()).unwrap();
+        let db = fjall::Database::builder(dir.path()).open().unwrap();
+        let accounts = Accounts::new(&db).unwrap();
         (dir, accounts)
     }
 
@@ -201,7 +202,11 @@ mod tests {
     }
 
     fn roles(account: &Account) -> BTreeSet<String> {
-        account.roles.iter().map(|r| r.as_ref().to_owned()).collect()
+        account
+            .roles
+            .iter()
+            .map(|r| r.as_ref().to_owned())
+            .collect()
     }
 
     fn set(roles: &[&str]) -> BTreeSet<String> {
@@ -211,7 +216,9 @@ mod tests {
     #[test]
     fn get_returns_roles_not_email() {
         let (_dir, mut accounts) = accounts();
-        let id = accounts.upsert(account("a@x.com", &["admin", "ro"])).unwrap();
+        let id = accounts
+            .upsert(account("a@x.com", &["admin", "ro"]))
+            .unwrap();
         let got = accounts.get(id).unwrap();
         assert_eq!(got.email, "a@x.com");
         assert_eq!(roles(&got), set(&["admin", "ro"]));
@@ -239,7 +246,9 @@ mod tests {
     #[test]
     fn role_names_that_prefix_each_other() {
         let (_dir, mut accounts) = accounts();
-        let id = accounts.upsert(account("a@x.com", &["ro", "ro:x", "r"])).unwrap();
+        let id = accounts
+            .upsert(account("a@x.com", &["ro", "ro:x", "r"]))
+            .unwrap();
         accounts.remove_roles(id, &[Role::from("ro")]).unwrap();
         assert_eq!(roles(&accounts.get(id).unwrap()), set(&["ro:x", "r"]));
     }
@@ -247,10 +256,15 @@ mod tests {
     #[test]
     fn remove_deletes_everything() {
         let (_dir, mut accounts) = accounts();
-        let id = accounts.upsert(account("a@x.com", &["one", "two"])).unwrap();
+        let id = accounts
+            .upsert(account("a@x.com", &["one", "two"]))
+            .unwrap();
         accounts.remove(id).unwrap();
         assert!(matches!(accounts.get(id), Err(Error::AccountNotFound(_))));
-        assert!(accounts.accounts.iter().next().is_none(), "keys left behind");
+        assert!(
+            accounts.accounts.iter().next().is_none(),
+            "keys left behind"
+        );
 
         // Re-adding the same email must not resurrect the old roles.
         let new = accounts.upsert(account("a@x.com", &["three"])).unwrap();
@@ -265,7 +279,9 @@ mod tests {
         let b = accounts.upsert(account("b@x.com", &["ro"])).unwrap();
         let c = accounts.upsert(account("c@x.com", &["ro2"])).unwrap();
 
-        let affected = accounts.remove_role_from_accounts(&Role::from("ro")).unwrap();
+        let affected = accounts
+            .remove_role_from_accounts(&Role::from("ro"))
+            .unwrap();
         assert_eq!(
             affected.into_iter().collect::<BTreeSet<_>>(),
             [a, b].into_iter().collect::<BTreeSet<_>>()

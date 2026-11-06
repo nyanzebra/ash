@@ -355,7 +355,11 @@ mod tests {
     #[test]
     fn ignores_unrelated_uris() {
         let leaf = Leaf {
-            uris: [session_uris("ro", 7, 9), vec!["https://example.com/x".to_owned()]].concat(),
+            uris: [
+                session_uris("ro", 7, 9),
+                vec!["https://example.com/x".to_owned()],
+            ]
+            .concat(),
             ..Default::default()
         };
         assert!(claims(&role_chain("ro", leaf)).is_ok());

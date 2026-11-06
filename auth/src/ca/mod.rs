@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use api::{AccountId, PublicKey, Role, Ttl, identity, session::SessionId};
+use api::{AccountId, AdminId, PublicKey, Role, Ttl, identity, session::SessionId};
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, CertificateSigningRequestParams,
     DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose,
@@ -66,6 +66,26 @@ impl Paths {
 
     fn root_cert(&self) -> PathBuf {
         self.cert_dir().join("root.crt")
+    }
+
+    fn admin_key(&self) -> PathBuf {
+        self.secret_dir().join("admin.key")
+    }
+
+    fn admin_cert(&self) -> PathBuf {
+        self.cert_dir().join("admin.crt")
+    }
+
+    pub(crate) fn server_key(&self) -> PathBuf {
+        self.secret_dir().join("tls").join("server.key")
+    }
+
+    pub(crate) fn server_cert(&self) -> PathBuf {
+        self.cert_dir().join("server.crt")
+    }
+
+    pub(crate) fn root_cert_path(&self) -> PathBuf {
+        self.root_cert()
     }
 
     fn role_key(&self, role: &str) -> PathBuf {
@@ -143,7 +163,10 @@ impl PermanentCA {
         let cert = self.ca.cert_pem.clone();
         let (key_path, cert_path) = (self.key_path.clone(), self.cert_path.clone());
 
-        for parent in [key_path.parent(), cert_path.parent()].into_iter().flatten() {
+        for parent in [key_path.parent(), cert_path.parent()]
+            .into_iter()
+            .flatten()
+        {
             create_dir_all(parent).await.inspect_err(|err| {
                 log::error!("unable to create parent directory '{parent:?}': {err}")
             })?;
@@ -164,7 +187,7 @@ impl PermanentCA {
 
 /// Creates `path` with `mode` (no window with looser permissions), failing
 /// if it already exists.
-fn write_new(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
+pub(crate) fn write_new(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -263,9 +286,79 @@ impl RootCA {
         })
     }
 
-    #[cfg(test)]
+    pub(crate) fn admin(&self) -> crate::Result<AdminCA> {
+        let mut params = CertificateParams::new(vec![])?;
+        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        params.not_before = OffsetDateTime::now_utc();
+        params.not_after = OffsetDateTime::now_utc() + Duration::days(365 * 5);
+
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, identity::ADMIN_CA_COMMON_NAME);
+        dn.push(DnType::OrganizationName, "ASH");
+        params.distinguished_name = dn;
+
+        let ca = self.ca.sign(params)?;
+        log::info!("admin CA generated (ECDSA P-256)");
+        Ok(AdminCA {
+            ca: PermanentCA {
+                ca,
+                key_path: self.paths.admin_key(),
+                cert_path: self.paths.admin_cert(),
+            },
+        })
+    }
+
+    /// Issues the TLS server certificate for `names` (DNS names or IP
+    /// addresses), valid for a year.
+    pub(crate) fn server_cert(&self, names: &[String]) -> crate::Result<ServerCert> {
+        let mut params = CertificateParams::new(names.to_vec())?;
+        params.is_ca = IsCa::ExplicitNoCa;
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        params.not_before = OffsetDateTime::now_utc();
+        params.not_after = OffsetDateTime::now_utc() + Duration::days(365);
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, "ASH Auth Server");
+        params.distinguished_name = dn;
+
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+        let cert = params.signed_by(&key, &self.ca.ca.issuer)?;
+        Ok(ServerCert {
+            cert_pem: cert.pem(),
+            key_pem: key.serialize_pem(),
+        })
+    }
+
     pub(crate) fn cert_pem(&self) -> &str {
         &self.ca.ca.cert_pem
+    }
+}
+
+/// The TLS identity of the authd listener.
+pub(crate) struct ServerCert {
+    pub(crate) cert_pem: String,
+    pub(crate) key_pem: String,
+}
+
+impl ServerCert {
+    /// Writes the certificate and key below `paths`, never overwriting.
+    pub(crate) async fn save(&self, paths: &Paths) -> crate::Result<()> {
+        let (cert_path, key_path) = (paths.server_cert(), paths.server_key());
+        for parent in [cert_path.parent(), key_path.parent()]
+            .into_iter()
+            .flatten()
+        {
+            create_dir_all(parent).await?;
+        }
+        let (cert, key) = (self.cert_pem.clone(), self.key_pem.clone());
+        tokio::task::spawn_blocking(move || {
+            write_new(&key_path, key.as_bytes(), 0o600)?;
+            write_new(&cert_path, cert.as_bytes(), 0o644)
+        })
+        .await
+        .map_err(std::io::Error::other)??;
+        Ok(())
     }
 }
 
@@ -311,38 +404,92 @@ impl IntermediateCA {
         public_key: &PublicKey,
         ttl: Ttl,
     ) -> crate::Result<Issued> {
-        let mut csr = CertificateSigningRequestParams::from_pem(public_key.as_ref())?;
-        if csr.public_key.algorithm() != &PKCS_ECDSA_P256_SHA256 {
-            return Err(Error::InvalidCsr("key must be ECDSA P-256"));
-        }
+        issue_leaf(
+            &self.ca,
+            public_key,
+            identity::leaf_uris(&self.role, account_id, id),
+            &format!("{id}"),
+            &format!("ASH Role - {}", self.role),
+            ttl,
+        )
+    }
+}
 
-        csr.params.subject_alt_names = identity::leaf_uris(&self.role, account_id, id)
-            .into_iter()
-            .map(|uri| {
-                uri.try_into()
-                    .map(SanType::URI)
-                    .map_err(|_| Error::InvalidCsr("identity is not a valid URI"))
-            })
-            .collect::<crate::Result<_>>()?;
+/// Signs the CSR in `public_key` with `ca`. The identity is carried only in
+/// `uris`; nothing from the CSR other than its (ECDSA P-256) key is trusted.
+fn issue_leaf(
+    ca: &PermanentCA,
+    public_key: &PublicKey,
+    uris: impl IntoIterator<Item = String>,
+    common_name: &str,
+    organization: &str,
+    ttl: Ttl,
+) -> crate::Result<Issued> {
+    let mut csr = CertificateSigningRequestParams::from_pem(public_key.as_ref())?;
+    if csr.public_key.algorithm() != &PKCS_ECDSA_P256_SHA256 {
+        return Err(Error::InvalidCsr("key must be ECDSA P-256"));
+    }
 
-        let mut dn = DistinguishedName::new();
-        dn.push(DnType::CommonName, format!("{id}"));
-        dn.push(
-            DnType::OrganizationName,
-            format!("ASH Role - {}", self.role),
-        );
+    csr.params.subject_alt_names = uris
+        .into_iter()
+        .map(|uri| {
+            uri.try_into()
+                .map(SanType::URI)
+                .map_err(|_| Error::InvalidCsr("identity is not a valid URI"))
+        })
+        .collect::<crate::Result<_>>()?;
 
-        csr.params.distinguished_name = dn;
-        csr.params.is_ca = IsCa::ExplicitNoCa;
-        csr.params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        csr.params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-        csr.params.custom_extensions = vec![];
-        csr.params.not_before = OffsetDateTime::now_utc();
-        csr.params.not_after = OffsetDateTime::now_utc() + Duration::seconds(u64::from(ttl) as i64);
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, common_name);
+    dn.push(DnType::OrganizationName, organization);
 
-        let cert = self.ca.signed_by(csr)?;
-        let chain_pem = format!("{}{}", cert.pem(), self.ca.ca.cert_pem);
-        Ok(Issued { cert, chain_pem })
+    csr.params.distinguished_name = dn;
+    csr.params.is_ca = IsCa::ExplicitNoCa;
+    csr.params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    csr.params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    csr.params.custom_extensions = vec![];
+    csr.params.not_before = OffsetDateTime::now_utc();
+    csr.params.not_after = OffsetDateTime::now_utc() + Duration::seconds(u64::from(ttl) as i64);
+
+    let cert = ca.signed_by(csr)?;
+    let chain_pem = format!("{}{}", cert.pem(), ca.ca.cert_pem);
+    Ok(Issued { cert, chain_pem })
+}
+
+/// The CA that signs administrator certificates. It is separate from the role
+/// CAs, so a session certificate can never act as an admin.
+#[derive(Debug)]
+pub(crate) struct AdminCA {
+    ca: PermanentCA,
+}
+
+impl AdminCA {
+    async fn load(paths: &Paths) -> crate::Result<Self> {
+        Ok(Self {
+            ca: PermanentCA::load(paths.admin_key(), paths.admin_cert()).await?,
+        })
+    }
+
+    pub(crate) async fn save(&self) -> crate::Result<()> {
+        self.ca.save().await
+    }
+
+    /// Issues an administrator certificate, valid for `ttl`.
+    pub(crate) fn issue(
+        &self,
+        id: AdminId,
+        handle: &str,
+        public_key: &PublicKey,
+        ttl: Ttl,
+    ) -> crate::Result<Issued> {
+        issue_leaf(
+            &self.ca,
+            public_key,
+            [identity::admin_uri(id)],
+            handle,
+            "ASH Admin",
+            ttl,
+        )
     }
 }
 
@@ -447,9 +594,15 @@ mod tests {
         assert_eq!(loaded[0].role(), &role);
 
         // Key files are private.
-        let mode = std::fs::metadata(paths.root_key()).unwrap().permissions().mode();
+        let mode = std::fs::metadata(paths.root_key())
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o600);
-        let mode = std::fs::metadata(paths.role_key("read-only")).unwrap().permissions().mode();
+        let mode = std::fs::metadata(paths.role_key("read-only"))
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o600);
 
         // Issue from the reloaded intermediate.
@@ -468,8 +621,11 @@ mod tests {
         let (_, root_cert) = X509Certificate::from_der(&root_der).unwrap();
 
         // chain validates up to the root
-        leaf.verify_signature(Some(inter_cert.public_key())).unwrap();
-        inter_cert.verify_signature(Some(root_cert.public_key())).unwrap();
+        leaf.verify_signature(Some(inter_cert.public_key()))
+            .unwrap();
+        inter_cert
+            .verify_signature(Some(root_cert.public_key()))
+            .unwrap();
         root_cert.verify_signature(None).unwrap();
 
         // identity is in SAN URIs, nothing from the CSR leaked in
@@ -499,7 +655,8 @@ mod tests {
                 .value
                 .client_auth
         );
-        let lifetime = leaf.validity().not_after.timestamp() - leaf.validity().not_before.timestamp();
+        let lifetime =
+            leaf.validity().not_after.timestamp() - leaf.validity().not_before.timestamp();
         assert_eq!(lifetime, 3600);
     }
 
@@ -511,7 +668,12 @@ mod tests {
         let inter = root.intermediate(&Role::from("a")).unwrap();
         let (_key, csr) = csr(&rcgen::PKCS_ED25519);
         let err = inter
-            .session(SessionId::generate(), AccountId::generate(), &csr, Ttl::from(60))
+            .session(
+                SessionId::generate(),
+                AccountId::generate(),
+                &csr,
+                Ttl::from(60),
+            )
             .err()
             .expect("must reject");
         assert!(matches!(err, Error::InvalidCsr(_)), "{err}");

@@ -1,0 +1,756 @@
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
+
+use api::{
+    AdminId, Reason, Request, Response, account, admin,
+    identity::x509::{self, Subject},
+    role, session, token,
+};
+use broto::{Decode as _, Encode as _};
+use futures_util::io::AsyncReadExt as _;
+use log::{error, info, warn};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::{TcpListener, UnixListener},
+    sync::Mutex,
+    time::timeout,
+};
+use tokio_rustls::TlsAcceptor;
+use tokio_util::compat::TokioAsyncReadCompatExt as _;
+#[cfg(test)]
+use tokio_util::compat::TokioAsyncWriteCompatExt as _;
+
+use crate::{Error, store::Store};
+
+/// Who is on the other end of a connection.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Caller {
+    /// No (usable) client certificate. Can only redeem a token.
+    Anonymous { source: Option<IpAddr> },
+    /// Holds an administrator certificate.
+    Admin {
+        id: AdminId,
+        /// The certificate expires then, the connection must not outlive it.
+        not_after: SystemTime,
+    },
+    /// Connected over the local Unix socket as root (break-glass) or as the
+    /// daemon's own user.
+    Local,
+}
+
+impl Caller {
+    fn label(&self) -> String {
+        match self {
+            Caller::Anonymous { source: Some(ip) } => format!("anonymous@{ip}"),
+            Caller::Anonymous { source: None } => "anonymous".to_owned(),
+            Caller::Admin { id, .. } => format!("admin:{id}"),
+            Caller::Local => "local".to_owned(),
+        }
+    }
+}
+
+/// Only redeeming a token needs no credentials, everything else is
+/// administration.
+fn allowed(caller: &Caller, request: &Request) -> bool {
+    match caller {
+        Caller::Admin { .. } | Caller::Local => true,
+        Caller::Anonymous { .. } => matches!(request, Request::Session(session::Request::Auth(_))),
+    }
+}
+
+/// The error response that matches `request`.
+fn fail(request: &Request, reason: Reason) -> Response {
+    match request {
+        Request::Account(request) => Response::Account(match request {
+            account::Request::Add(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                account::Response::AddAck(account::AddAck {
+                    correlation_id,
+                    result,
+                })
+            }
+            account::Request::AddRoles(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                account::Response::AddRolesAck(account::AddRolesAck {
+                    correlation_id,
+                    result,
+                })
+            }
+            account::Request::Get(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                account::Response::GetAck(account::GetAck {
+                    correlation_id,
+                    result,
+                })
+            }
+            account::Request::Remove(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                account::Response::RemoveAck(account::RemoveAck {
+                    correlation_id,
+                    result,
+                })
+            }
+            account::Request::RemoveRoles(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                account::Response::RemoveRolesAck(account::RemoveRolesAck {
+                    correlation_id,
+                    result,
+                })
+            }
+        }),
+        Request::Role(request) => Response::Role(match request {
+            role::Request::Add(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                role::Response::AddAck(role::AddAck {
+                    correlation_id,
+                    result,
+                })
+            }
+            role::Request::Remove(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                role::Response::RemoveAck(role::RemoveAck {
+                    correlation_id,
+                    result,
+                })
+            }
+        }),
+        Request::Session(request) => Response::Session(match request {
+            session::Request::Auth(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                session::Response::AuthAck(session::AuthAck {
+                    correlation_id,
+                    result,
+                })
+            }
+            session::Request::Get(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                session::Response::GetAck(session::GetAck {
+                    correlation_id,
+                    result,
+                })
+            }
+            session::Request::Revoke(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                session::Response::RevokeAck(session::RevokeAck {
+                    correlation_id,
+                    result,
+                })
+            }
+        }),
+        Request::Token(token::Request::Generate(r)) => {
+            let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+            Response::Token(token::Response::GenerateAck(token::GenerateAck {
+                correlation_id,
+                result,
+            }))
+        }
+        Request::Admin(request) => Response::Admin(match request {
+            admin::Request::Invite(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                admin::Response::InviteAck(admin::InviteAck {
+                    correlation_id,
+                    result,
+                })
+            }
+            admin::Request::List(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                admin::Response::ListAck(admin::ListAck {
+                    correlation_id,
+                    result,
+                })
+            }
+            admin::Request::Revoke(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                admin::Response::RevokeAck(admin::RevokeAck {
+                    correlation_id,
+                    result,
+                })
+            }
+        }),
+    }
+}
+
+fn reason(err: Error) -> Reason {
+    Reason::new(err.to_string())
+}
+
+/// A short name for the log, never the content (it may hold tokens).
+fn name(request: &Request) -> &'static str {
+    match request {
+        Request::Account(account::Request::Add(_)) => "Account.Add",
+        Request::Account(account::Request::AddRoles(_)) => "Account.AddRoles",
+        Request::Account(account::Request::Get(_)) => "Account.Get",
+        Request::Account(account::Request::Remove(_)) => "Account.Remove",
+        Request::Account(account::Request::RemoveRoles(_)) => "Account.RemoveRoles",
+        Request::Role(role::Request::Add(_)) => "Role.Add",
+        Request::Role(role::Request::Remove(_)) => "Role.Remove",
+        Request::Session(session::Request::Auth(_)) => "Session.Auth",
+        Request::Session(session::Request::Get(_)) => "Session.Get",
+        Request::Session(session::Request::Revoke(_)) => "Session.Revoke",
+        Request::Token(token::Request::Generate(_)) => "Token.Generate",
+        Request::Admin(admin::Request::Invite(_)) => "Admin.Invite",
+        Request::Admin(admin::Request::List(_)) => "Admin.List",
+        Request::Admin(admin::Request::Revoke(_)) => "Admin.Revoke",
+    }
+}
+
+/// Answers one request.
+pub(crate) async fn dispatch(store: &Mutex<Store>, caller: &Caller, request: Request) -> Response {
+    // The credentials are checked on every request, not only at connect: an
+    // admin revoked (or expired) while connected loses access immediately.
+    if let Caller::Admin { id, not_after } = caller
+        && (SystemTime::now() >= *not_after || !store.lock().await.is_admin_active(*id))
+    {
+        warn!(
+            "{}: {} refused, admin no longer valid",
+            caller.label(),
+            name(&request)
+        );
+        return fail(&request, reason(Error::PermissionDenied));
+    }
+    if !allowed(caller, &request) {
+        warn!("{}: {} refused", caller.label(), name(&request));
+        return fail(&request, reason(Error::PermissionDenied));
+    }
+
+    info!("{}: {}", caller.label(), name(&request));
+    let mut store = store.lock().await;
+    match request {
+        Request::Account(request) => Response::Account(match request {
+            account::Request::Add(account::Add {
+                correlation_id,
+                account,
+            }) => account::Response::AddAck(account::AddAck {
+                correlation_id,
+                result: store.upsert_account(account).await.map_err(reason),
+            }),
+            account::Request::AddRoles(account::AddRoles {
+                correlation_id,
+                account_id,
+                roles,
+            }) => account::Response::AddRolesAck(account::AddRolesAck {
+                correlation_id,
+                result: store
+                    .add_account_roles(account_id, &roles)
+                    .await
+                    .map_err(reason),
+            }),
+            account::Request::Get(account::Get { correlation_id, id }) => {
+                account::Response::GetAck(account::GetAck {
+                    correlation_id,
+                    result: store.get_account(id).map_err(reason),
+                })
+            }
+            account::Request::Remove(account::Remove { correlation_id, id }) => {
+                account::Response::RemoveAck(account::RemoveAck {
+                    correlation_id,
+                    result: store.remove_account(id).map_err(reason),
+                })
+            }
+            account::Request::RemoveRoles(account::RemoveRoles {
+                correlation_id,
+                account_id,
+                roles,
+            }) => account::Response::RemoveRolesAck(account::RemoveRolesAck {
+                correlation_id,
+                result: store
+                    .remove_account_roles(account_id, &roles)
+                    .map_err(reason),
+            }),
+        }),
+        Request::Role(request) => Response::Role(match request {
+            role::Request::Add(role::Add {
+                correlation_id,
+                role,
+                ..
+            }) => role::Response::AddAck(role::AddAck {
+                correlation_id,
+                result: store.add_role(role).await.map_err(reason),
+            }),
+            role::Request::Remove(role::Remove {
+                correlation_id,
+                role,
+            }) => role::Response::RemoveAck(role::RemoveAck {
+                correlation_id,
+                result: store.remove_role(&role).await.map_err(reason),
+            }),
+        }),
+        Request::Session(request) => Response::Session(match request {
+            session::Request::Auth(session::Auth {
+                correlation_id,
+                token,
+                public_key,
+            }) => {
+                let source = match caller {
+                    Caller::Anonymous { source } => *source,
+                    _ => None,
+                };
+                session::Response::AuthAck(session::AuthAck {
+                    correlation_id,
+                    result: store
+                        .create_session(token, public_key, source)
+                        .map_err(reason),
+                })
+            }
+            session::Request::Get(session::Get {
+                correlation_id,
+                account_id,
+            }) => session::Response::GetAck(session::GetAck {
+                correlation_id,
+                result: store
+                    .get_sessions(account_id)
+                    .ok_or(Reason::new("no sessions found".to_owned())),
+            }),
+            session::Request::Revoke(session::Revoke {
+                correlation_id,
+                session_id,
+            }) => session::Response::RevokeAck(session::RevokeAck {
+                correlation_id,
+                result: store.revoke_session(session_id).map_err(reason),
+            }),
+        }),
+        Request::Token(token::Request::Generate(token::Generate {
+            correlation_id,
+            account_id,
+            role,
+            ttl,
+            additional_device,
+        })) => Response::Token(token::Response::GenerateAck(token::GenerateAck {
+            correlation_id,
+            result: store
+                .generate_token_for_account(account_id, role, ttl, additional_device)
+                .map_err(reason),
+        })),
+        Request::Admin(request) => Response::Admin(match request {
+            admin::Request::Invite(admin::Invite {
+                correlation_id,
+                handle,
+            }) => admin::Response::InviteAck(admin::InviteAck {
+                correlation_id,
+                result: store.invite_admin(&handle).map_err(reason),
+            }),
+            admin::Request::List(admin::List { correlation_id }) => {
+                admin::Response::ListAck(admin::ListAck {
+                    correlation_id,
+                    result: store.list_admins().map_err(reason),
+                })
+            }
+            admin::Request::Revoke(admin::Revoke { correlation_id, id }) => {
+                // Only the local root can remove the last admin.
+                let force = matches!(caller, Caller::Local);
+                admin::Response::RevokeAck(admin::RevokeAck {
+                    correlation_id,
+                    result: store.revoke_admin(id, force).map_err(reason),
+                })
+            }
+        }),
+    }
+}
+
+/// Anonymous peers that say nothing are dropped after this long.
+const ANONYMOUS_IDLE: Duration = Duration::from_secs(60);
+
+pub(crate) async fn handle<R, W>(
+    store: Arc<Mutex<Store>>,
+    caller: Caller,
+    mut reader: R,
+    mut writer: W,
+) -> anyhow::Result<()>
+where
+    R: broto::AsyncRead + Unpin + Send + 'static,
+    W: broto::AsyncWrite + Unpin + Send + 'static,
+{
+    loop {
+        let decoded = proto::Request::decode(&mut reader);
+        let request = match caller {
+            Caller::Anonymous { .. } => timeout(ANONYMOUS_IDLE, decoded)
+                .await
+                .map_err(|_| anyhow::anyhow!("idle"))?,
+            _ => decoded.await,
+        };
+        let request = match request {
+            Ok(request) => request,
+            Err(broto::Error::IO(err)) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
+                info!("{}: connection terminated", caller.label());
+                return Ok(());
+            }
+            Err(err) => anyhow::bail!("{}", err),
+        };
+
+        let response = dispatch(&store, &caller, Request::from(request)).await;
+        proto::Response::from(response).encode(&mut writer).await?;
+    }
+}
+
+/// Serves the local Unix socket. Only root (break-glass) and the daemon's own
+/// user are let in; everything else is dropped before a byte is read.
+pub(crate) async fn serve_unix(
+    store: Arc<Mutex<Store>>,
+    listener: UnixListener,
+) -> anyhow::Result<()> {
+    let own_uid = nix::unistd::geteuid().as_raw();
+    loop {
+        let (socket, _) = match listener.accept().await {
+            Ok(conn) => conn,
+            Err(err) => {
+                error!("unix accept failed: {err}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        match socket.peer_cred() {
+            Ok(cred) if cred.uid() == 0 || cred.uid() == own_uid => {}
+            Ok(cred) => {
+                warn!("refused unix peer with uid {}", cred.uid());
+                continue;
+            }
+            Err(err) => {
+                warn!("unable to read unix peer credentials: {err}");
+                continue;
+            }
+        }
+        let store = store.clone();
+        let (reader, writer) = socket.compat().split();
+        tokio::spawn(async move {
+            _ = handle(store, Caller::Local, reader, writer)
+                .await
+                .inspect_err(|err| error!("local connection: {err:#}"));
+        });
+    }
+}
+
+/// A client that does not finish the TLS handshake in this time is dropped.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Determines the caller from the (already chain-verified) client chain.
+///
+/// Anything that is not a valid admin certificate is anonymous, it may still
+/// redeem a token (for example re-enrolling with an expired session cert).
+fn caller_from_chain<C: AsRef<[u8]>>(chain: Option<&[C]>, source: IpAddr) -> Caller {
+    let anonymous = Caller::Anonymous {
+        source: Some(source),
+    };
+    let Some(chain) = chain else {
+        return anonymous;
+    };
+    match x509::claims(chain) {
+        Ok(claims) => match claims.subject {
+            Subject::Admin { admin_id } => Caller::Admin {
+                id: admin_id,
+                not_after: claims.not_after,
+            },
+            Subject::Session { .. } => anonymous,
+        },
+        Err(_) => anonymous,
+    }
+}
+
+/// Serves the TLS listener: enrolment (no client certificate) and
+/// administration (admin certificate).
+pub(crate) async fn serve_tls(
+    store: Arc<Mutex<Store>>,
+    listener: TcpListener,
+    acceptor: TlsAcceptor,
+) -> anyhow::Result<()> {
+    loop {
+        let (stream, peer): (_, SocketAddr) = match listener.accept().await {
+            Ok(conn) => conn,
+            Err(err) => {
+                error!("accept failed: {err}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let (store, acceptor) = (store.clone(), acceptor.clone());
+        tokio::spawn(async move {
+            let result: anyhow::Result<()> = async {
+                let stream = timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await??;
+                let caller = caller_from_chain(stream.get_ref().1.peer_certificates(), peer.ip());
+                let (reader, writer) = serve_split(stream);
+                handle(store, caller, reader, writer).await
+            }
+            .await;
+            if let Err(err) = result {
+                warn!("{peer}: {err:#}");
+            }
+        });
+    }
+}
+
+fn serve_split<S>(
+    stream: S,
+) -> (
+    impl broto::AsyncRead + Unpin + Send + 'static,
+    impl broto::AsyncWrite + Unpin + Send + 'static,
+)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    use futures_util::io::AsyncReadExt as _;
+    stream.compat().split()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Once;
+
+    use api::{AccountId, CorrelationId, PublicKey, Role, account::Account};
+    use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
+
+    use super::*;
+    use crate::test_util::init_ids;
+
+    static LOG_INIT: Once = Once::new();
+
+    fn csr() -> PublicKey {
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let csr = CertificateParams::new(vec![])
+            .unwrap()
+            .serialize_request(&key)
+            .unwrap();
+        PublicKey::from(csr.pem().unwrap())
+    }
+
+    async fn store() -> (tempfile::TempDir, Arc<Mutex<Store>>) {
+        LOG_INIT.call_once(|| {
+            env_logger::init();
+        });
+        init_ids();
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("db"), dir.path()).await.unwrap();
+        (dir, Arc::new(Mutex::new(store)))
+    }
+
+    fn add_account(n: u128) -> Request {
+        Request::Account(account::Request::Add(account::Add {
+            correlation_id: CorrelationId::from(n),
+            account: Account {
+                email: "cats@gmail.com".to_string(),
+                roles: vec![Role::from("admin")],
+            },
+        }))
+    }
+
+    fn add_ack(response: &Response, correlation_id: u128) -> Option<AccountId> {
+        match response {
+            Response::Account(account::Response::AddAck(account::AddAck {
+                correlation_id: id,
+                result: Ok(account_id),
+            })) if *id == CorrelationId::from(correlation_id) => Some(*account_id),
+            _ => None,
+        }
+    }
+
+    fn denied(response: &Response) -> bool {
+        matches!(
+            response,
+            Response::Account(account::Response::AddAck(account::AddAck { result: Err(r), .. }))
+                if r.as_ref() == "Permission denied"
+        )
+    }
+
+    #[test]
+    fn daemon_toml_parses() {
+        crate::daemon().expect("daemon.toml must match the `daemon` crate schema");
+    }
+
+    #[tokio::test]
+    async fn accounts_add_and_update_over_the_wire() -> anyhow::Result<()> {
+        let (_dir, store) = store().await;
+
+        let (request_reader, request_writer) = tokio::io::duplex(1024);
+        let (response_reader, response_writer) = tokio::io::duplex(1024);
+        let (request_reader, mut request_writer) =
+            (request_reader.compat(), request_writer.compat_write());
+        let mut response_reader = response_reader.compat();
+        let response_writer = response_writer.compat_write();
+
+        tokio::spawn(async move {
+            for request in [add_account(1), add_account(2)] {
+                _ = proto::Request::from(request)
+                    .encode(&mut request_writer)
+                    .await;
+            }
+        });
+        tokio::spawn(async move {
+            _ = handle(store, Caller::Local, request_reader, response_writer).await;
+        });
+
+        let mut responses = vec![];
+        while let Ok(response) = proto::Response::decode(&mut response_reader).await {
+            responses.push(Response::from(response));
+        }
+
+        assert_eq!(responses.len(), 2);
+        let first = add_ack(&responses[0], 1).expect("account must be added");
+        let second = add_ack(&responses[1], 2).expect("account must be updated");
+        assert_eq!(first, second, "upsert must keep the account id");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn anonymous_callers_can_only_redeem_tokens() {
+        let (_dir, store) = store().await;
+        let anonymous = Caller::Anonymous { source: None };
+
+        assert!(denied(&dispatch(&store, &anonymous, add_account(1)).await));
+
+        for request in [
+            Request::Admin(admin::Request::List(admin::List {
+                correlation_id: CorrelationId::from(2),
+            })),
+            Request::Admin(admin::Request::Invite(admin::Invite {
+                correlation_id: CorrelationId::from(3),
+                handle: "mallory".into(),
+            })),
+            Request::Session(session::Request::Revoke(session::Revoke {
+                correlation_id: CorrelationId::from(4),
+                session_id: session::SessionId::generate(),
+            })),
+        ] {
+            let response = dispatch(&store, &anonymous, request).await;
+            let message = format!("{response:?}");
+            assert!(message.contains("Permission denied"), "{message}");
+        }
+
+        // Redeeming is allowed to try, and fails on its own merits.
+        let response = dispatch(
+            &store,
+            &anonymous,
+            Request::Session(session::Request::Auth(session::Auth {
+                correlation_id: CorrelationId::from(5),
+                token: api::Token::from("nope".to_owned()),
+                public_key: csr(),
+            })),
+        )
+        .await;
+        let message = format!("{response:?}");
+        assert!(message.contains("Invalid token"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn admin_enrolment_and_revocation() {
+        let (_dir, store) = store().await;
+        let local = Caller::Local;
+
+        // first admin: bootstrapped, a second bootstrap is refused
+        let first = store.lock().await.bootstrap_admin("alice", &csr()).unwrap();
+        assert!(store.lock().await.bootstrap_admin("eve", &csr()).is_err());
+        assert_eq!(first.role, Role::from("admin"));
+
+        let admins = store.lock().await.list_admins().unwrap();
+        assert_eq!(admins.len(), 1);
+        let alice = admins[0].id;
+        let alice_caller = Caller::Admin {
+            id: alice,
+            not_after: SystemTime::now() + Duration::from_secs(60),
+        };
+
+        // alice can invite carol, carol redeems the invite anonymously
+        let Response::Admin(admin::Response::InviteAck(admin::InviteAck {
+            result: Ok(token), ..
+        })) = dispatch(
+            &store,
+            &alice_caller,
+            Request::Admin(admin::Request::Invite(admin::Invite {
+                correlation_id: CorrelationId::from(1),
+                handle: "carol".into(),
+            })),
+        )
+        .await
+        else {
+            panic!("invite must succeed");
+        };
+        let redeemed = dispatch(
+            &store,
+            &Caller::Anonymous { source: None },
+            Request::Session(session::Request::Auth(session::Auth {
+                correlation_id: CorrelationId::from(2),
+                token: token.clone(),
+                public_key: csr(),
+            })),
+        )
+        .await;
+        assert!(matches!(
+            redeemed,
+            Response::Session(session::Response::AuthAck(session::AuthAck {
+                result: Ok(_),
+                ..
+            }))
+        ));
+        assert_eq!(store.lock().await.list_admins().unwrap().len(), 2);
+
+        // an invite is single use
+        let again = dispatch(
+            &store,
+            &Caller::Anonymous { source: None },
+            Request::Session(session::Request::Auth(session::Auth {
+                correlation_id: CorrelationId::from(3),
+                token,
+                public_key: csr(),
+            })),
+        )
+        .await;
+        assert!(format!("{again:?}").contains("Invalid token"));
+
+        // alice revokes carol, then she is the last admin and can not go
+        let carol = store
+            .lock()
+            .await
+            .list_admins()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.handle == "carol")
+            .unwrap()
+            .id;
+        let revoke = |id, n| {
+            Request::Admin(admin::Request::Revoke(admin::Revoke {
+                correlation_id: CorrelationId::from(n),
+                id,
+            }))
+        };
+        let ok = dispatch(&store, &alice_caller, revoke(carol, 4)).await;
+        assert!(matches!(
+            ok,
+            Response::Admin(admin::Response::RevokeAck(admin::RevokeAck {
+                result: Ok(()),
+                ..
+            }))
+        ));
+        let last = dispatch(&store, &alice_caller, revoke(alice, 5)).await;
+        assert!(
+            format!("{last:?}").contains("last active admin"),
+            "{last:?}"
+        );
+
+        // break glass works
+        let forced = dispatch(&store, &local, revoke(alice, 6)).await;
+        assert!(matches!(
+            forced,
+            Response::Admin(admin::Response::RevokeAck(admin::RevokeAck {
+                result: Ok(()),
+                ..
+            }))
+        ));
+
+        // a revoked admin loses access on its open connection
+        assert!(denied(
+            &dispatch(&store, &alice_caller, add_account(7)).await
+        ));
+    }
+
+    #[tokio::test]
+    async fn expired_admin_connection_is_refused() {
+        let (_dir, store) = store().await;
+        store.lock().await.bootstrap_admin("alice", &csr()).unwrap();
+        let id = store.lock().await.list_admins().unwrap()[0].id;
+        let caller = Caller::Admin {
+            id,
+            not_after: SystemTime::now() - Duration::from_secs(1),
+        };
+        assert!(denied(&dispatch(&store, &caller, add_account(1)).await));
+    }
+}

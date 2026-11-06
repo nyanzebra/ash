@@ -20,6 +20,30 @@ pub(crate) enum Error {
     #[error("Token clock skew due to: '{0}'")]
     TokenClockSkew(#[from] SystemTimeError),
 
+    #[error("Admin('{0}') not found")]
+    AdminNotFound(api::AdminId),
+
+    #[error("The last active admin can not be revoked")]
+    LastAdmin,
+
+    #[error("Stored data is corrupt: {0}")]
+    Corrupt(&'static str),
+
+    #[error("Too many failed attempts, try again later")]
+    RateLimited,
+
+    #[error("TLS configuration: {0}")]
+    Tls(String),
+
+    #[error("Bootstrap: {0}")]
+    Bootstrap(&'static str),
+
+    #[error("Permission denied")]
+    PermissionDenied,
+
+    #[error("Invalid admin handle")]
+    InvalidHandle,
+
     // Deliberately carries no token value, it would end up in logs.
     #[error("Invalid token")]
     InvalidToken,

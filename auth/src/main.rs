@@ -1,28 +1,30 @@
 use std::{
+    net::SocketAddr,
+    path::PathBuf,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use api::{Reason, Request, Response, account, role, session, token};
-use daemon::Daemon;
-
-use broto::{Decode as _, Encode as _};
 use clap::Parser as _;
-use futures_util::io::AsyncReadExt as _;
-use log::{error, warn};
-use tokio::{net::UnixListener, sync::Mutex};
-use tokio_util::compat::TokioAsyncReadCompatExt as _;
-#[cfg(test)]
-use tokio_util::compat::TokioAsyncWriteCompatExt as _;
+use daemon::Daemon;
+use tokio::{
+    net::{TcpListener, UnixListener},
+    sync::Mutex,
+};
 
 mod accounts;
+mod admins;
+mod bootstrap;
 mod ca;
 
 mod error;
 use error::{Error, Result};
 
+mod ratelimit;
+mod service;
 mod sessions;
 mod store;
+mod tls;
 use store::Store;
 
 mod tokens;
@@ -45,44 +47,138 @@ mod test_util {
 }
 
 #[derive(Debug, clap::Parser)]
-#[command(version, about = "ASH Daemon - Secure containerized shell server", long_about = None)]
+#[command(version, about = "ASH auth daemon: accounts, roles, tokens and certificates", long_about = None)]
 enum Args {
-    Install,
+    /// Installs the service (needs root), creates the CAs, the TLS server
+    /// certificate and the first administrator.
+    Install {
+        /// DNS name or IP address clients reach this server by. Repeatable.
+        #[arg(long = "server-name", required = true)]
+        server_names: Vec<String>,
+        /// Handle of the first administrator.
+        #[arg(long, default_value = "admin")]
+        admin_handle: String,
+        /// Where the first administrator's key and certificate are written.
+        #[arg(long, default_value = "/etc/ash-auth/admin")]
+        admin_dir: PathBuf,
+    },
     Uninstall,
-    Start,
+    Start {
+        /// TLS listener for enrolment and administration.
+        #[arg(long, default_value = "0.0.0.0:2223")]
+        listen: SocketAddr,
+        /// Unix socket for the local root and `ashd`.
+        #[arg(long, default_value = "/run/ash-auth/authd.sock")]
+        socket: PathBuf,
+    },
 }
+
+const ROOT: &str = "/";
+const DB_PATH: &str = "/var/lib/ash-auth/.fjall_data";
+const USER: &str = "ash-auth";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     match Args::parse() {
-        Args::Install => {
+        Args::Install {
+            server_names,
+            admin_handle,
+            admin_dir,
+        } => {
             daemon()?.install()?;
+            match bootstrap::run(
+                ROOT.as_ref(),
+                DB_PATH.as_ref(),
+                &server_names,
+                &admin_handle,
+                &admin_dir,
+            )
+            .await
+            {
+                Ok(done) => {
+                    // The service runs as its own user and owns its state.
+                    for dir in [
+                        "/var/lib/ash-auth",
+                        "/etc/ash-auth/certs",
+                        "/etc/ash-auth/server.crt",
+                    ] {
+                        chown_recursive(dir.as_ref(), USER)?;
+                    }
+                    println!("Admin credentials written to {}", done.admin_dir.display());
+                    println!("Root CA SHA-256 fingerprint:\n  {}", done.root_fingerprint);
+                    println!(
+                        "Copy admin.crt, admin.key and root.crt to the admin machine, then delete them here."
+                    );
+                }
+                Err(err @ Error::Bootstrap(_)) => {
+                    println!("Skipping bootstrap: {err}");
+                }
+                Err(err) => return Err(err.into()),
+            }
         }
         Args::Uninstall => {
             daemon()?.uninstall()?;
         }
-        Args::Start => {
-            let store = Arc::new(Mutex::new(
-                Store::new("/var/lib/ash-auth/.fjall_data", "/").await?,
-            ));
+        Args::Start { listen, socket } => {
+            let store = Arc::new(Mutex::new(Store::new(DB_PATH, ROOT).await?));
+            let acceptor = tls::acceptor(store.lock().await.ca_paths())?;
 
-            let listener = UnixListener::bind("/run/ash-auth/authd.sock")?;
+            let tcp = TcpListener::bind(listen).await?;
+            let unix = bind_unix(&socket)?;
+            log::info!("listening on {listen} and {}", socket.display());
 
-            loop {
-                let store = store.clone();
-                let (socket, _peer_addr) = listener.accept().await?;
-                let (reader, writer) = socket.compat().split();
-                tokio::spawn(async move {
-                    _ = handle(store, reader, writer)
-                        .await
-                        .inspect_err(|err| error!("'{err:?}'"));
-                });
+            tokio::select! {
+                res = service::serve_tls(store.clone(), tcp, acceptor) => res?,
+                res = service::serve_unix(store, unix) => res?,
+                _ = tokio::signal::ctrl_c() => log::info!("shutting down"),
             }
         }
     }
 
     Ok(())
+}
+
+/// Binds the Unix socket, replacing a stale socket from a previous run but
+/// nothing else.
+fn bind_unix(path: &std::path::Path) -> anyhow::Result<UnixListener> {
+    use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_socket() => std::fs::remove_file(path)?,
+        Ok(_) => anyhow::bail!("{} exists and is not a socket", path.display()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    let listener = UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
+    Ok(listener)
+}
+
+fn chown_recursive(path: &std::path::Path, user: &str) -> anyhow::Result<()> {
+    use nix::unistd::{User, chown};
+
+    let user = User::from_name(user)?.ok_or_else(|| anyhow::anyhow!("no user '{user}'"))?;
+    fn walk(
+        path: &std::path::Path,
+        uid: nix::unistd::Uid,
+        gid: nix::unistd::Gid,
+    ) -> anyhow::Result<()> {
+        if !path.exists() {
+            return Ok(());
+        }
+        chown(path, Some(uid), Some(gid))?;
+        if path.is_dir() {
+            for entry in std::fs::read_dir(path)? {
+                walk(&entry?.path(), uid, gid)?;
+            }
+        }
+        Ok(())
+    }
+    walk(path, user.uid, user.gid)
 }
 
 fn daemon() -> anyhow::Result<Daemon> {
@@ -94,319 +190,4 @@ pub(crate) fn unix_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .expect("time moved backwards")
         .as_secs()
-}
-
-async fn handle<R, W>(store: Arc<Mutex<Store>>, mut reader: R, mut writer: W) -> anyhow::Result<()>
-where
-    R: broto::AsyncRead + Unpin + Send + 'static,
-    W: broto::AsyncWrite + Unpin + Send + 'static,
-{
-    loop {
-        let request = match proto::Request::decode(&mut reader).await {
-            Ok(request) => request,
-            Err(broto::Error::IO(err)) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
-                warn!("connection terminated");
-                return Ok(());
-            }
-            Err(err) => anyhow::bail!("{}", err),
-        };
-        let response = match Request::from(request) {
-            Request::Account(request) => match request {
-                account::Request::Add(account::Add {
-                    correlation_id,
-                    account,
-                }) => {
-                    let result = store
-                        .lock()
-                        .await
-                        .upsert_account(account)
-                        .await
-                        .map_err(|e| Reason::new(format!("{}", e)));
-                    Response::Account(account::Response::AddAck(account::AddAck {
-                        correlation_id,
-                        result,
-                    }))
-                }
-                account::Request::AddRoles(account::AddRoles {
-                    correlation_id,
-                    account_id,
-                    roles,
-                }) => {
-                    let result = store
-                        .lock()
-                        .await
-                        .add_account_roles(account_id, &roles)
-                        .await
-                        .map_err(|e| Reason::new(format!("{}", e)));
-                    Response::Account(account::Response::AddRolesAck(account::AddRolesAck {
-                        correlation_id,
-                        result,
-                    }))
-                }
-                account::Request::Get(account::Get { correlation_id, id }) => {
-                    let result = store
-                        .lock()
-                        .await
-                        .get_account(id)
-                        .map_err(|e| Reason::new(format!("{}", e)));
-                    Response::Account(account::Response::GetAck(account::GetAck {
-                        correlation_id,
-                        result,
-                    }))
-                }
-                account::Request::Remove(account::Remove { correlation_id, id }) => {
-                    let result = store
-                        .lock()
-                        .await
-                        .remove_account(id)
-                        .map_err(|e| Reason::new(format!("{}", e)));
-                    Response::Account(account::Response::RemoveAck(account::RemoveAck {
-                        correlation_id,
-                        result,
-                    }))
-                }
-                account::Request::RemoveRoles(account::RemoveRoles {
-                    correlation_id,
-                    account_id,
-                    roles,
-                }) => {
-                    let result = store
-                        .lock()
-                        .await
-                        .remove_account_roles(account_id, &roles)
-                        .map_err(|e| Reason::new(format!("{}", e)));
-                    Response::Account(account::Response::RemoveRolesAck(
-                        account::RemoveRolesAck {
-                            correlation_id,
-                            result,
-                        },
-                    ))
-                }
-            },
-            Request::Role(request) => match request {
-                role::Request::Add(role::Add {
-                    correlation_id,
-                    role,
-                    ..
-                }) => {
-                    let result = store
-                        .lock()
-                        .await
-                        .add_role(role)
-                        .await
-                        .map_err(|e| Reason::new(format!("{}", e)));
-                    Response::Role(role::Response::AddAck(role::AddAck {
-                        correlation_id,
-                        result,
-                    }))
-                }
-                role::Request::Remove(role::Remove {
-                    correlation_id,
-                    role,
-                }) => {
-                    let result = store
-                        .lock()
-                        .await
-                        .remove_role(&role)
-                        .await
-                        .map_err(|e| Reason::new(format!("{}", e)));
-                    Response::Role(role::Response::RemoveAck(role::RemoveAck {
-                        correlation_id,
-                        result,
-                    }))
-                }
-            },
-            Request::Session(request) => match request {
-                session::Request::Auth(session::Auth {
-                    correlation_id,
-                    token,
-                    public_key,
-                }) => {
-                    let result = store
-                        .lock()
-                        .await
-                        .create_session(token, public_key)
-                        .map_err(|e| Reason::new(format!("{}", e)));
-                    Response::Session(session::Response::AuthAck(session::AuthAck {
-                        correlation_id,
-                        result,
-                    }))
-                }
-                session::Request::Get(session::Get {
-                    correlation_id,
-                    account_id,
-                }) => {
-                    let result = store
-                        .lock()
-                        .await
-                        .get_sessions(account_id)
-                        .ok_or(Reason::new("no sessions found".to_owned()));
-                    Response::Session(session::Response::GetAck(session::GetAck {
-                        correlation_id,
-                        result,
-                    }))
-                }
-                session::Request::Revoke(session::Revoke {
-                    correlation_id,
-                    session_id,
-                }) => {
-                    let result = store
-                        .lock()
-                        .await
-                        .revoke_session(session_id)
-                        .map_err(|e| Reason::new(format!("{}", e)));
-                    Response::Session(session::Response::RevokeAck(session::RevokeAck {
-                        correlation_id,
-                        result,
-                    }))
-                }
-            },
-            Request::Token(request) => match request {
-                token::Request::Generate(token::Generate {
-                    correlation_id,
-                    account_id,
-                    role,
-                    ttl,
-                }) => {
-                    let result = store
-                        .lock()
-                        .await
-                        .generate_token_for_account(account_id, role, ttl)
-                        .map_err(|e| Reason::new(format!("{}", e)));
-                    Response::Token(token::Response::GenerateAck(token::GenerateAck {
-                        correlation_id,
-                        result,
-                    }))
-                }
-            },
-        };
-
-        proto::Response::from(response).encode(&mut writer).await?;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-
-    use std::sync::Once;
-
-    use api::{AccountId, CorrelationId, Role, account::Account};
-
-    use super::*;
-
-    static LOG_INIT: Once = Once::new();
-
-    #[test]
-    fn daemon_toml_parses() {
-        daemon().expect("daemon.toml must match the `daemon` crate schema");
-    }
-
-    #[tokio::test]
-    async fn accounts_add() -> anyhow::Result<()> {
-        let requests = vec![Request::Account(api::account::Request::Add(
-            api::account::Add {
-                correlation_id: CorrelationId::from(1),
-                account: Account {
-                    email: "cats@gmail.com".to_string(),
-                    roles: vec![Role::from("admin")],
-                },
-            },
-        ))];
-        let responses = run(&requests).await?;
-
-        assert_eq!(responses.len(), 1);
-        add_ack(&responses[0], 1).expect("account must be added");
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn accounts_update() -> anyhow::Result<()> {
-        let requests = vec![
-            Request::Account(api::account::Request::Add(api::account::Add {
-                correlation_id: CorrelationId::from(1),
-                account: Account {
-                    email: "cats@gmail.com".to_string(),
-                    roles: vec![Role::from("admin")],
-                },
-            })),
-            Request::Account(api::account::Request::Add(api::account::Add {
-                correlation_id: CorrelationId::from(2),
-                account: Account {
-                    email: "cats@gmail.com".to_string(),
-                    roles: vec![Role::from("admin"), Role::from("test")],
-                },
-            })),
-        ];
-        let responses = run(&requests).await?;
-
-        assert_eq!(responses.len(), 2);
-        let first = add_ack(&responses[0], 1).expect("account must be added");
-        let second = add_ack(&responses[1], 2).expect("account must be updated");
-        assert_eq!(first, second, "upsert must keep the account id");
-
-        Ok(())
-    }
-
-    fn add_ack(response: &Response, correlation_id: u128) -> Option<AccountId> {
-        match response {
-            api::Response::Account(api::account::Response::AddAck(api::account::AddAck {
-                correlation_id: id,
-                result: Ok(account_id),
-            })) if *id == CorrelationId::from(correlation_id) => Some(*account_id),
-            _ => None,
-        }
-    }
-
-    async fn run(requests: &[Request]) -> anyhow::Result<Vec<Response>> {
-        LOG_INIT.call_once(|| {
-            env_logger::init();
-        });
-
-        test_util::init_ids();
-
-        let temp_dir = tempfile::tempdir()?;
-        println!("temp_dir: {:?}", temp_dir.path());
-
-        let store = Arc::new(Mutex::new(Store::new(temp_dir.path().join("db"), temp_dir.path()).await?));
-        println!("store created");
-        let (request_reader, request_writer) = tokio::io::duplex(1024);
-        let (response_reader, response_writer) = tokio::io::duplex(1024);
-        let (request_reader, mut request_writer) =
-            (request_reader.compat(), request_writer.compat_write());
-        let mut response_reader = response_reader.compat();
-        let response_writer = response_writer.compat_write();
-
-        {
-            let requests = requests.to_vec();
-            tokio::spawn(async move {
-                for request in requests {
-                    _ = proto::Request::from(request)
-                        .encode(&mut request_writer)
-                        .await
-                        .inspect_err(|err| error!("'{err:?}'"));
-                }
-            });
-        }
-
-        println!("requests queued");
-
-        {
-            tokio::spawn(async move {
-                // Expect a broken pipe since we just terminate the
-                // stream.
-                _ = handle(store, request_reader, response_writer)
-                    .await
-                    .inspect_err(|err| error!("'{err:?}'"));
-            });
-        }
-
-        println!("waiting for responses");
-        let mut responses = vec![];
-        while let Ok(response) = proto::Response::decode(&mut response_reader).await {
-            responses.push(api::Response::from(response));
-        }
-
-        Ok(responses)
-    }
 }

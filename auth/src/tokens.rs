@@ -15,13 +15,42 @@ fn hash(token: &Token) -> TokenHash {
     d.as_ref().try_into().expect("sha256 is 32 bytes")
 }
 
+/// What a token can be redeemed for.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Purpose {
+    /// A certificate for an account acting in a role.
+    Session { account_id: AccountId, role: Role },
+    /// An administrator certificate.
+    Admin { handle: String },
+}
+
 /// What a token entitles its bearer to.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Grant {
-    pub(crate) account_id: AccountId,
-    pub(crate) role: Role,
+    pub(crate) purpose: Purpose,
     /// Lifetime of the session certificate issued for this token.
     pub(crate) ttl: Ttl,
+    /// Keep the account's other certificate for this role instead of
+    /// superseding it, so a second device can be enrolled.
+    pub(crate) additional_device: bool,
+}
+
+impl Grant {
+    pub(crate) fn session(account_id: AccountId, role: Role, ttl: Ttl, additional: bool) -> Self {
+        Self {
+            purpose: Purpose::Session { account_id, role },
+            ttl,
+            additional_device: additional,
+        }
+    }
+
+    pub(crate) fn admin(handle: String, ttl: Ttl) -> Self {
+        Self {
+            purpose: Purpose::Admin { handle },
+            ttl,
+            additional_device: false,
+        }
+    }
 }
 
 struct Entry {
@@ -83,20 +112,26 @@ impl Tokens {
 
     /// Revokes all outstanding tokens for the account.
     pub(crate) fn revoke_account(&mut self, account_id: AccountId) {
-        self.tokens.retain(|_, e| e.grant.account_id != account_id);
+        self.tokens.retain(|_, e| {
+            !matches!(&e.grant.purpose, Purpose::Session { account_id: a, .. } if *a == account_id)
+        });
         self.prune_expire_map();
     }
 
     /// Revokes all outstanding tokens for the `role` of the account.
     pub(crate) fn revoke_account_role(&mut self, account_id: AccountId, role: &Role) {
-        self.tokens
-            .retain(|_, e| !(e.grant.account_id == account_id && e.grant.role == *role));
+        self.tokens.retain(|_, e| {
+            !matches!(&e.grant.purpose,
+                Purpose::Session { account_id: a, role: r } if *a == account_id && r == role)
+        });
         self.prune_expire_map();
     }
 
     /// Revokes all outstanding tokens for `role`.
     pub(crate) fn revoke_role(&mut self, role: &Role) {
-        self.tokens.retain(|_, e| e.grant.role != *role);
+        self.tokens.retain(
+            |_, e| !matches!(&e.grant.purpose, Purpose::Session { role: r, .. } if r == role),
+        );
         self.prune_expire_map();
     }
 
@@ -138,11 +173,16 @@ mod tests {
 
     fn grant(account: u128, role: &str) -> Grant {
         init_ids();
-        Grant {
-            account_id: AccountId::from(api::Id::from(account)),
-            role: Role::from(role),
-            ttl: Ttl::from(60),
-        }
+        Grant::session(
+            AccountId::from(api::Id::from(account)),
+            Role::from(role),
+            Ttl::from(60),
+            false,
+        )
+    }
+
+    fn account(n: u128) -> AccountId {
+        AccountId::from(api::Id::from(n))
     }
 
     #[test]
@@ -180,6 +220,15 @@ mod tests {
     }
 
     #[test]
+    fn revoking_accounts_and_roles_leaves_admin_tokens() {
+        let mut tokens = Tokens::default();
+        let admin = tokens.generate_at(Grant::admin("carol".into(), Ttl::from(60)), 100);
+        tokens.revoke_account(account(1));
+        tokens.revoke_role(&Role::from("a"));
+        assert!(tokens.peek_at(&admin, 100).is_ok());
+    }
+
+    #[test]
     fn stores_only_hashes() {
         let mut tokens = Tokens::default();
         let token = tokens.generate_at(grant(1, "a"), 100);
@@ -198,7 +247,7 @@ mod tests {
         let b = tokens.generate_at(grant(1, "b"), 100);
         let c = tokens.generate_at(grant(2, "a"), 100);
 
-        tokens.revoke_account_role(grant(1, "a").account_id, &Role::from("a"));
+        tokens.revoke_account_role(account(1), &Role::from("a"));
         assert!(tokens.peek_at(&a, 100).is_err());
         assert!(tokens.peek_at(&b, 100).is_ok());
         assert!(tokens.peek_at(&c, 100).is_ok());
@@ -206,7 +255,7 @@ mod tests {
         tokens.revoke_role(&Role::from("a"));
         assert!(tokens.peek_at(&c, 100).is_err());
 
-        tokens.revoke_account(grant(1, "b").account_id);
+        tokens.revoke_account(account(1));
         assert!(tokens.peek_at(&b, 100).is_err());
         assert!(tokens.tokens.is_empty());
         assert!(tokens.expire_map.is_empty());
