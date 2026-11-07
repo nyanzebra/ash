@@ -46,3 +46,15 @@ jobs:
 
       - name: Test (ebpf config only)
         run: cargo test -p ebpf --lib config::
+
+  # The privileged end-to-end suite (e2e/README.md): real users, cgroups, eBPF
+  # and ACLs inside a --privileged container. Never run yet, so a failure does
+  # not block anything until it has been seen passing once; then drop
+  # continue-on-error.
+  e2e:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: End-to-end tests
+        run: e2e/run.sh full

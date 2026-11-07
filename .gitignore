@@ -31,3 +31,6 @@ target
 # Local environment
 .env
 .direnv/
+
+# Python bytecode (e2e suite)
+__pycache__/

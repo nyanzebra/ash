@@ -7,6 +7,11 @@ real. Use a **throw-away VM** (not a shared machine and not a container):
 `ash-priv` creates users and changes ACLs. Cgroup v2 and a kernel with
 `CONFIG_CGROUP_BPF` are needed.
 
+The table in section 3 is automated by the Docker suite in `e2e/` (`e2e/run.sh`,
+see `e2e/README.md`); use this file when that fails and you need to look by hand,
+or to try it on a real VM, which the container does not replace (no systemd units,
+no `install`).
+
 Everything below is expected to work, none of it has been seen working. When a
 step fails, the failing command and the `ash-priv` log are what is needed.
 

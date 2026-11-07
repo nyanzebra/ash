@@ -64,6 +64,14 @@ def wait_for(pred, timeout: float, what: str, step: float = 0.1):
         time.sleep(step)
 
 
+def audit_events(path) -> list[dict]:
+    import json
+
+    return [
+        json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()
+    ]
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -407,15 +415,19 @@ class Stack:
     def alive(self, name: str) -> bool:
         return all(p.poll() is None for n, p in self.procs if n == name)
 
-    def stop_daemon(self, name: str, timeout: float = 10.0) -> None:
+    def stop_daemon(self, name: str, timeout: float = 10.0) -> int | None:
+        """SIGTERM, then SIGKILL after `timeout`. Returns the exit status, or
+        None if it had to be killed (or was not running)."""
+        status = None
         for n, proc in list(self.procs):
             if n == name and proc.poll() is None:
                 proc.send_signal(signal.SIGTERM)
                 try:
-                    proc.wait(timeout)
+                    status = proc.wait(timeout)
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
+        return status
 
     # -- bring up / down
     def start(self) -> None:
