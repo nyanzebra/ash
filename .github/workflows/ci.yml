@@ -45,7 +45,7 @@ jobs:
         run: cargo test --workspace --exclude ebpf --exclude access-control
 
       - name: Test (ebpf config only)
-        run: cargo test -p ebpf --lib config::
+        run: cargo test -p ebpf --lib -- config
 
   # The privileged end-to-end suite (e2e/README.md): real users, cgroups, eBPF
   # and ACLs inside a --privileged container. Never run yet, so a failure does

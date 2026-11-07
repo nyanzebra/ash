@@ -33,7 +33,7 @@ impl From<nix::Error> for Error {
 pub mod filters;
 
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
-const CONTROLLERS: &str = "+cpu +memory +pids +io +cpuset";
+const CONTROLLERS: [&str; 5] = ["cpu", "memory", "pids", "io", "cpuset"];
 
 /// Creates the cgroup all sessions live under and enables the controllers in
 /// its *parent*, without which the limit files of the session cgroups do not
@@ -46,9 +46,34 @@ pub fn cgroup_bootstrap() {
         return;
     }
     for dir in [base, ash.as_path()] {
-        let file = dir.join("cgroup.subtree_control");
-        if let Err(err) = std::fs::write(&file, CONTROLLERS) {
-            log::warn!("unable to enable controllers in {}: {err}", file.display());
+        enable_controllers(dir);
+    }
+}
+
+/// Enables the controllers in `dir`'s children, one write each: the kernel
+/// rejects the whole write when one controller is not available to `dir`, and
+/// a missing `cpuset` should not take `pids` and `memory` with it.
+fn enable_controllers(dir: &std::path::Path) {
+    let file = dir.join("cgroup.subtree_control");
+    for controller in CONTROLLERS {
+        if let Err(err) = std::fs::write(&file, format!("+{controller}")) {
+            log::warn!("unable to enable {controller} in {}: {err}", file.display());
         }
+    }
+}
+
+#[cfg(test)]
+mod cgroup_tests {
+    use super::*;
+
+    #[test]
+    fn controllers_are_enabled_one_write_each() {
+        // A plain file stands in for cgroup.subtree_control: the last write
+        // wins, and none of them may be a list.
+        let dir = tempfile::tempdir().unwrap();
+        enable_controllers(dir.path());
+        let content = std::fs::read_to_string(dir.path().join("cgroup.subtree_control")).unwrap();
+        assert_eq!(content, "+cpuset");
+        assert!(!content.contains(' '));
     }
 }
