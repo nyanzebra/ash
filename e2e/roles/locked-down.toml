@@ -1,0 +1,18 @@
+# Whitelist: nothing but the listed addresses, and a deny entry still wins.
+# No ACL rules, so /srv/data stays closed to this role.
+role = "locked-down"
+shell = "/bin/sh"
+
+[acl]
+rules = []
+
+[cgroup]
+
+[ebpf.network]
+mode = "whitelist"
+allowed_addresses = [
+  { ip = "127.0.0.1", port = "9990-9995" },
+]
+denied_addresses = [
+  { ip = "127.0.0.1", port = "9992" },
+]

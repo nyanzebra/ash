@@ -1,0 +1,8 @@
+target
+.git
+.github
+.devcontainer
+e2e/out
+**/*.key
+certs
+test-certs

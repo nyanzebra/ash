@@ -1,0 +1,24 @@
+role = "read-only"
+shell = "/bin/sh"
+
+[acl]
+rules = [
+  { path = "/srv/data", permissions = [
+    { Group = { name = "ashr-read-only", flags = 0, perms = "r-x" } }
+  ] },
+]
+
+# Limits the tests can read back and run into.
+[cgroup.pids]
+max = 50
+
+[cgroup.memory]
+max = "256M"
+
+[ebpf.network]
+mode = "blacklist"
+denied_addresses = [
+  { ip = "127.0.0.1", port = "9999" },
+  { ip = "127.0.0.1", port = "9998" },
+  { ip = "127.0.0.1", port = "7000-7010" },
+]
