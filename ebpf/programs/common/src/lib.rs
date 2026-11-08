@@ -3,7 +3,7 @@
 
 use core::net::{Ipv4Addr, Ipv6Addr};
 
-use aya_ebpf::{EbpfContext, macros::map, maps::HashMap};
+use aya_ebpf::{EbpfContext, helpers::bpf_skb_load_bytes, macros::map, maps::HashMap};
 use aya_log_ebpf::{debug, warn};
 
 /// Sentinel `cgroup_id` used for rules that aren't scoped to any particular
@@ -71,6 +71,20 @@ static BLOCKED_OUT_IPV6: HashMap<Ipv6Key, [u16; 2]> = HashMap::with_max_entries(
 
 #[map]
 static BLOCKED_IN_IPV6: HashMap<Ipv6Key, [u16; 2]> = HashMap::with_max_entries(4096, 0);
+
+/// Reads exactly `N` bytes of the packet at `offset`, or fails.
+///
+/// `SkBuffContext::load_bytes` clamps the length to what the packet has, so
+/// the verifier sees a length that may be 0 and rejects the program
+/// ("invalid zero-sized read"). A constant length passes, and a packet that is
+/// too short makes the helper fail instead of leaving the rest zeroed.
+#[inline(always)]
+pub fn load_exact<C: EbpfContext, const N: usize>(ctx: &C, offset: u32) -> Result<[u8; N], i64> {
+    let mut buffer = [0u8; N];
+    let ret =
+        unsafe { bpf_skb_load_bytes(ctx.as_ptr(), offset, buffer.as_mut_ptr().cast(), N as u32) };
+    if ret == 0 { Ok(buffer) } else { Err(ret) }
+}
 
 /// Whether `cgroup_id` drops what no rule allows.
 #[inline(always)]

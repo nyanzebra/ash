@@ -9,7 +9,7 @@ use aya_ebpf::{
     programs::SkBuffContext,
 };
 use aya_log_ebpf::error;
-use common::{default_denies, firewall_should_block_ipv4, firewall_should_block_ipv6};
+use common::{default_denies, firewall_should_block_ipv4, firewall_should_block_ipv6, load_exact};
 use network_types::ip::{Ipv4Hdr, Ipv6Hdr};
 
 const TCP: u8 = 6;
@@ -36,8 +36,7 @@ fn ports(ctx: &SkBuffContext, protocol: u8, offset: usize) -> Result<(u16, u16),
         return Ok((0, 0));
     }
     // Source and destination port come first in both headers.
-    let mut buffer = [0u8; 4];
-    ctx.load_bytes(offset, &mut buffer)?;
+    let buffer = load_exact::<_, 4>(ctx, offset as u32)?;
     Ok((
         u16::from_be_bytes([buffer[0], buffer[1]]),
         u16::from_be_bytes([buffer[2], buffer[3]]),
@@ -47,16 +46,14 @@ fn ports(ctx: &SkBuffContext, protocol: u8, offset: usize) -> Result<(u16, u16),
 fn try_firewall(ctx: &SkBuffContext) -> Result<u32, i64> {
     // NOTE: cgroup_skb hooks see the packet starting at the IP header, there
     // is no Ethernet header here (unlike XDP, which sees the full frame).
-    let mut version_byte = [0u8; 1];
-    ctx.load_bytes(0, &mut version_byte)?;
+    let version_byte = load_exact::<_, 1>(ctx, 0)?;
     let ip_version = version_byte[0] >> 4;
 
     let cgroup_id = unsafe { bpf_skb_cgroup_id(ctx.as_ptr() as *mut _) };
 
     match ip_version {
         4 => {
-            let mut buffer = [0; Ipv4Hdr::LEN];
-            ctx.load_bytes(0, &mut buffer)?;
+            let buffer = load_exact::<_, { Ipv4Hdr::LEN }>(ctx, 0)?;
             let ipv4_header: *const Ipv4Hdr = buffer.as_ptr() as *const Ipv4Hdr;
             let source_address = unsafe { (*ipv4_header).src_addr() };
             let destination_address = unsafe { (*ipv4_header).dst_addr() };
@@ -82,8 +79,7 @@ fn try_firewall(ctx: &SkBuffContext) -> Result<u32, i64> {
             }
         }
         6 => {
-            let mut buffer = [0; Ipv6Hdr::LEN];
-            ctx.load_bytes(0, &mut buffer)?;
+            let buffer = load_exact::<_, { Ipv6Hdr::LEN }>(ctx, 0)?;
             let ipv6_header: *const Ipv6Hdr = buffer.as_ptr() as *const Ipv6Hdr;
             let source_address = unsafe { (*ipv6_header).src_addr() };
             let destination_address = unsafe { (*ipv6_header).dst_addr() };
