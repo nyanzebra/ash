@@ -636,7 +636,7 @@ dependencies = [
 [[package]]
 name = "cgroups"
 version = "0.1.0"
-source = "git+https://github.com/nyanzebra/cgroups.git?rev=e55d20406eed89a004faa8689419dfc5baf9ca84#e55d20406eed89a004faa8689419dfc5baf9ca84"
+source = "git+https://github.com/nyanzebra/cgroups.git?rev=3367cfca8c8b52df1f022e4ec283c141f3b4fad8#3367cfca8c8b52df1f022e4ec283c141f3b4fad8"
 dependencies = [
  "libc",
  "log",
