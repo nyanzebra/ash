@@ -116,7 +116,18 @@ fn unlock_args(name: &str) -> Vec<String> {
         .to_vec()
 }
 
-/// The pids whose real or effective uid is `uid`.
+/// Whether a `/proc/<pid>/status` belongs to a live process of `uid`, by real
+/// or effective uid. Zombies are skipped: they can not run anything and only
+/// their parent can remove them, so waiting for them would never end.
+fn is_live_process_of(status: &str, uid: u32) -> bool {
+    let field = |name: &str| status.lines().find_map(|l| l.strip_prefix(name));
+    if field("State:").is_some_and(|s| s.trim_start().starts_with(['Z', 'X'])) {
+        return false;
+    }
+    field("Uid:").is_some_and(|ids| ids.split_whitespace().take(2).any(|v| v.parse() == Ok(uid)))
+}
+
+/// The pids of the live processes whose real or effective uid is `uid`.
 fn pids_of(uid: u32) -> Vec<i32> {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return vec![];
@@ -125,16 +136,8 @@ fn pids_of(uid: u32) -> Vec<i32> {
         .flatten()
         .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
         .filter(|pid| {
-            let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
-                return false;
-            };
-            let Some(line) = status.lines().find(|l| l.starts_with("Uid:")) else {
-                return false;
-            };
-            line.split_whitespace()
-                .skip(1)
-                .take(2)
-                .any(|v| v.parse() == Ok(uid))
+            std::fs::read_to_string(format!("/proc/{pid}/status"))
+                .is_ok_and(|status| is_live_process_of(&status, uid))
         })
         .collect()
 }
@@ -225,6 +228,17 @@ fn remove_home(home: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::is_live_process_of;
+
+    #[test]
+    fn zombies_do_not_count_as_processes_of_a_user() {
+        let live = "Name:\tsleep\nState:\tS (sleeping)\nUid:\t500000\t500000\t500000\t500000\n";
+        let zombie = "Name:\tsleep\nState:\tZ (zombie)\nUid:\t500000\t500000\t500000\t500000\n";
+        assert!(is_live_process_of(live, 500000));
+        assert!(!is_live_process_of(zombie, 500000));
+        assert!(!is_live_process_of(live, 500001));
+    }
+
     use super::*;
 
     fn policy(base: &Path) -> Policy {

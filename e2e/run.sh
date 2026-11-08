@@ -30,6 +30,6 @@ docker build -f e2e/Dockerfile -t ash-e2e .
 # --privileged: ash-priv creates users, cgroups, eBPF programs and ACLs.
 # -v /srv: a volume, so /srv is on a disk file system with POSIX ACL support
 # for the ACL tests (Docker Desktop's tmpfs has none: EOPNOTSUPP).
-exec docker run --rm --privileged -v /srv \
+exec docker run --rm --init --privileged -v /srv \
 	-e E2E_SKIP_NETWORK -e E2E_STRACE -e RUST_LOG \
 	ash-e2e --mode full "$@"

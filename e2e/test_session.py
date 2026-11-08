@@ -147,8 +147,9 @@ class SessionTests(Base):
             self.assertRegex(path, r"^/ash/ash-")
             cg = CGROUP / path.lstrip("/")
             self.assertEqual((cg / "pids.max").read_text().strip(), "50")
+            # the cgroups crate reads "256M" as decimal megabytes
             self.assertEqual(
-                (cg / "memory.max").read_text().strip(), str(256 * 1024 * 1024)
+                (cg / "memory.max").read_text().strip(), str(256 * 1000 * 1000)
             )
             # ...and the limit is enforced, which proves the shell joined the
             # cgroup before it ran.
