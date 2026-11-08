@@ -20,6 +20,9 @@ pub enum Error {
 
     #[error("eBPF Map does not exist: {0}")]
     EbpfMapNotFound(String),
+
+    #[error("an address can have at most {0} port ranges in one policy")]
+    TooManyRanges(usize),
 }
 
 /// An error and its causes. aya keeps the errno of a failed syscall as the
