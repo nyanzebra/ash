@@ -52,7 +52,7 @@ broto = {
 }
 cgroups = {
   git = "https://github.com/nyanzebra/cgroups.git",
-  rev = "6f009e84c03686291e40dfd41cbf8daa778998fe",
+  rev = "430870375688ff89434e26d4cd7d7240113eacab",
 }
 clap = { version = "4", features = ["derive"] }
 daemon = {
