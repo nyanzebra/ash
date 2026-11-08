@@ -203,7 +203,7 @@ impl CgroupSkbIngress {
         let link = self.program()?.attach(
             &cgroup_file,
             CgroupSkbAttachType::Ingress,
-            CgroupAttachMode::AllowMultiple,
+            CgroupAttachMode::Single,
         )?;
 
         self.cgroups
@@ -281,7 +281,7 @@ impl CgroupSkbEgress {
         let link = self.program()?.attach(
             &cgroup_file,
             CgroupSkbAttachType::Egress,
-            CgroupAttachMode::AllowMultiple,
+            CgroupAttachMode::Single,
         )?;
 
         self.cgroups

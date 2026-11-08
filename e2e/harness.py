@@ -550,6 +550,44 @@ class Stack:
         shutil.chown(self.clients_dir, "tester", "tester")
 
     @staticmethod
+    def _probe_cgroup_writes() -> str:
+        """Tries the writes a role's cgroup limits need, in a scratch cgroup,
+        and says which one the kernel refuses (the cgroups crate does not name
+        the file in its error)."""
+        probe = Path("/sys/fs/cgroup/ash/_probe")
+        lines = []
+        try:
+            probe.mkdir(exist_ok=True)
+            for name, value in [
+                ("cgroup.controllers", None),
+                ("pids.max", "50"),
+                ("memory.max", "268435456"),
+                ("memory.max", "256M"),
+                ("cgroup.subtree_control", "+pids +memory"),
+                ("cgroup.subtree_control", "+pids"),
+                ("cgroup.procs", "0"),
+            ]:
+                path = probe / name
+                try:
+                    if value is None:
+                        lines.append(f"{name}: {path.read_text().strip()}")
+                    elif name == "cgroup.procs":
+                        lines.append(f"{name} <- {value}: skipped")
+                    else:
+                        path.write_text(value + "\n")
+                        lines.append(f"{name} <- {value!r}: ok")
+                except OSError as err:
+                    lines.append(f"{name} <- {value!r}: {err}")
+        except OSError as err:
+            lines.append(f"probe: {err}")
+        finally:
+            try:
+                probe.rmdir()
+            except OSError:
+                pass
+        return "\n".join(lines)
+
+    @staticmethod
     def _ensure_user(name: str, groups=()) -> None:
         try:
             pwd.getpwnam(name)
@@ -730,6 +768,8 @@ level = "info"
                 "-c",
                 "cat /sys/fs/cgroup/cgroup.controllers /sys/fs/cgroup/cgroup.subtree_control /sys/fs/cgroup/ash/cgroup.subtree_control",
             )
+            parts.append("--- cgroup write probe (what Cgroup::build writes)")
+            parts.append(self._probe_cgroup_writes())
             cmd("acl", "getfacl", "-p", "/srv/data")
             cmd("mounts", "sh", "-c", "mount | grep -E ' /srv| /sys/fs/cgroup'")
             cmd("bpf programs", "bpftool", "prog", "show")
