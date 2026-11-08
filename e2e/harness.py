@@ -473,7 +473,19 @@ class Stack:
         if self.full:
             self.spawn("authd", self.authd("start"), user="ash-auth")
             wait_for(lambda: tcp_open(self.authd_port), 30, "authd to listen")
-            self.spawn("ash-priv", [find_bin("ash-priv"), "start"])
+            priv = [find_bin("ash-priv"), "start"]
+            if os.environ.get("E2E_STRACE"):
+                # Debugging aid: the failed syscalls of ash-priv, with paths.
+                # Stopping the daemon kills it (strace is the process that
+                # gets the SIGTERM), so the clean-exit test is not meaningful.
+                priv = [
+                    "strace", "-f", "-y", "-qq", "-s", "200",
+                    "-e", "trace=openat,mkdirat,write,rmdir,unlinkat",
+                    "-e", "status=failed",
+                    "-o", str(self.logs / "ash-priv.strace"),
+                    *priv,
+                ]  # fmt: skip
+            self.spawn("ash-priv", priv)
             wait_for(
                 lambda: (
                     Path("/run/ash-priv/priv.sock").exists()
@@ -737,6 +749,18 @@ level = "info"
                 parts.append(
                     f"--- {name}.log (last 60 lines)\n" + "\n".join(lines) + "\n"
                 )
+        strace = self.logs / "ash-priv.strace"
+        if strace.exists():
+            lines = [
+                line
+                for line in strace.read_text(errors="replace").splitlines()
+                if "/sys/fs/cgroup" in line
+            ]
+            parts.append(
+                "--- ash-priv failed syscalls on cgroup files\n"
+                + "\n".join(lines[-40:])
+                + "\n"
+            )
         if self.full:
             cmd(
                 "managed users",

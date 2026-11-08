@@ -45,7 +45,7 @@ FROM debian:bookworm-slim
 # sudo: only so that "no way back to root" is a real test, see below.
 # bpftool and iproute2 are for the diagnostics printed when a test fails.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        libacl1 acl passwd procps python3 sudo iproute2 bpftool ca-certificates \
+        libacl1 acl passwd procps python3 sudo iproute2 bpftool strace ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /out/ /usr/local/bin/

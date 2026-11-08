@@ -23,7 +23,9 @@ Desktop that is the Linux VM's kernel. The first image build compiles the whole
 workspace plus `bpf-linker`; later builds use cache mounts.
 
 Environment: `E2E_SKIP_NETWORK=1` skips the eBPF tests, `RUST_LOG=debug` for the
-daemons, `E2E_KEEP=1` keeps `cli` mode's temporary directory. To poke around:
+daemons, `E2E_KEEP=1` keeps `cli` mode's temporary directory, `E2E_STRACE=1` runs
+`ash-priv` under `strace` and prints its failed cgroup syscalls in the
+diagnostics (the clean-exit test then fails: the SIGTERM goes to strace). To poke around:
 
 ```sh
 docker run --rm -it --privileged -v /srv ash-e2e --mode full --shell
