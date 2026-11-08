@@ -18,7 +18,7 @@ e2e/run.sh cli        # no Docker, no root: authd + client only
 ```
 
 `full` needs a Linux kernel with cgroup v2, `CONFIG_CGROUP_BPF` and a
-file system with POSIX ACLs (the script mounts a tmpfs on `/srv`). On Docker
+file system with POSIX ACLs (the script mounts an anonymous volume on `/srv`; a tmpfs has no ACLs on Docker Desktop). On Docker
 Desktop that is the Linux VM's kernel. The first image build compiles the whole
 workspace plus `bpf-linker`; later builds use cache mounts.
 
@@ -26,7 +26,7 @@ Environment: `E2E_SKIP_NETWORK=1` skips the eBPF tests, `RUST_LOG=debug` for the
 daemons, `E2E_KEEP=1` keeps `cli` mode's temporary directory. To poke around:
 
 ```sh
-docker run --rm -it --privileged --tmpfs /srv:mode=755 ash-e2e --mode full --shell
+docker run --rm -it --privileged -v /srv ash-e2e --mode full --shell
 docker exec -it <container> sh      # in another terminal; the stack is up
 ```
 
