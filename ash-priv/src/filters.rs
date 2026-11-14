@@ -3,7 +3,7 @@
 use std::net::IpAddr;
 
 use cgroups::interface::v2::Cgroup;
-use ebpf::{Address, AllowList, CgroupSkbEgress, CgroupSkbIngress, NetworkConfig, NetworkMode};
+use ebpf::{Address, AllowList, CgroupFilter, Direction, NetworkConfig, NetworkMode};
 
 use crate::{Error, Result};
 
@@ -12,15 +12,15 @@ fn ebpf(err: ebpf::Error) -> Error {
 }
 
 pub struct Filters {
-    ingress: CgroupSkbIngress,
-    egress: CgroupSkbEgress,
+    ingress: CgroupFilter,
+    egress: CgroupFilter,
 }
 
 impl Filters {
     pub fn load() -> Result<Self> {
         Ok(Self {
-            ingress: CgroupSkbIngress::load().map_err(ebpf)?,
-            egress: CgroupSkbEgress::load().map_err(ebpf)?,
+            ingress: CgroupFilter::load(Direction::Ingress).map_err(ebpf)?,
+            egress: CgroupFilter::load(Direction::Egress).map_err(ebpf)?,
         })
     }
 
@@ -50,16 +50,16 @@ impl Filters {
 
     fn apply(&mut self, in_id: u64, out_id: u64, policy: &Policy) -> Result<()> {
         if policy.whitelist {
-            self.ingress.whitelist_in(in_id).map_err(ebpf)?;
-            self.egress.whitelist_out(out_id).map_err(ebpf)?;
+            self.ingress.whitelist(in_id).map_err(ebpf)?;
+            self.egress.whitelist(out_id).map_err(ebpf)?;
         }
         for (ip, range) in &policy.allowed {
-            self.ingress.allow_in(in_id, *ip, *range).map_err(ebpf)?;
-            self.egress.allow_out(out_id, *ip, *range).map_err(ebpf)?;
+            self.ingress.allow(in_id, *ip, *range).map_err(ebpf)?;
+            self.egress.allow(out_id, *ip, *range).map_err(ebpf)?;
         }
         for (ip, range) in &policy.denied {
-            self.ingress.block_in(in_id, *ip, *range).map_err(ebpf)?;
-            self.egress.block_out(out_id, *ip, *range).map_err(ebpf)?;
+            self.ingress.block(in_id, *ip, *range).map_err(ebpf)?;
+            self.egress.block(out_id, *ip, *range).map_err(ebpf)?;
         }
         Ok(())
     }

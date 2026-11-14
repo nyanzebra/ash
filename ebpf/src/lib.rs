@@ -63,6 +63,46 @@ impl NetworkFilter {
         Ok(())
     }
 
+    /// Drops what comes in or goes out (`direction`) with `addr` on
+    /// `port_range`, on every attached interface.
+    pub fn block(
+        &mut self,
+        direction: Direction,
+        addr: IpAddr,
+        port_range: [u16; 2],
+    ) -> Result<()> {
+        let maps = direction.maps();
+        match addr {
+            IpAddr::V4(addr) => insert_ipv4_rule(
+                &mut self.ebpf,
+                maps.blocked_v4,
+                GLOBAL_CGROUP_ID,
+                addr,
+                port_range,
+            ),
+            IpAddr::V6(addr) => insert_ipv6_rule(
+                &mut self.ebpf,
+                maps.blocked_v6,
+                GLOBAL_CGROUP_ID,
+                addr,
+                port_range,
+            ),
+        }
+    }
+
+    /// Takes back [`NetworkFilter::block`].
+    pub fn unblock(&mut self, direction: Direction, addr: IpAddr) -> Result<()> {
+        let maps = direction.maps();
+        match addr {
+            IpAddr::V4(addr) => {
+                remove_ipv4_rule(&mut self.ebpf, maps.blocked_v4, GLOBAL_CGROUP_ID, addr)
+            }
+            IpAddr::V6(addr) => {
+                remove_ipv6_rule(&mut self.ebpf, maps.blocked_v6, GLOBAL_CGROUP_ID, addr)
+            }
+        }
+    }
+
     fn program(&mut self) -> Result<&mut Xdp> {
         let program: &mut Xdp = self
             .ebpf
@@ -164,29 +204,69 @@ fn set_mode(ebpf: &mut Ebpf, cgroup_id: u64, whitelist: bool) -> Result<()> {
     Ok(())
 }
 
-pub struct CgroupSkbIngress {
+/// Which way a cgroup filter looks: at what the cgroup receives, or at what
+/// it sends.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Direction {
+    Ingress,
+    Egress,
+}
+
+impl Direction {
+    fn maps(self) -> &'static Maps {
+        match self {
+            Direction::Ingress => &IN_MAPS,
+            Direction::Egress => &OUT_MAPS,
+        }
+    }
+
+    fn program_name(self) -> &'static str {
+        match self {
+            Direction::Ingress => "cgroup_network_filter_ingress",
+            Direction::Egress => "cgroup_network_filter_egress",
+        }
+    }
+
+    fn attach_type(self) -> CgroupSkbAttachType {
+        match self {
+            Direction::Ingress => CgroupSkbAttachType::Ingress,
+            Direction::Egress => CgroupSkbAttachType::Egress,
+        }
+    }
+}
+
+/// A `cgroup_skb` filter for one [`Direction`], with rules scoped to the
+/// cgroups it is attached to. Every rule is also recorded in `self.rules`, so
+/// that `detach` can remove it again.
+pub struct CgroupFilter {
+    direction: Direction,
     ebpf: Ebpf,
     cgroups: HashMap<String, AttachedCgroup>,
     rules: HashMap<u64, CgroupRules>,
 }
 
-impl CgroupSkbIngress {
-    const PROGRAM_NAME: &'static str = "cgroup_network_filter_ingress";
+impl CgroupFilter {
+    pub fn load(direction: Direction) -> Result<Self> {
+        let object = match direction {
+            Direction::Ingress => {
+                include_bytes_aligned!(concat!(env!("OUT_DIR"), "/cgroup-skb-ingress"))
+            }
+            Direction::Egress => {
+                include_bytes_aligned!(concat!(env!("OUT_DIR"), "/cgroup-skb-egress"))
+            }
+        };
+        let mut ebpf = Ebpf::load(object)?;
 
-    pub fn load() -> Result<Self> {
-        let mut ebpf = Ebpf::load(include_bytes_aligned!(concat!(
-            env!("OUT_DIR"),
-            "/cgroup-skb-ingress"
-        )))?;
-
+        let name = direction.program_name();
         let program: &mut CgroupSkb = ebpf
-            .program_mut(Self::PROGRAM_NAME)
-            .ok_or(Error::EbpfProgramNotFound(Self::PROGRAM_NAME.to_string()))?
+            .program_mut(name)
+            .ok_or(Error::EbpfProgramNotFound(name.to_string()))?
             .try_into()?;
 
         program.load()?;
 
         Ok(Self {
+            direction,
             ebpf,
             cgroups: HashMap::new(),
             rules: HashMap::new(),
@@ -199,18 +279,16 @@ impl CgroupSkbIngress {
     }
 
     /// Attaches to the given cgroup and returns its cgroup id. Pass that id
-    /// to `block_ipv4_in`/`block_ipv6_in`/`block_in` to scope rules to this
-    /// specific container/session rather than any other cgroup attached to
-    /// this same filter.
+    /// to the rule methods to scope rules to this specific container/session
+    /// rather than any other cgroup attached to this same filter.
     pub fn attach(&mut self, cgroup: &Cgroup) -> Result<u64> {
         let cgroup_file = File::open(cgroup.path())?;
         let cgroup_id = cgroup_file.metadata()?.ino();
 
-        let link = self.program()?.attach(
-            &cgroup_file,
-            CgroupSkbAttachType::Ingress,
-            CgroupAttachMode::Single,
-        )?;
+        let attach_type = self.direction.attach_type();
+        let link = self
+            .program()?
+            .attach(&cgroup_file, attach_type, CgroupAttachMode::Single)?;
 
         self.cgroups
             .insert(cgroup.name().to_owned(), AttachedCgroup { link, cgroup_id });
@@ -223,7 +301,7 @@ impl CgroupSkbIngress {
         if let Some(AttachedCgroup { link, cgroup_id }) = self.cgroups.remove(name) {
             // Whatever happens to the rules, the program must come off.
             let cleared = match self.rules.remove(&cgroup_id) {
-                Some(rules) => clear_rules(&mut self.ebpf, cgroup_id, rules, &IN_MAPS),
+                Some(rules) => clear_rules(&mut self.ebpf, cgroup_id, rules, self.direction.maps()),
                 None => Ok(()),
             };
             self.program()?.detach(link)?;
@@ -232,89 +310,77 @@ impl CgroupSkbIngress {
         Ok(())
     }
 
-    fn program(&mut self) -> Result<&mut CgroupSkb> {
-        let program: &mut CgroupSkb = self
-            .ebpf
-            .program_mut(Self::PROGRAM_NAME)
-            .ok_or(Error::EbpfProgramNotFound(Self::PROGRAM_NAME.to_string()))?
-            .try_into()?;
-        Ok(program)
-    }
-}
-
-pub struct CgroupSkbEgress {
-    ebpf: Ebpf,
-    cgroups: HashMap<String, AttachedCgroup>,
-    rules: HashMap<u64, CgroupRules>,
-}
-
-impl CgroupSkbEgress {
-    const PROGRAM_NAME: &'static str = "cgroup_network_filter_egress";
-
-    pub fn load() -> Result<Self> {
-        let mut ebpf = Ebpf::load(include_bytes_aligned!(concat!(
-            env!("OUT_DIR"),
-            "/cgroup-skb-egress"
-        )))?;
-
-        let program: &mut CgroupSkb = ebpf
-            .program_mut(Self::PROGRAM_NAME)
-            .ok_or(Error::EbpfProgramNotFound(Self::PROGRAM_NAME.to_string()))?
-            .try_into()?;
-
-        program.load()?;
-
-        Ok(Self {
-            ebpf,
-            cgroups: HashMap::new(),
-            rules: HashMap::new(),
-        })
-    }
-
-    pub fn unload(mut self) -> Result<()> {
-        self.program()?.unload()?;
+    /// Makes the default for `cgroup_id` "drop": only what an allow rule
+    /// names gets through. Call before any process joins.
+    pub fn whitelist(&mut self, cgroup_id: u64) -> Result<()> {
+        set_mode(&mut self.ebpf, cgroup_id, true)?;
+        self.rules.entry(cgroup_id).or_default().whitelist = true;
         Ok(())
     }
 
-    /// Attaches to the given cgroup and returns its cgroup id. Pass that id
-    /// to `block_ipv4_out`/`block_ipv6_out`/`block_out` to scope rules to
-    /// this specific container/session rather than any other cgroup
-    /// attached to this same filter.
-    pub fn attach(&mut self, cgroup: &Cgroup) -> Result<u64> {
-        let cgroup_file = File::open(cgroup.path())?;
-        let cgroup_id = cgroup_file.metadata()?.ino();
-
-        let link = self.program()?.attach(
-            &cgroup_file,
-            CgroupSkbAttachType::Egress,
-            CgroupAttachMode::Single,
-        )?;
-
-        self.cgroups
-            .insert(cgroup.name().to_owned(), AttachedCgroup { link, cgroup_id });
-        Ok(cgroup_id)
+    /// Lets `addr` through for a whitelisted `cgroup_id`. Allows are exact
+    /// addresses, like denies. A deny rule always wins.
+    pub fn allow(&mut self, cgroup_id: u64, addr: IpAddr, port_range: [u16; 2]) -> Result<()> {
+        let maps = self.direction.maps();
+        match addr {
+            IpAddr::V4(addr) => {
+                insert_ipv4_rule(&mut self.ebpf, maps.allowed_v4, cgroup_id, addr, port_range)?;
+                let rules = self.rules.entry(cgroup_id).or_default();
+                push_once(&mut rules.allow_ipv4, addr);
+            }
+            IpAddr::V6(addr) => {
+                insert_ipv6_rule(&mut self.ebpf, maps.allowed_v6, cgroup_id, addr, port_range)?;
+                let rules = self.rules.entry(cgroup_id).or_default();
+                push_once(&mut rules.allow_ipv6, addr);
+            }
+        }
+        Ok(())
     }
 
-    /// Detaches the given cgroup and removes every rule scoped to it, so the
-    /// shared maps don't accumulate dead entries once the session ends.
-    pub fn detach(&mut self, name: &str) -> Result<()> {
-        if let Some(AttachedCgroup { link, cgroup_id }) = self.cgroups.remove(name) {
-            // Whatever happens to the rules, the program must come off.
-            let cleared = match self.rules.remove(&cgroup_id) {
-                Some(rules) => clear_rules(&mut self.ebpf, cgroup_id, rules, &OUT_MAPS),
-                None => Ok(()),
-            };
-            self.program()?.detach(link)?;
-            cleared?;
+    /// Drops what `cgroup_id` exchanges with `addr` on `port_range`.
+    pub fn block(&mut self, cgroup_id: u64, addr: IpAddr, port_range: [u16; 2]) -> Result<()> {
+        let maps = self.direction.maps();
+        match addr {
+            IpAddr::V4(addr) => {
+                insert_ipv4_rule(&mut self.ebpf, maps.blocked_v4, cgroup_id, addr, port_range)?;
+                let rules = self.rules.entry(cgroup_id).or_default();
+                push_once(&mut rules.ipv4, addr);
+            }
+            IpAddr::V6(addr) => {
+                insert_ipv6_rule(&mut self.ebpf, maps.blocked_v6, cgroup_id, addr, port_range)?;
+                let rules = self.rules.entry(cgroup_id).or_default();
+                push_once(&mut rules.ipv6, addr);
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes back [`CgroupFilter::block`].
+    pub fn unblock(&mut self, cgroup_id: u64, addr: IpAddr) -> Result<()> {
+        let maps = self.direction.maps();
+        match addr {
+            IpAddr::V4(addr) => {
+                remove_ipv4_rule(&mut self.ebpf, maps.blocked_v4, cgroup_id, addr)?;
+                if let Some(rules) = self.rules.get_mut(&cgroup_id) {
+                    rules.ipv4.retain(|a| *a != addr);
+                }
+            }
+            IpAddr::V6(addr) => {
+                remove_ipv6_rule(&mut self.ebpf, maps.blocked_v6, cgroup_id, addr)?;
+                if let Some(rules) = self.rules.get_mut(&cgroup_id) {
+                    rules.ipv6.retain(|a| *a != addr);
+                }
+            }
         }
         Ok(())
     }
 
     fn program(&mut self) -> Result<&mut CgroupSkb> {
+        let name = self.direction.program_name();
         let program: &mut CgroupSkb = self
             .ebpf
-            .program_mut(Self::PROGRAM_NAME)
-            .ok_or(Error::EbpfProgramNotFound(Self::PROGRAM_NAME.to_string()))?
+            .program_mut(name)
+            .ok_or(Error::EbpfProgramNotFound(name.to_string()))?
             .try_into()?;
         Ok(program)
     }
@@ -393,195 +459,6 @@ fn remove_key<K: aya::Pod>(ebpf: &mut Ebpf, map_name: &str, key: K) -> Result<()
         Err(err) => Err(err.into()),
     }
 }
-
-/// Rule methods scoped to a specific cgroup id — used by `CgroupSkbIngress`
-/// (`BLOCKED_IN_*`) and `CgroupSkbEgress` (`BLOCKED_OUT_*`). Every insert is
-/// also recorded in `self.rules` so `detach` can clean it up later.
-macro_rules! firewall_scoped {
-    ($t:ty, $block_dir:ident, $block_ipv4_dir:ident, $remove_ipv4_dir:ident, $block_ipv6_dir:ident, $remove_ipv6_dir:ident, $map_v4:literal, $map_v6:literal) => {
-        impl $t {
-            pub fn $block_dir(
-                &mut self,
-                cgroup_id: u64,
-                addr: IpAddr,
-                port_range: [u16; 2],
-            ) -> Result<()> {
-                match addr {
-                    IpAddr::V4(addr) => self.$block_ipv4_dir(cgroup_id, addr, port_range),
-                    IpAddr::V6(addr) => self.$block_ipv6_dir(cgroup_id, addr, port_range),
-                }
-            }
-
-            pub fn $block_ipv4_dir(
-                &mut self,
-                cgroup_id: u64,
-                addr: Ipv4Addr,
-                port_range: [u16; 2],
-            ) -> Result<()> {
-                insert_ipv4_rule(&mut self.ebpf, $map_v4, cgroup_id, addr, port_range)?;
-                push_once(&mut self.rules.entry(cgroup_id).or_default().ipv4, addr);
-                Ok(())
-            }
-
-            pub fn $remove_ipv4_dir(&mut self, cgroup_id: u64, addr: Ipv4Addr) -> Result<()> {
-                remove_ipv4_rule(&mut self.ebpf, $map_v4, cgroup_id, addr)?;
-                if let Some(rules) = self.rules.get_mut(&cgroup_id) {
-                    rules.ipv4.retain(|a| *a != addr);
-                }
-                Ok(())
-            }
-
-            pub fn $block_ipv6_dir(
-                &mut self,
-                cgroup_id: u64,
-                addr: Ipv6Addr,
-                port_range: [u16; 2],
-            ) -> Result<()> {
-                insert_ipv6_rule(&mut self.ebpf, $map_v6, cgroup_id, addr, port_range)?;
-                push_once(&mut self.rules.entry(cgroup_id).or_default().ipv6, addr);
-                Ok(())
-            }
-
-            pub fn $remove_ipv6_dir(&mut self, cgroup_id: u64, addr: Ipv6Addr) -> Result<()> {
-                remove_ipv6_rule(&mut self.ebpf, $map_v6, cgroup_id, addr)?;
-                if let Some(rules) = self.rules.get_mut(&cgroup_id) {
-                    rules.ipv6.retain(|a| *a != addr);
-                }
-                Ok(())
-            }
-        }
-    };
-}
-
-/// Rule methods for global (host-wide) rules — used only by `NetworkFilter`
-/// (XDP), which has no cgroup context to scope by. Always keys with
-/// [`GLOBAL_CGROUP_ID`]; no per-attachment cleanup needed since these
-/// aren't tied to any particular container's lifecycle.
-macro_rules! firewall_global {
-    ($t:ty, $block_dir:ident, $block_ipv4_dir:ident, $remove_ipv4_dir:ident, $block_ipv6_dir:ident, $remove_ipv6_dir:ident, $map_v4:literal, $map_v6:literal) => {
-        impl $t {
-            pub fn $block_dir(&mut self, addr: IpAddr, port_range: [u16; 2]) -> Result<()> {
-                match addr {
-                    IpAddr::V4(addr) => self.$block_ipv4_dir(addr, port_range),
-                    IpAddr::V6(addr) => self.$block_ipv6_dir(addr, port_range),
-                }
-            }
-
-            pub fn $block_ipv4_dir(&mut self, addr: Ipv4Addr, port_range: [u16; 2]) -> Result<()> {
-                insert_ipv4_rule(&mut self.ebpf, $map_v4, GLOBAL_CGROUP_ID, addr, port_range)
-            }
-
-            pub fn $remove_ipv4_dir(&mut self, addr: Ipv4Addr) -> Result<()> {
-                remove_ipv4_rule(&mut self.ebpf, $map_v4, GLOBAL_CGROUP_ID, addr)
-            }
-
-            pub fn $block_ipv6_dir(&mut self, addr: Ipv6Addr, port_range: [u16; 2]) -> Result<()> {
-                insert_ipv6_rule(&mut self.ebpf, $map_v6, GLOBAL_CGROUP_ID, addr, port_range)
-            }
-
-            pub fn $remove_ipv6_dir(&mut self, addr: Ipv6Addr) -> Result<()> {
-                remove_ipv6_rule(&mut self.ebpf, $map_v6, GLOBAL_CGROUP_ID, addr)
-            }
-        }
-    };
-}
-
-/// Allow rules and the default mode of one cgroup, for a whitelisted role.
-/// Allows are exact addresses, like denies. A deny rule always wins.
-macro_rules! allowance_scoped {
-    ($t:ty, $allow_dir:ident, $whitelist:ident, $map_v4:literal, $map_v6:literal) => {
-        impl $t {
-            /// Makes the default for `cgroup_id` "drop": only what an allow
-            /// rule names gets through. Call before any process joins.
-            pub fn $whitelist(&mut self, cgroup_id: u64) -> Result<()> {
-                set_mode(&mut self.ebpf, cgroup_id, true)?;
-                self.rules.entry(cgroup_id).or_default().whitelist = true;
-                Ok(())
-            }
-
-            pub fn $allow_dir(
-                &mut self,
-                cgroup_id: u64,
-                addr: IpAddr,
-                port_range: [u16; 2],
-            ) -> Result<()> {
-                match addr {
-                    IpAddr::V4(addr) => {
-                        insert_ipv4_rule(&mut self.ebpf, $map_v4, cgroup_id, addr, port_range)?;
-                        push_once(
-                            &mut self.rules.entry(cgroup_id).or_default().allow_ipv4,
-                            addr,
-                        );
-                    }
-                    IpAddr::V6(addr) => {
-                        insert_ipv6_rule(&mut self.ebpf, $map_v6, cgroup_id, addr, port_range)?;
-                        push_once(
-                            &mut self.rules.entry(cgroup_id).or_default().allow_ipv6,
-                            addr,
-                        );
-                    }
-                }
-                Ok(())
-            }
-        }
-    };
-}
-
-allowance_scoped!(
-    CgroupSkbIngress,
-    allow_in,
-    whitelist_in,
-    "ALLOWED_IN_IPV4",
-    "ALLOWED_IN_IPV6"
-);
-allowance_scoped!(
-    CgroupSkbEgress,
-    allow_out,
-    whitelist_out,
-    "ALLOWED_OUT_IPV4",
-    "ALLOWED_OUT_IPV6"
-);
-
-firewall_scoped!(
-    CgroupSkbIngress,
-    block_in,
-    block_ipv4_in,
-    remove_ipv4_in,
-    block_ipv6_in,
-    remove_ipv6_in,
-    "BLOCKED_IN_IPV4",
-    "BLOCKED_IN_IPV6"
-);
-firewall_scoped!(
-    CgroupSkbEgress,
-    block_out,
-    block_ipv4_out,
-    remove_ipv4_out,
-    block_ipv6_out,
-    remove_ipv6_out,
-    "BLOCKED_OUT_IPV4",
-    "BLOCKED_OUT_IPV6"
-);
-firewall_global!(
-    NetworkFilter,
-    block_in,
-    block_ipv4_in,
-    remove_ipv4_in,
-    block_ipv6_in,
-    remove_ipv6_in,
-    "BLOCKED_IN_IPV4",
-    "BLOCKED_IN_IPV6"
-);
-firewall_global!(
-    NetworkFilter,
-    block_out,
-    block_ipv4_out,
-    remove_ipv4_out,
-    block_ipv6_out,
-    remove_ipv6_out,
-    "BLOCKED_OUT_IPV4",
-    "BLOCKED_OUT_IPV6"
-);
 
 #[cfg(test)]
 mod tests {
@@ -684,13 +561,13 @@ mod tests {
         let addr = "192.168.1.1".parse().unwrap();
         let port_range = [80, 443];
 
-        let result = filter.block_ipv4_in(addr, port_range);
+        let result = filter.block(Direction::Ingress, addr, port_range);
         match result {
             Ok(()) => {
                 println!("Successfully added IPv4 ingress block rule");
 
                 // Try to remove it
-                let remove_result = filter.remove_ipv4_in(addr);
+                let remove_result = filter.unblock(Direction::Ingress, addr);
                 assert!(
                     remove_result.is_ok(),
                     "Failed to remove rule: {:?}",
@@ -720,12 +597,12 @@ mod tests {
         let addr = "8.8.8.8".parse().unwrap();
         let port_range = [53, 53];
 
-        let result = filter.block_ipv4_out(addr, port_range);
+        let result = filter.block(Direction::Egress, addr, port_range);
         match result {
             Ok(()) => {
                 println!("Successfully added IPv4 egress block rule");
 
-                let remove_result = filter.remove_ipv4_out(addr);
+                let remove_result = filter.unblock(Direction::Egress, addr);
                 assert!(
                     remove_result.is_ok(),
                     "Failed to remove rule: {:?}",
@@ -755,12 +632,12 @@ mod tests {
         let addr = "::1".parse().unwrap();
         let port_range = [0, 65535];
 
-        let result = filter.block_ipv6_in(addr, port_range);
+        let result = filter.block(Direction::Ingress, addr, port_range);
         match result {
             Ok(()) => {
                 println!("Successfully added IPv6 ingress block rule");
 
-                let remove_result = filter.remove_ipv6_in(addr);
+                let remove_result = filter.unblock(Direction::Ingress, addr);
                 assert!(
                     remove_result.is_ok(),
                     "Failed to remove rule: {:?}",
@@ -794,14 +671,14 @@ mod tests {
         ];
 
         for (addr, port_range) in &rules {
-            let result = filter.block_ipv4_in(*addr, *port_range);
+            let result = filter.block(Direction::Ingress, *addr, *port_range);
             assert!(result.is_ok(), "Failed to add rule: {:?}", result);
         }
         println!("Successfully added multiple block rules");
 
         // Remove all rules
         for (addr, _) in &rules {
-            let result = filter.remove_ipv4_in(*addr);
+            let result = filter.unblock(Direction::Ingress, *addr);
             assert!(result.is_ok(), "Failed to remove rule: {:?}", result);
         }
         println!("Successfully removed all block rules");
@@ -812,29 +689,29 @@ mod tests {
     #[test]
     fn test_whitelist_rules_are_stored_and_cleared() {
         // Needs root, like the rest: only checks the maps accept the rules.
-        let Ok(mut egress) = CgroupSkbEgress::load() else {
+        let Ok(mut egress) = CgroupFilter::load(Direction::Egress) else {
             println!("skipped: can't load eBPF here");
             return;
         };
         let id = 4242;
-        egress.whitelist_out(id).unwrap();
+        egress.whitelist(id).unwrap();
         egress
-            .allow_out(id, "10.0.0.5".parse().unwrap(), [443, 443])
+            .allow(id, "10.0.0.5".parse().unwrap(), [443, 443])
             .unwrap();
         egress
-            .allow_out(id, "::1".parse().unwrap(), [0, u16::MAX])
+            .allow(id, "::1".parse().unwrap(), [0, u16::MAX])
             .unwrap();
         let rules = egress.rules.remove(&id).unwrap();
         assert!(rules.whitelist);
         assert_eq!((rules.allow_ipv4.len(), rules.allow_ipv6.len()), (1, 1));
-        clear_rules(&mut egress.ebpf, id, rules, &OUT_MAPS).unwrap();
+        clear_rules(&mut egress.ebpf, id, rules, Direction::Egress.maps()).unwrap();
         // idempotent enough to not leave the mode behind
         assert!(set_mode(&mut egress.ebpf, id, false).is_err());
     }
 
     #[test]
     fn test_cgroup_skb_ingress_load() {
-        let result = CgroupSkbIngress::load();
+        let result = CgroupFilter::load(Direction::Ingress);
 
         match result {
             Ok(filter) => {
@@ -849,7 +726,7 @@ mod tests {
 
     #[test]
     fn test_cgroup_skb_egress_load() {
-        let result = CgroupSkbEgress::load();
+        let result = CgroupFilter::load(Direction::Egress);
 
         match result {
             Ok(filter) => {
@@ -864,7 +741,7 @@ mod tests {
 
     #[test]
     fn test_cgroup_skb_attach_detach() {
-        let mut filter = match CgroupSkbIngress::load() {
+        let mut filter = match CgroupFilter::load(Direction::Ingress) {
             Ok(f) => f,
             Err(e) => {
                 println!("Skipping test - cannot load: {}", e);
@@ -880,8 +757,8 @@ mod tests {
                 assert!(filter.cgroups.contains_key("cats"));
 
                 // Scoped rule insertion should work with the returned id...
-                let addr = "192.168.1.1".parse().unwrap();
-                let result = filter.block_ipv4_in(cgroup_id, addr, [22, 22]);
+                let addr: Ipv4Addr = "192.168.1.1".parse().unwrap();
+                let result = filter.block(cgroup_id, addr.into(), [22, 22]);
                 assert!(result.is_ok(), "Failed to add scoped rule: {:?}", result);
                 assert!(filter.rules.get(&cgroup_id).unwrap().ipv4.contains(&addr));
 
@@ -922,11 +799,15 @@ mod tests {
             println!("Attached to loopback");
 
             // Add rules
-            if let Ok(()) = filter.block_ipv4_in("192.168.1.1".parse().unwrap(), [8080, 8080]) {
+            if let Ok(()) = filter.block(
+                Direction::Ingress,
+                "192.168.1.1".parse().unwrap(),
+                [8080, 8080],
+            ) {
                 println!("Added block rule");
 
                 // Remove rules
-                if let Ok(()) = filter.remove_ipv4_in("192.168.1.1".parse().unwrap()) {
+                if let Ok(()) = filter.unblock(Direction::Ingress, "192.168.1.1".parse().unwrap()) {
                     println!("Removed block rule");
                 }
             }
