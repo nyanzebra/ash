@@ -142,28 +142,28 @@ where
     O: AsyncWrite + Send + Unpin + 'static,
 {
     let (mut from_server, mut to_server) = tokio::io::split(stream);
-    term_proto::write_client(
+    proto::term::write_client(
         &mut to_server,
-        &term_proto::Client::Hello {
-            version: term_proto::VERSION,
+        &proto::term::Client::Hello {
+            version: proto::term::VERSION,
             rows,
             cols,
         },
     )
     .await?;
-    match term_proto::read_server(&mut from_server).await? {
-        Some(term_proto::Server::Ready) => {}
-        Some(term_proto::Server::Error(reason)) => return Ok(Outcome::Error(reason)),
+    match proto::term::read_server(&mut from_server).await? {
+        Some(proto::term::Server::Ready) => {}
+        Some(proto::term::Server::Error(reason)) => return Ok(Outcome::Error(reason)),
         Some(_) => bail!("the server answered with something unexpected"),
         None => bail!("the server closed the connection without answering"),
     }
     let _guard = ready()?;
 
     // One task owns the write side, the others send it frames.
-    let (frames, mut queue) = mpsc::channel::<term_proto::Client>(32);
+    let (frames, mut queue) = mpsc::channel::<proto::term::Client>(32);
     let mut writer = tokio::spawn(async move {
         while let Some(frame) = queue.recv().await {
-            if term_proto::write_client(&mut to_server, &frame)
+            if proto::term::write_client(&mut to_server, &frame)
                 .await
                 .is_err()
             {
@@ -180,7 +180,7 @@ where
             match input.read(&mut buffer).await {
                 Ok(0) => return Outcome::Closed("end of input"),
                 Ok(n) => {
-                    let data = term_proto::Client::Data(buffer[..n].to_vec());
+                    let data = proto::term::Client::Data(buffer[..n].into());
                     if keys.send(data).await.is_err() {
                         return Outcome::Closed("connection error");
                     }
@@ -193,7 +193,7 @@ where
     let mut window = tokio::spawn(async move {
         while let Some((rows, cols)) = resizes.recv().await {
             if frames
-                .send(term_proto::Client::Resize { rows, cols })
+                .send(proto::term::Client::Resize { rows, cols })
                 .await
                 .is_err()
             {
@@ -205,15 +205,15 @@ where
 
     let mut screen = tokio::spawn(async move {
         loop {
-            match term_proto::read_server(&mut from_server).await {
-                Ok(Some(term_proto::Server::Data(data))) => {
+            match proto::term::read_server(&mut from_server).await {
+                Ok(Some(proto::term::Server::Data(data))) => {
                     if output.write_all(&data).await.is_err() || output.flush().await.is_err() {
                         return Outcome::Closed("cannot write to the terminal");
                     }
                 }
-                Ok(Some(term_proto::Server::Exit { status })) => return Outcome::Exit(status),
-                Ok(Some(term_proto::Server::Error(reason))) => return Outcome::Error(reason),
-                Ok(Some(term_proto::Server::Ready)) => {
+                Ok(Some(proto::term::Server::Exit { status })) => return Outcome::Exit(status),
+                Ok(Some(proto::term::Server::Error(reason))) => return Outcome::Error(reason),
+                Ok(Some(proto::term::Server::Ready)) => {
                     return Outcome::Closed("protocol error");
                 }
                 Ok(None) => return Outcome::Closed("closed by the server"),
@@ -278,7 +278,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use term_proto::{Client, Server, read_client, write_server};
+    use proto::term::{Client, Server, read_client, write_server};
     use tokio::io::duplex;
 
     use super::*;
@@ -331,7 +331,7 @@ mod tests {
         assert_eq!(
             read_client(&mut rig.server).await.unwrap(),
             Some(Client::Hello {
-                version: term_proto::VERSION,
+                version: proto::term::VERSION,
                 rows: 24,
                 cols: 80
             })
@@ -347,7 +347,7 @@ mod tests {
         rig.keys.write_all(b"ls\r").await.unwrap();
         assert_eq!(
             read_client(&mut rig.server).await.unwrap(),
-            Some(Client::Data(b"ls\r".to_vec()))
+            Some(Client::Data(b"ls\r".as_slice().into()))
         );
 
         rig.resize.send((50, 132)).await.unwrap();
@@ -359,9 +359,12 @@ mod tests {
             })
         );
 
-        write_server(&mut rig.server, &Server::Data(b"file\r\n".to_vec()))
-            .await
-            .unwrap();
+        write_server(
+            &mut rig.server,
+            &Server::Data(b"file\r\n".as_slice().into()),
+        )
+        .await
+        .unwrap();
         let mut shown = [0u8; 6];
         rig.screen.read_exact(&mut shown).await.unwrap();
         assert_eq!(&shown, b"file\r\n");
@@ -430,7 +433,7 @@ mod tests {
     async fn an_answer_that_is_not_ready_is_an_error() {
         let mut rig = rig();
         read_client(&mut rig.server).await.unwrap();
-        write_server(&mut rig.server, &Server::Data(vec![1]))
+        write_server(&mut rig.server, &Server::Data(vec![1].into()))
             .await
             .unwrap();
         assert!(rig.outcome.await.unwrap().is_err());

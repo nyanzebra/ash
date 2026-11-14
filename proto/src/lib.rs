@@ -1,3 +1,4 @@
+pub mod term;
 pub mod v1;
 
 mod bounded;

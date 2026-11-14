@@ -303,9 +303,9 @@ Requirements
 - `ashd` never chooses a uid, path or command. It passes IDs; `ash-priv` resolves them from root-owned state. 🔶
 - Per-session resources are owned by one session object whose teardown runs on every exit path.
 
-### 5.1 Terminal protocol (`term-proto`)
+### 5.1 Terminal protocol (`proto::term`)
 
-After the TLS handshake the stream carries frames: `tag: u8`, `length: u32 BE`, payload. The length is checked (max 64 KiB) before anything is allocated.
+After the TLS handshake the stream carries `broto` frames, like every other message: a `u8` tag (pinned with `#[tag(..)]`), then the fields. Terminal bytes are a `Bytes`: `u16` length (max 32 KiB, checked before anything is allocated), then the bytes.
 
 ```mermaid
 sequenceDiagram
@@ -525,7 +525,7 @@ flowchart LR
 | Syscall logging                              | none                                        | Open (X-10, S-33).                                                                                                                                                     |
 | Audit log                                    | `audit/`                                    | Done for authd, ashd and ash-priv: hash chained, verified at start, fails closed. In-process size rotation keeps one chain, `ash-audit verify` checks it. `chattr +a` is open (L-05, L-06).                                      |
 | Revocation + expiry enforcement              | `server/src/{authd,watch,session}.rs`       | Polling (30 s) instead of a push stream. A revocation ends the session at the next check.                                                                              |
-| Terminal protocol                            | `term-proto/`, `server/src/session.rs`, `client/src/connect.rs` | Done and tested with in-memory streams: Hello/Ready, Data, Resize, Exit/Error, exit status propagated, clean refusals. Not yet run over a real TLS connection with a real `ash-priv`. |
+| Terminal protocol                            | `proto/src/term.rs`, `server/src/session.rs`, `client/src/connect.rs` | Done and tested with in-memory streams: Hello/Ready, Data, Resize, Exit/Error, exit status propagated, clean refusals. Not yet run over a real TLS connection with a real `ash-priv`. |
 | Client enrolment and cert storage            | `client/`                                   | Done: `ash enrol`, `ash connect`, `ash admin ...`; profiles under `~/.config/ash/`.                                                                                    |
 | TOTP                                         | removed                                     | Done.                                                                                                                                                                  |
 | End-to-end tests                             | `e2e/`                                      | Docker suite (privileged container, real users/cgroups/eBPF/ACLs, pty-driven client). The `cli` subset (no root) runs and passes; the **`full` mode has never been run**, see `e2e/README.md`. No systemd units covered. |

@@ -155,9 +155,9 @@ struct Output<W> {
 
 /// Sends `frame`, giving up on a client that does not read: a stalled
 /// client must not hold the session open past revocation or expiry.
-async fn send<W: AsyncWrite + Unpin>(writer: &mut W, frame: &term_proto::Server) -> bool {
+async fn send<W: AsyncWrite + Unpin>(writer: &mut W, frame: &proto::term::Server) -> bool {
     matches!(
-        timeout(WRITE_TIMEOUT, term_proto::write_server(writer, frame)).await,
+        timeout(WRITE_TIMEOUT, proto::term::write_server(writer, frame)).await,
         Ok(Ok(()))
     )
 }
@@ -192,7 +192,7 @@ where
             }
             n = read => match n {
                 Ok(n) if n > 0 => {
-                    let frame = term_proto::Server::Data(buffer[..n].to_vec());
+                    let frame = proto::term::Server::Data(buffer[..n].into());
                     if !send(&mut writer, &frame).await {
                         return Output { writer, broken: true };
                     }
@@ -210,39 +210,39 @@ where
     W: AsyncWrite + Unpin,
 {
     loop {
-        match term_proto::read_client(&mut client).await {
-            Ok(Some(term_proto::Client::Data(data))) => {
+        match proto::term::read_client(&mut client).await {
+            Ok(Some(proto::term::Client::Data(data))) => {
                 if pty.write_all(&data).await.is_err() {
                     return;
                 }
             }
-            Ok(Some(term_proto::Client::Resize { rows, cols })) => {
+            Ok(Some(proto::term::Client::Resize { rows, cols })) => {
                 let (rows, cols) = (rows.clamp(1, MAX_SIZE), cols.clamp(1, MAX_SIZE));
                 if let Err(err) = resizer.resize(rows, cols) {
                     warn!("unable to resize the terminal: {err}");
                 }
             }
             // `Hello` is only valid once, and anything unreadable ends it.
-            Ok(Some(term_proto::Client::Hello { .. })) | Ok(None) | Err(_) => return,
+            Ok(Some(proto::term::Client::Hello { .. })) | Ok(None) | Err(_) => return,
         }
     }
 }
 
 /// The client's first frame: protocol version and terminal size.
 async fn hello<R: AsyncRead + Unpin>(client: &mut R) -> Result<(u16, u16)> {
-    let frame = timeout(HELLO_TIMEOUT, term_proto::read_client(client))
+    let frame = timeout(HELLO_TIMEOUT, proto::term::read_client(client))
         .await
         .map_err(|_| Error::PermissionDenied("no hello".to_owned()))?
         .map_err(|e| Error::PermissionDenied(format!("bad hello: {e}")))?;
     match frame {
-        Some(term_proto::Client::Hello {
-            version: term_proto::VERSION,
+        Some(proto::term::Client::Hello {
+            version: proto::term::VERSION,
             rows,
             cols,
         }) => Ok((rows.clamp(1, MAX_SIZE), cols.clamp(1, MAX_SIZE))),
-        Some(term_proto::Client::Hello { version, .. }) => Err(Error::PermissionDenied(format!(
+        Some(proto::term::Client::Hello { version, .. }) => Err(Error::PermissionDenied(format!(
             "unsupported protocol version {version}, this server speaks {}",
-            term_proto::VERSION
+            proto::term::VERSION
         ))),
         _ => Err(Error::PermissionDenied("expected hello".to_owned())),
     }
@@ -258,7 +258,7 @@ where
     // Tells the client why, then fails. Only text that is safe to show.
     macro_rules! refuse {
         ($shown:expr, $err:expr) => {{
-            let _ = send(&mut client_out, &term_proto::Server::Error($shown)).await;
+            let _ = send(&mut client_out, &proto::term::Server::Error($shown)).await;
             return Err($err);
         }};
     }
@@ -333,7 +333,7 @@ where
         "account '{}' in role '{}': session '{}' open",
         id.account_id, id.role, id.session_id
     );
-    if !send(&mut client_out, &term_proto::Server::Ready).await {
+    if !send(&mut client_out, &proto::term::Server::Ready).await {
         return Ok(());
     }
 
@@ -384,27 +384,27 @@ where
         Why::ClientGone => ("client disconnected".to_owned(), None),
         Why::Authd(End::Revoked) => (
             "certificate revoked".to_owned(),
-            Some(term_proto::Server::Error("certificate revoked".to_owned())),
+            Some(proto::term::Server::Error("certificate revoked".to_owned())),
         ),
         Why::Authd(End::AuthdUnreachable) => (
             "authd unreachable".to_owned(),
-            Some(term_proto::Server::Error("authd unreachable".to_owned())),
+            Some(proto::term::Server::Error("authd unreachable".to_owned())),
         ),
         Why::Expired => (
             "certificate expired".to_owned(),
-            Some(term_proto::Server::Error("certificate expired".to_owned())),
+            Some(proto::term::Server::Error("certificate expired".to_owned())),
         ),
         Why::Exited(_) | Why::TerminalClosed => match status {
             Some(status) => (
                 format!("shell exited ({status})"),
-                Some(term_proto::Server::Exit { status }),
+                Some(proto::term::Server::Exit { status }),
             ),
             None => (
                 match why {
                     Why::Exited(_) => "ash-priv went away".to_owned(),
                     _ => "terminal closed".to_owned(),
                 },
-                Some(term_proto::Server::Error(
+                Some(proto::term::Server::Error(
                     "the session ended unexpectedly".to_owned(),
                 )),
             ),
@@ -623,13 +623,13 @@ mod tests {
         std::fs::read_to_string(path).unwrap()
     }
 
-    use term_proto::{Client, Server, read_server, write_client};
+    use proto::term::{Client, Server, read_server, write_client};
 
     async fn hello<S: AsyncWrite + Unpin>(client: &mut S) {
         write_client(
             client,
             &Client::Hello {
-                version: term_proto::VERSION,
+                version: proto::term::VERSION,
                 rows: 24,
                 cols: 80,
             },
@@ -651,7 +651,7 @@ mod tests {
         let (mut data, mut last) = (vec![], None);
         while let Some(frame) = next(client).await {
             match frame {
-                Server::Data(d) => data.extend(d),
+                Server::Data(d) => data.extend(d.iter()),
                 other => last = Some(other),
             }
         }
@@ -667,7 +667,7 @@ mod tests {
         let drive = async {
             hello(&mut client).await;
             assert_eq!(next(&mut client).await, Some(Server::Ready));
-            write_client(&mut client, &Client::Data(b"hello".to_vec()))
+            write_client(&mut client, &Client::Data(b"hello".as_slice().into()))
                 .await
                 .unwrap();
             write_client(
@@ -679,10 +679,10 @@ mod tests {
             )
             .await
             .unwrap();
-            let mut echoed = vec![];
+            let mut echoed: Vec<u8> = vec![];
             while echoed.len() < 5 {
                 match next(&mut client).await {
-                    Some(Server::Data(d)) => echoed.extend(d),
+                    Some(Server::Data(d)) => echoed.extend(d.iter()),
                     other => panic!("{other:?}"),
                 }
             }
@@ -745,10 +745,13 @@ mod tests {
         let drive = async {
             hello(&mut client).await;
             assert_eq!(next(&mut client).await, Some(Server::Ready));
-            write_client(&mut client, &Client::Data(b"x".to_vec()))
+            write_client(&mut client, &Client::Data(b"x".as_slice().into()))
                 .await
                 .unwrap();
-            assert_eq!(next(&mut client).await, Some(Server::Data(b"x".to_vec())));
+            assert_eq!(
+                next(&mut client).await,
+                Some(Server::Data(b"x".as_slice().into()))
+            );
             live.store(false, Ordering::SeqCst);
             // the server tells the client and hangs up within a few rechecks
             let (_, last) = until_end(&mut client).await;
@@ -816,7 +819,7 @@ mod tests {
 
         // data before hello
         let (mut client, server) = tokio::io::duplex(1024);
-        write_client(&mut client, &Client::Data(b"x".to_vec()))
+        write_client(&mut client, &Client::Data(b"x".as_slice().into()))
             .await
             .unwrap();
         assert!(

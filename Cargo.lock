@@ -116,7 +116,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "term-proto",
  "termion",
  "thiserror",
  "time",
@@ -172,7 +171,6 @@ dependencies = [
  "rustls-pki-types",
  "serde",
  "tempfile",
- "term-proto",
  "thiserror",
  "time",
  "tokio",
@@ -1639,7 +1637,10 @@ dependencies = [
  "broto 0.1.0 (git+https://github.com/nyanzebra/broto.git?rev=799e0bf34eb94a23e1b920ebe98c2bd3bd1a9a81)",
  "derive_more",
  "futures",
+ "futures-util",
  "thiserror",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -2071,14 +2072,6 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "term-proto"
-version = "0.1.0"
-dependencies = [
- "thiserror",
- "tokio",
 ]
 
 [[package]]

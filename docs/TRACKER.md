@@ -113,7 +113,7 @@ _Decision (v3):_ `server/src/sandbox.rs` and `cgroup.rs` logic moves into the ne
 | S-17 | 🟠  | ?    | [x]    | If the client disconnects, `Pty::wait` awaits `pty_to_socket` first, which blocks until the shell exits, so the shell may linger. Needs a proper select over both directions, child exit and socket close.                                         |
 | S-18 | 🟠  | ✔    | [x]    | Errors in the spawned per-connection task are lost: the `JoinHandle` is dropped, and TLS handshake errors and role failures are never logged.                                                                                                      |
 | S-19 | 🟡  | ✔    | [x]    | `while let Ok(..) = listener.accept()` exits silently on the first accept error.                                                                                                                                                                   |
-| S-20 | 🟡  | ✔    | [~]    | Framing done: `term-proto` (Hello/Ready, Data, Resize, Exit, Error), see design 5.1. Still open: exec without a PTY and forwarding (D-04, D-05). The README claim was reworded (D-08). |
+| S-20 | 🟡  | ✔    | [~]    | Framing done: `proto::term` (Hello/Ready, Data, Resize, Exit, Error), see design 5.1. Still open: exec without a PTY and forwarding (D-04, D-05). The README claim was reworded (D-08). |
 | S-21 | 🟡  | ✔    | [x]    | Blocking `spawn_blocking` read/write loops per direction per session. Consider `AsyncFd` or a dedicated thread per PTY.                                                                                                                            |
 
 ### Config / daemon (`main.rs`, `config.rs`, `daemon.toml`)
@@ -312,7 +312,7 @@ Not part of the cleanup or core design. Revisit once the items above are done.
 
 | ID   | Item                                                                                                                                                                                                                  | Related     |
 | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| D-01 | ✔ **Done.** Session framing protocol in `term-proto`, used by `ashd` and `ash`. | S-20 |
+| D-01 | ✔ **Done.** Session framing protocol in `proto::term`, used by `ashd` and `ash`. | S-20 |
 | D-02 | ✔ **Done.** Initial size in `Hello`, SIGWINCH to `Resize`, `TIOCSWINSZ` in `ashd`. | C-06, D-01 |
 | D-03 | ✔ **Done.** `Exit { status }`; `ash connect` exits with it (255 if ash itself failed). | C-06, D-01 |
 | D-04 | Remote command execution (`ash host -- cmd`) without a PTY, with separate stdout and stderr.                                                                                                                          | D-01        |

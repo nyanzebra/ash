@@ -7,7 +7,6 @@ repository.workspace = true
 [dependencies]
 api = { path = "../api", features = ["x509"] }
 proto = { path = "../proto" }
-term-proto = { path = "../term-proto" }
 
 anyhow = { workspace = true }
 base64 = "0.22"

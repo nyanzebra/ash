@@ -15,7 +15,6 @@ members = [
 
   "proto",
   "server",
-  "term-proto"
 ]
 
 # Exclude eBPF programs from default builds - they're built by ebpf/build.rs
@@ -30,7 +29,6 @@ default-members = [
   "priv-api",
   "proto",
   "server",
-  "term-proto"
 ]
 
 [workspace.package]

@@ -13,7 +13,6 @@ api = { path = "../api", features = ["x509"] }
 audit = { path = "../audit" }
 priv-api = { path = "../priv-api" }
 proto = { path = "../proto" }
-term-proto = { path = "../term-proto" }
 
 anyhow = { workspace = true }
 broto = { workspace = true }
