@@ -1,7 +1,7 @@
 //! Length-capped `Vec` for wire types.
 //!
 //! `broto` decodes `Vec<T>` with `Vec::with_capacity(claimed_len)`, so a peer
-//! that claims `u64::MAX` elements makes the process abort on allocation
+//! that claims a huge number of elements makes the process abort on allocation
 //! failure, before it has sent (or been authenticated for) anything else.
 //! Every collection that can appear in a *request* (which is decoded before the
 //! caller is authorised) must use [`Bounded`] instead.
@@ -69,15 +69,16 @@ impl<T: broto::Decode, const MAX: usize> broto::Decode for Bounded<T, MAX> {
     where
         R: broto::AsyncRead + Unpin,
     {
-        let len = u64::decode(reader).await?;
-        if len > MAX as u64 {
+        const { assert!(MAX <= u16::MAX as usize, "broto lengths are u16") };
+        // The same prefix `Vec<T>` uses.
+        let len = u16::decode(reader).await? as usize;
+        if len > MAX {
             return Err(IoError::new(
                 ErrorKind::InvalidData,
                 format!("collection of {len} elements exceeds the limit of {MAX}"),
             )
             .into());
         }
-        let len = len as usize;
         // Don't trust even a legal length for the up-front reservation.
         let mut items = Vec::with_capacity(len.min(256));
         for _ in 0..len {
@@ -112,18 +113,18 @@ mod tests {
 
     #[test]
     fn rejects_over_limit_without_allocating() {
-        let mut bytes = u64::MAX.to_be_bytes().to_vec();
+        let mut bytes = u16::MAX.to_be_bytes().to_vec();
         bytes.extend_from_slice(&[1, 2, 3]);
         assert!(decode(bytes).is_err());
 
-        let mut bytes = 5u64.to_be_bytes().to_vec();
+        let mut bytes = 5u16.to_be_bytes().to_vec();
         bytes.extend_from_slice(&[1, 2, 3, 4, 5]);
         assert!(decode(bytes).is_err());
     }
 
     #[test]
     fn short_input_is_an_error_not_a_panic() {
-        let mut bytes = 4u64.to_be_bytes().to_vec();
+        let mut bytes = 4u16.to_be_bytes().to_vec();
         bytes.push(1);
         assert!(decode(bytes).is_err());
     }

@@ -1,7 +1,8 @@
 use super::{CorrelationId, Role, session::SessionId};
 
-/// Largest role template accepted on the wire.
-pub const MAX_TEMPLATE_BYTES: usize = 64 * 1024;
+/// Largest role template accepted on the wire. A collection's length is a
+/// `u16`, so this can not exceed 65535.
+pub const MAX_TEMPLATE_BYTES: usize = 32 * 1024;
 
 #[derive(Debug, broto::Encode, broto::Decode)]
 pub struct Add {

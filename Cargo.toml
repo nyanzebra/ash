@@ -46,7 +46,7 @@ aya-ebpf = "0.2"
 aya-log-ebpf = "0.2"
 broto = {
   git = "https://github.com/nyanzebra/broto.git",
-  rev = "f5a8977637380f34c7cf5c902b0d8f03e1ba06b2",
+  rev = "799e0bf34eb94a23e1b920ebe98c2bd3bd1a9a81",
   default-features = false,
   features = ["async"]
 }

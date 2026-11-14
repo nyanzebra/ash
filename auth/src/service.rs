@@ -913,7 +913,7 @@ mod tests {
 
     #[tokio::test]
     async fn oversized_collection_is_rejected_before_allocation() {
-        // `role::Add` ends with its template, so the last 8 bytes are the
+        // `role::Add` ends with its template, so the last 2 bytes are the
         // template's length prefix. Claim an absurd length.
         let mut bytes = vec![];
         proto::Request::from(Request::Role(role::Request::Add(role::Add {
@@ -924,8 +924,8 @@ mod tests {
         .encode(&mut futures_util::io::Cursor::new(&mut bytes))
         .await
         .unwrap();
-        let at = bytes.len() - 8;
-        bytes[at..].copy_from_slice(&u64::MAX.to_be_bytes());
+        let at = bytes.len() - 2;
+        bytes[at..].copy_from_slice(&u16::MAX.to_be_bytes());
 
         let (_dir, store) = store().await;
         let (writer, _unused) = tokio::io::duplex(64);

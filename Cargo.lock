@@ -105,7 +105,7 @@ dependencies = [
  "anyhow",
  "api",
  "base64 0.22.1",
- "broto 0.1.0 (git+https://github.com/nyanzebra/broto.git?rev=f5a8977637380f34c7cf5c902b0d8f03e1ba06b2)",
+ "broto 0.1.0 (git+https://github.com/nyanzebra/broto.git?rev=799e0bf34eb94a23e1b920ebe98c2bd3bd1a9a81)",
  "clap",
  "env_logger",
  "futures-util",
@@ -158,7 +158,7 @@ dependencies = [
  "anyhow",
  "api",
  "audit",
- "broto 0.1.0 (git+https://github.com/nyanzebra/broto.git?rev=f5a8977637380f34c7cf5c902b0d8f03e1ba06b2)",
+ "broto 0.1.0 (git+https://github.com/nyanzebra/broto.git?rev=799e0bf34eb94a23e1b920ebe98c2bd3bd1a9a81)",
  "clap",
  "daemon",
  "env_logger",
@@ -245,7 +245,7 @@ dependencies = [
  "api",
  "audit",
  "aws-lc-rs",
- "broto 0.1.0 (git+https://github.com/nyanzebra/broto.git?rev=f5a8977637380f34c7cf5c902b0d8f03e1ba06b2)",
+ "broto 0.1.0 (git+https://github.com/nyanzebra/broto.git?rev=799e0bf34eb94a23e1b920ebe98c2bd3bd1a9a81)",
  "clap",
  "daemon",
  "env_logger",
@@ -487,9 +487,9 @@ dependencies = [
 [[package]]
 name = "broto"
 version = "0.1.0"
-source = "git+https://github.com/nyanzebra/broto.git?rev=f5a8977637380f34c7cf5c902b0d8f03e1ba06b2#f5a8977637380f34c7cf5c902b0d8f03e1ba06b2"
+source = "git+https://github.com/nyanzebra/broto.git?rev=799e0bf34eb94a23e1b920ebe98c2bd3bd1a9a81#799e0bf34eb94a23e1b920ebe98c2bd3bd1a9a81"
 dependencies = [
- "broto-derive 0.1.0 (git+https://github.com/nyanzebra/broto.git?rev=f5a8977637380f34c7cf5c902b0d8f03e1ba06b2)",
+ "broto-derive 0.1.0 (git+https://github.com/nyanzebra/broto.git?rev=799e0bf34eb94a23e1b920ebe98c2bd3bd1a9a81)",
  "futures",
  "futures-io",
  "futures-util",
@@ -521,7 +521,7 @@ dependencies = [
 [[package]]
 name = "broto-derive"
 version = "0.1.0"
-source = "git+https://github.com/nyanzebra/broto.git?rev=f5a8977637380f34c7cf5c902b0d8f03e1ba06b2#f5a8977637380f34c7cf5c902b0d8f03e1ba06b2"
+source = "git+https://github.com/nyanzebra/broto.git?rev=799e0bf34eb94a23e1b920ebe98c2bd3bd1a9a81#799e0bf34eb94a23e1b920ebe98c2bd3bd1a9a81"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1636,7 +1636,7 @@ dependencies = [
 name = "proto"
 version = "0.1.0"
 dependencies = [
- "broto 0.1.0 (git+https://github.com/nyanzebra/broto.git?rev=f5a8977637380f34c7cf5c902b0d8f03e1ba06b2)",
+ "broto 0.1.0 (git+https://github.com/nyanzebra/broto.git?rev=799e0bf34eb94a23e1b920ebe98c2bd3bd1a9a81)",
  "derive_more",
  "futures",
  "thiserror",
