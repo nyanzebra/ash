@@ -528,7 +528,7 @@ flowchart LR
 | Terminal protocol                            | `proto/src/term.rs`, `server/src/session.rs`, `client/src/connect.rs` | Done and tested with in-memory streams: Hello/Ready, Data, Resize, Exit/Error, exit status propagated, clean refusals. Not yet run over a real TLS connection with a real `ash-priv`. |
 | Client enrolment and cert storage            | `client/`                                   | Done: `ash enrol`, `ash connect`, `ash admin ...`; profiles under `~/.config/ash/`.                                                                                    |
 | TOTP                                         | removed                                     | Done.                                                                                                                                                                  |
-| End-to-end tests                             | `e2e/`                                      | Docker suite (privileged container, real users/cgroups/eBPF/ACLs, pty-driven client). The `cli` subset (no root) runs and passes; the **`full` mode has never been run**, see `e2e/README.md`. No systemd units covered. |
+| End-to-end tests                             | `e2e/`                                      | Docker suite (privileged container, real users/cgroups/eBPF/ACLs, pty-driven client). Both modes pass: `cli` (no root) and `full` (34 tests, Docker Desktop on aarch64, kernel 7.0), see `e2e/README.md`. No systemd units covered. |
 
 **Where the implementation differs from the text above**
 

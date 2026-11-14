@@ -51,9 +51,11 @@ jobs:
         run: cargo test -p ebpf --lib -- config
 
   # The privileged end-to-end suite (e2e/README.md): real users, cgroups, eBPF
-  # and ACLs inside a --privileged container. Never run yet, so a failure does
-  # not block anything until it has been seen passing once; then drop
-  # continue-on-error.
+  # and ACLs inside a --privileged container. It passes locally (Docker
+  # Desktop), but it needs a kernel with cgroup v2 and BPF LSM and nobody has
+  # seen GitHub's runners do that, so it does not block until it has passed
+  # there once; then drop continue-on-error. For details of a failure run
+  # `E2E_STRACE=1 e2e/run.sh` locally.
   e2e:
     runs-on: ubuntu-latest
     continue-on-error: true

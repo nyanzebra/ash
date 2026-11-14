@@ -1,9 +1,9 @@
 # First run on a real host
 
 `ash-priv` (users, cgroups, eBPF, ACLs, `setuid`) and the whole path
-`ashd` → `ash-priv` have only been tested with fakes, in a container without
-root, ACL support or a usable kernel BPF. This is the list for running them for
-real. Use a **throw-away VM** (not a shared machine and not a container):
+`ashd` → `ash-priv` pass the Docker suite in `e2e/` (a privileged container).
+This is the list for running them on a real host, which the container does not
+replace (no systemd units, no `install`). Use a **throw-away VM** (not a shared machine and not a container):
 `ash-priv` creates users and changes ACLs. Cgroup v2 and a kernel with
 `CONFIG_CGROUP_BPF` are needed.
 
@@ -12,7 +12,7 @@ see `e2e/README.md`); use this file when that fails and you need to look by hand
 or to try it on a real VM, which the container does not replace (no systemd units,
 no `install`).
 
-Everything below is expected to work, none of it has been seen working. When a
+Everything below is expected to work, but only the container run has been seen working. When a
 step fails, the failing command and the `ash-priv` log are what is needed.
 
 ## 0. Build and unit-level checks as root
