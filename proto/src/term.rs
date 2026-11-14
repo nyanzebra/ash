@@ -19,28 +19,18 @@
 //! `Exit` carries the shell's exit code, or `128 + signal`. `Error` ends the
 //! session and its text is meant for a person.
 
-use std::io;
-
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio_util::compat::TokioAsyncReadCompatExt as _;
 
 pub use bytes::{Bytes, MAX_PAYLOAD};
+
+use crate::Result;
 
 /// The version of this protocol, sent in [`Client::Hello`].
 pub const VERSION: u8 = 1;
 
 /// The longest error text sent, longer ones are cut, not refused.
 const MAX_ERROR_TEXT: usize = 1024;
-
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error("io: {0}")]
-    Io(#[from] io::Error),
-    #[error("malformed frame: {0}")]
-    Malformed(#[from] broto::Error),
-}
-
-pub type Result<T> = std::result::Result<T, Error>;
 
 /// Frames from the client.
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
@@ -67,24 +57,26 @@ pub enum Server {
 }
 
 impl Server {
-    /// Keeps a long text a legal frame, cut on a char boundary.
-    fn bounded(&self) -> std::borrow::Cow<'_, Server> {
-        match self {
-            Server::Error(text) if text.len() > MAX_ERROR_TEXT => {
-                let mut end = MAX_ERROR_TEXT;
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
-                std::borrow::Cow::Owned(Server::Error(text[..end].to_owned()))
+    /// An error frame. Text longer than the protocol allows is cut, on a char
+    /// boundary: the client is better off with half a reason than with none.
+    pub fn error(text: impl Into<String>) -> Self {
+        let mut text = text.into();
+        if text.len() > MAX_ERROR_TEXT {
+            let mut end = MAX_ERROR_TEXT;
+            while !text.is_char_boundary(end) {
+                end -= 1;
             }
-            _ => std::borrow::Cow::Borrowed(self),
+            text.truncate(end);
         }
+        Server::Error(text)
     }
 }
 
+/// Writes one frame.
+///
 /// Encodes into memory first, so a frame goes out in one write and is never
 /// interleaved or left half-encoded by an error.
-async fn write<W: AsyncWrite + Unpin, T: broto::Encode>(w: &mut W, frame: &T) -> Result<()> {
+pub async fn write<W: AsyncWrite + Unpin, T: broto::Encode>(w: &mut W, frame: &T) -> Result<()> {
     let mut wire = Vec::new();
     frame.encode(&mut wire).await?;
     w.write_all(&wire).await?;
@@ -94,7 +86,10 @@ async fn write<W: AsyncWrite + Unpin, T: broto::Encode>(w: &mut W, frame: &T) ->
 
 /// Reads one frame. `None` is a clean end of the stream between frames, being
 /// cut off inside a frame is an error.
-async fn read<R: AsyncRead + Unpin, T: broto::Decode>(r: &mut R) -> Result<Option<T>> {
+///
+/// Not cancel safe: do not use it as a branch of `select!`, read in a task
+/// and pass the frames on.
+pub async fn read<R: AsyncRead + Unpin, T: broto::Decode>(r: &mut R) -> Result<Option<T>> {
     let mut first = [0u8; 1];
     if r.read(&mut first).await? == 0 {
         return Ok(None);
@@ -103,25 +98,6 @@ async fn read<R: AsyncRead + Unpin, T: broto::Decode>(r: &mut R) -> Result<Optio
     let mut frame =
         futures_util::io::AsyncReadExt::chain(futures_util::io::Cursor::new(first), r.compat());
     Ok(Some(T::decode(&mut frame).await?))
-}
-
-pub async fn write_client<W: AsyncWrite + Unpin>(w: &mut W, frame: &Client) -> Result<()> {
-    write(w, frame).await
-}
-
-pub async fn write_server<W: AsyncWrite + Unpin>(w: &mut W, frame: &Server) -> Result<()> {
-    write(w, frame.bounded().as_ref()).await
-}
-
-/// Reads a frame the client sent. Not cancel safe: do not use it as a branch
-/// of `select!`, read in a task and pass the frames on.
-pub async fn read_client<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Client>> {
-    read(r).await
-}
-
-/// Reads a frame the server sent. Not cancel safe, see [`read_client`].
-pub async fn read_server<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Server>> {
-    read(r).await
 }
 
 mod bytes {
@@ -205,14 +181,20 @@ mod tests {
 
     async fn client_round_trip(frame: Client) -> Client {
         let mut wire = vec![];
-        write_client(&mut wire, &frame).await.unwrap();
-        read_client(&mut wire.as_slice()).await.unwrap().unwrap()
+        write(&mut wire, &frame).await.unwrap();
+        read::<_, Client>(&mut wire.as_slice())
+            .await
+            .unwrap()
+            .unwrap()
     }
 
     async fn server_round_trip(frame: Server) -> Server {
         let mut wire = vec![];
-        write_server(&mut wire, &frame).await.unwrap();
-        read_server(&mut wire.as_slice()).await.unwrap().unwrap()
+        write(&mut wire, &frame).await.unwrap();
+        read::<_, Server>(&mut wire.as_slice())
+            .await
+            .unwrap()
+            .unwrap()
     }
 
     #[tokio::test]
@@ -247,7 +229,7 @@ mod tests {
     #[tokio::test]
     async fn the_wire_format_is_stable() {
         let mut wire = vec![];
-        write_client(
+        write(
             &mut wire,
             &Client::Hello {
                 version: 1,
@@ -260,19 +242,17 @@ mod tests {
         assert_eq!(wire, [1, 1, 0, 24, 0, 80]);
 
         let mut wire = vec![];
-        write_client(&mut wire, &Client::Data(b"ab".as_slice().into()))
+        write(&mut wire, &Client::Data(b"ab".as_slice().into()))
             .await
             .unwrap();
         assert_eq!(wire, [2, 0, 2, b'a', b'b']);
 
         let mut wire = vec![];
-        write_server(&mut wire, &Server::Exit { status: 3 })
-            .await
-            .unwrap();
+        write(&mut wire, &Server::Exit { status: 3 }).await.unwrap();
         assert_eq!(wire, [3, 0, 0, 0, 3]);
 
         let mut wire = vec![];
-        write_server(&mut wire, &Server::Ready).await.unwrap();
+        write(&mut wire, &Server::Ready).await.unwrap();
         assert_eq!(wire, [1]);
     }
 
@@ -282,7 +262,7 @@ mod tests {
             let mut wire = vec![2];
             wire.extend(len.to_be_bytes());
             // Nothing follows the length: refusing must not need the bytes.
-            assert!(read_client(&mut wire.as_slice()).await.is_err());
+            assert!(read::<_, Client>(&mut wire.as_slice()).await.is_err());
         }
     }
 
@@ -290,26 +270,30 @@ mod tests {
     async fn oversized_writes_are_refused() {
         let mut wire = vec![];
         assert!(
-            write_server(&mut wire, &Server::Data(vec![0; MAX_PAYLOAD + 1].into()))
+            write(&mut wire, &Server::Data(vec![0; MAX_PAYLOAD + 1].into()))
                 .await
                 .is_err()
         );
         assert!(wire.is_empty());
-        write_server(&mut wire, &Server::Data(vec![0; MAX_PAYLOAD].into()))
+        write(&mut wire, &Server::Data(vec![0; MAX_PAYLOAD].into()))
             .await
             .unwrap();
         assert_eq!(
-            read_server(&mut wire.as_slice()).await.unwrap(),
+            read::<_, Server>(&mut wire.as_slice()).await.unwrap(),
             Some(Server::Data(vec![0; MAX_PAYLOAD].into()))
         );
     }
 
     #[tokio::test]
     async fn end_of_stream_is_clean_only_between_frames() {
-        assert_eq!(read_client(&mut [].as_slice()).await.unwrap(), None);
+        assert_eq!(read::<_, Client>(&mut [].as_slice()).await.unwrap(), None);
         // cut off inside the length, and inside the payload
-        assert!(read_client(&mut [2, 0].as_slice()).await.is_err());
-        assert!(read_client(&mut [2, 0, 4, 1].as_slice()).await.is_err());
+        assert!(read::<_, Client>(&mut [2, 0].as_slice()).await.is_err());
+        assert!(
+            read::<_, Client>(&mut [2, 0, 4, 1].as_slice())
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -319,20 +303,26 @@ mod tests {
             vec![1, 1],       // hello too short
             vec![3, 0, 1, 0], // resize too short
         ] {
-            assert!(read_client(&mut wire.as_slice()).await.is_err(), "{wire:?}");
+            assert!(
+                read::<_, Client>(&mut wire.as_slice()).await.is_err(),
+                "{wire:?}"
+            );
         }
         for wire in [
             vec![99u8],
             vec![3, 0, 1], // status too short
         ] {
-            assert!(read_server(&mut wire.as_slice()).await.is_err(), "{wire:?}");
+            assert!(
+                read::<_, Server>(&mut wire.as_slice()).await.is_err(),
+                "{wire:?}"
+            );
         }
     }
 
     #[tokio::test]
     async fn a_long_error_is_cut_not_refused() {
         let long = "é".repeat(2000);
-        match server_round_trip(Server::Error(long)).await {
+        match server_round_trip(Server::error(long)).await {
             Server::Error(text) => {
                 assert!(text.len() <= MAX_ERROR_TEXT);
                 assert!(text.chars().all(|c| c == 'é'));
@@ -344,21 +334,21 @@ mod tests {
     #[tokio::test]
     async fn frames_follow_each_other() {
         let mut wire = vec![];
-        write_client(&mut wire, &Client::Data(b"a".as_slice().into()))
+        write(&mut wire, &Client::Data(b"a".as_slice().into()))
             .await
             .unwrap();
-        write_client(&mut wire, &Client::Resize { rows: 1, cols: 2 })
+        write(&mut wire, &Client::Resize { rows: 1, cols: 2 })
             .await
             .unwrap();
         let mut r = wire.as_slice();
         assert_eq!(
-            read_client(&mut r).await.unwrap(),
+            read::<_, Client>(&mut r).await.unwrap(),
             Some(Client::Data(b"a".as_slice().into()))
         );
         assert_eq!(
-            read_client(&mut r).await.unwrap(),
+            read::<_, Client>(&mut r).await.unwrap(),
             Some(Client::Resize { rows: 1, cols: 2 })
         );
-        assert_eq!(read_client(&mut r).await.unwrap(), None);
+        assert_eq!(read::<_, Client>(&mut r).await.unwrap(), None);
     }
 }

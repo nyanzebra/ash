@@ -7,7 +7,9 @@ use audit::{Audit, Outcome};
 use log::{error, info, warn};
 use priv_api::Open;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, split},
+    io::{
+        AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadHalf, WriteHalf, split,
+    },
     net::{TcpListener, TcpStream, ToSocketAddrs},
     sync::{Semaphore, watch},
     time::{interval, sleep, timeout},
@@ -137,6 +139,42 @@ enum Why {
     Expired,
 }
 
+impl Why {
+    /// What to log, and the last frame for the client if it is still
+    /// listening, given the shell's `status` if it is known.
+    fn ending(&self, status: Option<i32>) -> (String, Option<proto::term::Server>) {
+        use proto::term::Server;
+        match self {
+            Why::ClientGone => ("client disconnected".to_owned(), None),
+            Why::Authd(End::Revoked) => (
+                "certificate revoked".to_owned(),
+                Some(Server::error("certificate revoked")),
+            ),
+            Why::Authd(End::AuthdUnreachable) => (
+                "authd unreachable".to_owned(),
+                Some(Server::error("authd unreachable")),
+            ),
+            Why::Expired => (
+                "certificate expired".to_owned(),
+                Some(Server::error("certificate expired")),
+            ),
+            Why::Exited(_) | Why::TerminalClosed => match status {
+                Some(status) => (
+                    format!("shell exited ({status})"),
+                    Some(Server::Exit { status }),
+                ),
+                None => (
+                    match self {
+                        Why::Exited(_) => "ash-priv went away".to_owned(),
+                        _ => "terminal closed".to_owned(),
+                    },
+                    Some(Server::error("the session ended unexpectedly")),
+                ),
+            },
+        }
+    }
+}
+
 /// What the output task is asked to do.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Mode {
@@ -156,7 +194,7 @@ struct Output<W> {
 /// client must not hold the session open past revocation or expiry.
 async fn send<W: AsyncWrite + Unpin>(writer: &mut W, frame: &proto::term::Server) -> bool {
     matches!(
-        timeout(WRITE_TIMEOUT, proto::term::write_server(writer, frame)).await,
+        timeout(WRITE_TIMEOUT, proto::term::write(writer, frame)).await,
         Ok(Ok(()))
     )
 }
@@ -209,7 +247,7 @@ where
     W: AsyncWrite + Unpin,
 {
     loop {
-        match proto::term::read_client(&mut client).await {
+        match proto::term::read(&mut client).await {
             Ok(Some(proto::term::Client::Data(data))) => {
                 if pty.write_all(&data).await.is_err() {
                     return;
@@ -229,7 +267,7 @@ where
 
 /// The client's first frame: protocol version and terminal size.
 async fn hello<R: AsyncRead + Unpin>(client: &mut R) -> Result<(u16, u16)> {
-    let frame = timeout(HELLO_TIMEOUT, proto::term::read_client(client))
+    let frame = timeout(HELLO_TIMEOUT, proto::term::read(client))
         .await
         .map_err(|_| Error::PermissionDenied("no hello".to_owned()))?
         .map_err(|e| Error::PermissionDenied(format!("bad hello: {e}")))?;
@@ -252,175 +290,238 @@ pub(crate) async fn session<S>(stream: S, id: Identity, ctx: &Context) -> Result
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (mut client_in, mut client_out) = split(stream);
+    let (reader, writer) = split(stream);
+    let connection = Connection {
+        ctx,
+        id,
+        reader,
+        writer,
+    };
+    let Some(running) = connection.admit().await?.open().await? else {
+        return Ok(());
+    };
+    running.relay().await
+}
 
-    // Tells the client why, then fails. Only text that is safe to show.
-    macro_rules! refuse {
-        ($shown:expr, $err:expr) => {{
-            let _ = send(&mut client_out, &proto::term::Server::Error($shown)).await;
-            return Err($err);
-        }};
+/// An authenticated client, before it has said anything. A session goes
+/// `Connection`, `Admitted` (it said hello), `Running` (it has a shell): each
+/// step consumes the one before, so a step can not be skipped or repeated.
+struct Connection<'a, S> {
+    ctx: &'a Context,
+    id: Identity,
+    reader: ReadHalf<S>,
+    writer: WriteHalf<S>,
+}
+
+/// The client said hello: a protocol version we speak and a terminal size.
+struct Admitted<'a, S> {
+    connection: Connection<'a, S>,
+    rows: u16,
+    cols: u16,
+}
+
+/// The shell is open and the client has been told so.
+struct Running<'a, S> {
+    connection: Connection<'a, S>,
+    pty: Pty,
+    resizer: Resizer,
+    lease: priv_api::Lease,
+}
+
+impl<'a, S> Connection<'a, S>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    /// Tells the client why the session is over, then returns the error to
+    /// fail with. `shown` has to be text that is safe to show.
+    async fn refuse(mut self, shown: impl Into<String>, err: Error) -> Error {
+        let _ = send(&mut self.writer, &proto::term::Server::error(shown)).await;
+        err
     }
 
-    let (rows, cols) = match hello(&mut client_in).await {
-        Ok(size) => size,
-        Err(err) => refuse!(err.to_string(), err),
-    };
+    /// Reads the client's hello.
+    async fn admit(mut self) -> Result<Admitted<'a, S>> {
+        match hello(&mut self.reader).await {
+            Ok((rows, cols)) => Ok(Admitted {
+                connection: self,
+                rows,
+                cols,
+            }),
+            Err(err) => Err(self.refuse(err.to_string(), err).await),
+        }
+    }
 
-    // Nothing happens before this is on record.
-    record(ctx, "session.open", Outcome::Attempt, &id, &[])?;
+    /// The certificate must be good *now*; if authd can not say, it is not.
+    async fn check(&self) -> std::result::Result<(), &'static str> {
+        match self
+            .ctx
+            .authd
+            .check(self.id.account_id, self.id.session_id)
+            .await
+        {
+            Check::Live => Ok(()),
+            Check::Revoked => Err("certificate revoked"),
+            _ => Err("authd unreachable"),
+        }
+    }
+}
 
-    // The certificate must be good *now*; if authd can not say, it is not.
-    match ctx.authd.check(id.account_id, id.session_id).await {
-        Check::Live => {}
-        check => {
-            let reason = match check {
-                Check::Revoked => "certificate revoked",
-                _ => "authd unreachable",
-            };
+impl<'a, S> Admitted<'a, S>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    /// Has `ash-priv` open the shell and tells the client it is ready. `None`
+    /// if the client left before it was told.
+    async fn open(self) -> Result<Option<Running<'a, S>>> {
+        let Admitted {
+            mut connection,
+            rows,
+            cols,
+        } = self;
+        let id = &connection.id;
+
+        // Nothing happens before this is on record.
+        record(connection.ctx, "session.open", Outcome::Attempt, id, &[])?;
+
+        if let Err(reason) = connection.check().await {
             let _ = record(
-                ctx,
+                connection.ctx,
                 "session.open",
                 Outcome::Denied,
-                &id,
+                id,
                 &[("reason", reason.to_owned())],
             );
-            refuse!(
-                reason.to_owned(),
-                Error::PermissionDenied(reason.to_owned())
-            );
+            let err = Error::PermissionDenied(reason.to_owned());
+            return Err(connection.refuse(reason, err).await);
         }
-    }
 
-    let open = Open {
-        account_id: id.account_id.to_string(),
-        role: id.role.to_string(),
-        session_id: id.session_id.to_string(),
-        rows,
-        cols,
-    };
-    let (master, mut lease) = match ctx.priv_ash.open(open).await {
-        Ok(opened) => opened,
-        Err(err) => {
-            let _ = record(
-                ctx,
-                "session.open",
-                Outcome::Error,
-                &id,
-                &[("reason", err.to_string())],
-            );
-            let shown = match &err {
-                priv_api::Error::Refused(reason) => reason.clone(),
-                _ => "unable to open the session".to_owned(),
-            };
-            refuse!(
-                shown,
-                Error::Other(format!("unable to open the session: {err}"))
-            );
+        let open = Open {
+            account_id: id.account_id.to_string(),
+            role: id.role.to_string(),
+            session_id: id.session_id.to_string(),
+            rows,
+            cols,
+        };
+        let (master, lease) = match connection.ctx.priv_ash.open(open).await {
+            Ok(opened) => opened,
+            Err(err) => {
+                let _ = record(
+                    connection.ctx,
+                    "session.open",
+                    Outcome::Error,
+                    id,
+                    &[("reason", err.to_string())],
+                );
+                let shown = match &err {
+                    priv_api::Error::Refused(reason) => reason.clone(),
+                    _ => "unable to open the session".to_owned(),
+                };
+                let err = Error::Other(format!("unable to open the session: {err}"));
+                return Err(connection.refuse(shown, err).await);
+            }
+        };
+        let pty = Pty::new(master)?;
+        let resizer = pty.resizer()?;
+        record(
+            connection.ctx,
+            "session.open",
+            Outcome::Ok,
+            id,
+            &[("pid", lease.pid().to_string())],
+        )?;
+        info!(
+            "account '{}' in role '{}': session '{}' open",
+            id.account_id, id.role, id.session_id
+        );
+        if !send(&mut connection.writer, &proto::term::Server::Ready).await {
+            return Ok(None);
         }
-    };
-    let pty = Pty::new(master)?;
-    let resizer = pty.resizer()?;
-    record(
-        ctx,
-        "session.open",
-        Outcome::Ok,
-        &id,
-        &[("pid", lease.pid().to_string())],
-    )?;
-    info!(
-        "account '{}' in role '{}': session '{}' open",
-        id.account_id, id.role, id.session_id
-    );
-    if !send(&mut client_out, &proto::term::Server::Ready).await {
-        return Ok(());
+        Ok(Some(Running {
+            connection,
+            pty,
+            resizer,
+            lease,
+        }))
     }
+}
 
-    let remaining = id
-        .not_after
-        .duration_since(SystemTime::now())
-        .unwrap_or_default();
+impl<S> Running<'_, S>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    /// Relays between the client and the shell until either ends, or the
+    /// certificate does, then tells the client how it ended.
+    async fn relay(self) -> Result<()> {
+        let Running {
+            connection,
+            pty,
+            resizer,
+            mut lease,
+        } = self;
+        let Connection {
+            ctx,
+            id,
+            reader,
+            writer,
+        } = connection;
 
-    // Each direction is its own task so that a full terminal does not hold
-    // up the output, and neither is ever cancelled half way through a frame.
-    let (pty_out, pty_in) = split(pty);
-    let (mode, mode_rx) = watch::channel(Mode::Run);
-    let mut output = tokio::spawn(output(pty_out, client_out, mode_rx));
-    let mut input = tokio::spawn(input(client_in, pty_in, resizer));
+        let remaining = id
+            .not_after
+            .duration_since(SystemTime::now())
+            .unwrap_or_default();
 
-    let mut finished = None;
-    let why = tokio::select! {
-        _ = &mut input => Why::ClientGone,
-        out = &mut output => {
-            finished = out.ok();
-            Why::TerminalClosed
+        // Each direction is its own task so that a full terminal does not hold
+        // up the output, and neither is ever cancelled half way through a frame.
+        let (pty_out, pty_in) = split(pty);
+        let (mode, mode_rx) = watch::channel(Mode::Run);
+        let mut output = tokio::spawn(output(pty_out, writer, mode_rx));
+        let mut input = tokio::spawn(input(reader, pty_in, resizer));
+
+        let mut finished = None;
+        let why = tokio::select! {
+            _ = &mut input => Why::ClientGone,
+            out = &mut output => {
+                finished = out.ok();
+                Why::TerminalClosed
+            }
+            status = lease.exited() => Why::Exited(status),
+            end = watch(ctx, &id) => Why::Authd(end),
+            _ = sleep(remaining) => Why::Expired,
+        };
+
+        // The shell has exited: let its last output through. Anything else, stop.
+        let _ = mode.send(match why {
+            Why::Exited(_) => Mode::Drain,
+            _ => Mode::Stop,
+        });
+        let finished = match finished {
+            Some(out) => Some(out),
+            None => output.await.ok(),
+        };
+        input.abort();
+
+        // A terminal that closed usually means the shell is exiting: its status
+        // follows in a moment.
+        let status = match &why {
+            Why::Exited(status) => *status,
+            Why::TerminalClosed => timeout(EXIT_WAIT, lease.exited()).await.ok().flatten(),
+            _ => None,
+        };
+
+        let (reason, last) = why.ending(status);
+        if let (Some(mut out), Some(frame)) = (finished, last)
+            && !out.broken
+            && send(&mut out.writer, &frame).await
+        {
+            let _ = out.writer.shutdown().await;
         }
-        status = lease.exited() => Why::Exited(status),
-        end = watch(ctx, &id) => Why::Authd(end),
-        _ = sleep(remaining) => Why::Expired,
-    };
 
-    // The shell has exited: let its last output through. Anything else, stop.
-    let _ = mode.send(match why {
-        Why::Exited(_) => Mode::Drain,
-        _ => Mode::Stop,
-    });
-    let finished = match finished {
-        Some(out) => Some(out),
-        None => output.await.ok(),
-    };
-    input.abort();
-
-    // A terminal that closed usually means the shell is exiting: its status
-    // follows in a moment.
-    let status = match &why {
-        Why::Exited(status) => *status,
-        Why::TerminalClosed => timeout(EXIT_WAIT, lease.exited()).await.ok().flatten(),
-        _ => None,
-    };
-
-    let (reason, last) = match &why {
-        Why::ClientGone => ("client disconnected".to_owned(), None),
-        Why::Authd(End::Revoked) => (
-            "certificate revoked".to_owned(),
-            Some(proto::term::Server::Error("certificate revoked".to_owned())),
-        ),
-        Why::Authd(End::AuthdUnreachable) => (
-            "authd unreachable".to_owned(),
-            Some(proto::term::Server::Error("authd unreachable".to_owned())),
-        ),
-        Why::Expired => (
-            "certificate expired".to_owned(),
-            Some(proto::term::Server::Error("certificate expired".to_owned())),
-        ),
-        Why::Exited(_) | Why::TerminalClosed => match status {
-            Some(status) => (
-                format!("shell exited ({status})"),
-                Some(proto::term::Server::Exit { status }),
-            ),
-            None => (
-                match why {
-                    Why::Exited(_) => "ash-priv went away".to_owned(),
-                    _ => "terminal closed".to_owned(),
-                },
-                Some(proto::term::Server::Error(
-                    "the session ended unexpectedly".to_owned(),
-                )),
-            ),
-        },
-    };
-    if let (Some(mut out), Some(frame)) = (finished, last)
-        && !out.broken
-        && send(&mut out.writer, &frame).await
-    {
-        let _ = out.writer.shutdown().await;
+        // Dropping the lease at the end of this function makes ash-priv kill and
+        // remove the session.
+        warn!("session '{}' ended: {reason}", id.session_id);
+        let _ = record(ctx, "session.end", Outcome::Ok, &id, &[("reason", reason)]);
+        Ok(())
     }
-
-    // Dropping the lease at the end of this function makes ash-priv kill and
-    // remove the session.
-    warn!("session '{}' ended: {reason}", id.session_id);
-    let _ = record(ctx, "session.end", Outcome::Ok, &id, &[("reason", reason)]);
-    Ok(())
 }
 
 /// Resolves when the session has to end because of what authd says.
@@ -621,10 +722,10 @@ mod tests {
         std::fs::read_to_string(path).unwrap()
     }
 
-    use proto::term::{Client, Server, read_server, write_client};
+    use proto::term::{Client, Server, read, write};
 
     async fn hello<S: AsyncWrite + Unpin>(client: &mut S) {
-        write_client(
+        write(
             client,
             &Client::Hello {
                 version: proto::term::VERSION,
@@ -638,7 +739,7 @@ mod tests {
 
     /// The next frame, failing the test instead of hanging.
     async fn next<S: AsyncRead + Unpin>(client: &mut S) -> Option<Server> {
-        timeout(Duration::from_secs(5), read_server(client))
+        timeout(Duration::from_secs(5), read::<_, Server>(client))
             .await
             .expect("the server must answer")
             .unwrap()
@@ -665,10 +766,10 @@ mod tests {
         let drive = async {
             hello(&mut client).await;
             assert_eq!(next(&mut client).await, Some(Server::Ready));
-            write_client(&mut client, &Client::Data(b"hello".as_slice().into()))
+            write(&mut client, &Client::Data(b"hello".as_slice().into()))
                 .await
                 .unwrap();
-            write_client(
+            write(
                 &mut client,
                 &Client::Resize {
                     rows: 30,
@@ -743,7 +844,7 @@ mod tests {
         let drive = async {
             hello(&mut client).await;
             assert_eq!(next(&mut client).await, Some(Server::Ready));
-            write_client(&mut client, &Client::Data(b"x".as_slice().into()))
+            write(&mut client, &Client::Data(b"x".as_slice().into()))
                 .await
                 .unwrap();
             assert_eq!(
@@ -817,7 +918,7 @@ mod tests {
 
         // data before hello
         let (mut client, server) = tokio::io::duplex(1024);
-        write_client(&mut client, &Client::Data(b"x".as_slice().into()))
+        write(&mut client, &Client::Data(b"x".as_slice().into()))
             .await
             .unwrap();
         assert!(
@@ -829,7 +930,7 @@ mod tests {
 
         // a protocol this server does not speak
         let (mut client, server) = tokio::io::duplex(1024);
-        write_client(
+        write(
             &mut client,
             &Client::Hello {
                 version: 99,

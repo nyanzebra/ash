@@ -142,7 +142,7 @@ where
     O: AsyncWrite + Send + Unpin + 'static,
 {
     let (mut from_server, mut to_server) = tokio::io::split(stream);
-    proto::term::write_client(
+    proto::term::write(
         &mut to_server,
         &proto::term::Client::Hello {
             version: proto::term::VERSION,
@@ -151,7 +151,7 @@ where
         },
     )
     .await?;
-    match proto::term::read_server(&mut from_server).await? {
+    match proto::term::read(&mut from_server).await? {
         Some(proto::term::Server::Ready) => {}
         Some(proto::term::Server::Error(reason)) => return Ok(Outcome::Error(reason)),
         Some(_) => bail!("the server answered with something unexpected"),
@@ -163,10 +163,7 @@ where
     let (frames, mut queue) = mpsc::channel::<proto::term::Client>(32);
     let mut writer = tokio::spawn(async move {
         while let Some(frame) = queue.recv().await {
-            if proto::term::write_client(&mut to_server, &frame)
-                .await
-                .is_err()
-            {
+            if proto::term::write(&mut to_server, &frame).await.is_err() {
                 return Outcome::Closed("connection error");
             }
         }
@@ -205,7 +202,7 @@ where
 
     let mut screen = tokio::spawn(async move {
         loop {
-            match proto::term::read_server(&mut from_server).await {
+            match proto::term::read(&mut from_server).await {
                 Ok(Some(proto::term::Server::Data(data))) => {
                     if output.write_all(&data).await.is_err() || output.flush().await.is_err() {
                         return Outcome::Closed("cannot write to the terminal");
@@ -278,7 +275,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use proto::term::{Client, Server, read_client, write_server};
+    use proto::term::{Client, Server, read, write};
     use tokio::io::duplex;
 
     use super::*;
@@ -329,7 +326,7 @@ mod tests {
     async fn says_hello_with_the_terminal_size_first() {
         let mut rig = rig();
         assert_eq!(
-            read_client(&mut rig.server).await.unwrap(),
+            read::<_, Client>(&mut rig.server).await.unwrap(),
             Some(Client::Hello {
                 version: proto::term::VERSION,
                 rows: 24,
@@ -341,25 +338,25 @@ mod tests {
     #[tokio::test]
     async fn keys_resizes_output_and_the_exit_status_all_pass_through() {
         let mut rig = rig();
-        read_client(&mut rig.server).await.unwrap(); // hello
-        write_server(&mut rig.server, &Server::Ready).await.unwrap();
+        read::<_, Client>(&mut rig.server).await.unwrap(); // hello
+        write(&mut rig.server, &Server::Ready).await.unwrap();
 
         rig.keys.write_all(b"ls\r").await.unwrap();
         assert_eq!(
-            read_client(&mut rig.server).await.unwrap(),
+            read::<_, Client>(&mut rig.server).await.unwrap(),
             Some(Client::Data(b"ls\r".as_slice().into()))
         );
 
         rig.resize.send((50, 132)).await.unwrap();
         assert_eq!(
-            read_client(&mut rig.server).await.unwrap(),
+            read::<_, Client>(&mut rig.server).await.unwrap(),
             Some(Client::Resize {
                 rows: 50,
                 cols: 132
             })
         );
 
-        write_server(
+        write(
             &mut rig.server,
             &Server::Data(b"file\r\n".as_slice().into()),
         )
@@ -369,7 +366,7 @@ mod tests {
         rig.screen.read_exact(&mut shown).await.unwrap();
         assert_eq!(&shown, b"file\r\n");
 
-        write_server(&mut rig.server, &Server::Exit { status: 3 })
+        write(&mut rig.server, &Server::Exit { status: 3 })
             .await
             .unwrap();
         assert_eq!(finished(rig).await, Outcome::Exit(3));
@@ -378,8 +375,8 @@ mod tests {
     #[tokio::test]
     async fn a_refusal_is_reported() {
         let mut rig = rig();
-        read_client(&mut rig.server).await.unwrap();
-        write_server(
+        read::<_, Client>(&mut rig.server).await.unwrap();
+        write(
             &mut rig.server,
             &Server::Error("certificate revoked".into()),
         )
@@ -408,11 +405,11 @@ mod tests {
                 Ok(())
             },
         ));
-        read_client(&mut server).await.unwrap();
+        read::<_, Client>(&mut server).await.unwrap();
         tokio::task::yield_now().await;
         assert!(!taken.load(std::sync::atomic::Ordering::SeqCst));
-        write_server(&mut server, &Server::Ready).await.unwrap();
-        write_server(&mut server, &Server::Exit { status: 0 })
+        write(&mut server, &Server::Ready).await.unwrap();
+        write(&mut server, &Server::Exit { status: 0 })
             .await
             .unwrap();
         assert_eq!(run.await.unwrap().unwrap(), Outcome::Exit(0));
@@ -422,8 +419,8 @@ mod tests {
     #[tokio::test]
     async fn a_server_that_hangs_up_is_a_closed_connection() {
         let mut rig = rig();
-        read_client(&mut rig.server).await.unwrap();
-        write_server(&mut rig.server, &Server::Ready).await.unwrap();
+        read::<_, Client>(&mut rig.server).await.unwrap();
+        write(&mut rig.server, &Server::Ready).await.unwrap();
         drop(rig.server);
         rig.server = duplex(1).0;
         assert_eq!(finished(rig).await, Outcome::Closed("closed by the server"));
@@ -432,8 +429,8 @@ mod tests {
     #[tokio::test]
     async fn an_answer_that_is_not_ready_is_an_error() {
         let mut rig = rig();
-        read_client(&mut rig.server).await.unwrap();
-        write_server(&mut rig.server, &Server::Data(vec![1].into()))
+        read::<_, Client>(&mut rig.server).await.unwrap();
+        write(&mut rig.server, &Server::Data(vec![1].into()))
             .await
             .unwrap();
         assert!(rig.outcome.await.unwrap().is_err());
