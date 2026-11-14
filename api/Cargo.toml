@@ -27,16 +27,5 @@ rcgen = { workspace = true }
 time = { workspace = true }
 x509-parser = { workspace = true }
 
-[build-dependencies]
-broto-buff = {
-  git = "https://github.com/nyanzebra/broto-buff.git",
-  rev = "9c177a39ea6b1876c8471eff708802f5c42bbefa",
-  default-features = false,
-  features = ["async"]
-}
-serde = { workspace = true }
-yaml_serde = "0.10"
-
-
 [features]
 x509 = ["dep:x509-parser", "dep:thiserror"]

@@ -105,7 +105,7 @@ flowchart TD
 | Session server    | `server` → `ashd`                   | **One** mTLS session listener. Validates certs against authd, tracks live sessions, enforces revocation and cert expiry. **Unprivileged**, no capabilities.                     |
 | Privileged helper | new → `ash-priv` 🔶                 | Root. Narrow API over a Unix socket, identified by `SO_PEERCRED`. Creates users and groups, applies ACLs, creates cgroups, attaches eBPF, drops privileges and execs the shell. |
 | Auth daemon       | `auth` → `authd`                    | Accounts, admins, roles, one-time tokens, certificate authority, revocations. **Two** listeners: TLS (enrolment and admin) and a Unix socket (`ashd` and local root).           |
-| Wire types        | `proto` (generated), `api`          | Versioned request/response messages from `api/spec/v1.yaml`.                                                                                                                    |
+| Wire types        | `proto`, `api`                      | `proto`: hand-written `broto` messages (versioned). `api`: the domain types.     |
 | Sandbox pieces    | `cgroups`, `ebpf`, `access-control` | Used by `ash-priv`. `cgroups` is consumed as a **git dependency** ✅.                                                                                                           |
 
 ---

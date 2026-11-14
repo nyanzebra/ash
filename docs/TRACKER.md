@@ -39,7 +39,7 @@ Review caveat: runtime behaviour of `ashd` and the eBPF programs has never been 
 | B-09 | ⚪  | ✔    | [~]    | The old `docker/*/Dockerfile` copied binaries from the wrong place and could not build `ebpf` (no nightly, no `bpf-linker`). **Replaced**: `docker/` is deleted, `e2e/Dockerfile` builds all binaries (nightly + `bpf-linker`) and is the one image. **Built and run** on Docker Desktop (aarch64, kernel 7.0): `e2e/run.sh` passes (34 tests). |
 | B-10 | 🟡  | ✔    | [~]    | `.github/workflows/ci.yml`: fmt, clippy `-D warnings`, tests (without `ebpf` and `access-control`, which need a kernel and ACLs). (The `config::` filter was an invalid YAML scalar, fixed; an `e2e` job runs `e2e/run.sh full`; it passes locally on Docker Desktop but has **not run on GitHub yet**, so it stays non-blocking (`continue-on-error`) until it has: the runner kernel needs cgroup v2 and BPF LSM, unverified.) **Not run on GitHub yet**, check the first run (nightly + `bpf-linker` setup in particular). |
 | B-11 | 🟠  | ✔    | [x]    | `authd` tests (`auth/src/main.rs`, ~L375) and `server/src/auth.rs` pass tokio streams (`DuplexStream`, `ReadHalf`, `WriteHalf<UnixStream>`) to `broto` encode/decode, which needs `broto::AsyncRead/AsyncWrite` (futures-io traits). Wrap with `tokio_util::compat`. The `server/src/auth.rs` part goes away with S-02. |
-| B-12 | 🟡  | ✔    | [x]    | `broto-buff` `main` (`9c177a3`) changed its spec schema; `api/spec/v1.yaml` ported to the new schema and `api/build.rs` works. Note: the generated `api/src/api/` is still unused by the hand-written code (`lib.rs` has no `mod api;`). Decide later whether to generate `proto` from the spec or delete `build.rs`, spec and `src/api/`. |
+| B-12 | 🟡  | ✔    | [x]    | `broto-buff` `main` (`9c177a3`) changed its spec schema. **Done:** the generated code was never used, so `api/build.rs`, `api/spec/v1.yaml` and `api/src/api/` are deleted, along with the `broto-buff` and `yaml_serde` build dependencies. `proto` stays hand-written on `broto`. |
 | B-13 | 🟡  | ✔    | [x]    | Toolchain and crates updated: `rust-toolchain.toml` pinned to `1.99.1` (was `stable`; `aya-build 0.2.1` needs rustc ≥ 1.98), `cargo update` run. State: `api`, `authd`, `ash` build; `ashd` fails only on S-05 (sandbox signature) and B-11 (auth proxy). `access-control` builds. |
 
 ---
@@ -267,7 +267,7 @@ All privileged work lives here. `ashd` has no capabilities and sends IDs only (n
 | X-01 | 🟠  | ✔    | [x]    | See B-02 (`furl` removed). |
 | X-02 | 🟡  | ✔    | [x]    | `api::id` `tests` feature switches the id generator to a global `OnceLock` that panics if unset; fragile (feature-gating production behaviour).                        |
 | X-03 | 🟡  | ✔    | [ ]    | `PublicKey` is actually a CSR PEM (naming). `Role` accepts any string (no validation).                                                                                 |
-| X-04 | ⚪  | ✔    | [x]    | `proto` is generated code with zero tests. `api/build.rs` depends on an external `broto-buff` git branch (`main`): unpinned. Same for `broto`, `daemon` and `cgroups`. **Done:** `broto`, `broto-buff`, `cgroups`, `daemon` and `aya-build` are pinned by `rev` (the commits that were in `Cargo.lock`). `proto` now has tests for `Bounded`. |
+| X-04 | ⚪  | ✔    | [x]    | `proto` had zero tests, and the former `api/build.rs` depended on an unpinned `broto-buff` branch (since removed, B-12). Same for `broto`, `daemon` and `cgroups`. **Done:** `broto`, `cgroups`, `daemon` and `aya-build` are pinned by `rev` (the commits that were in `Cargo.lock`). `proto` now has tests for `Bounded`. |
 
 ### `access-control`
 
@@ -296,7 +296,7 @@ All privileged work lives here. `ashd` has no capabilities and sends IDs only (n
 | X-15 | 🟠  | ?    | [ ]    | `Cgroup::build` writes `cgroup.subtree_control` inside the new cgroup. Controllers must be enabled in the **parent** (`/sys/fs/cgroup` and `/sys/fs/cgroup/ash`) for limit files to exist. Needs a bootstrap step. |
 | X-16 | 🟡  | ✔    | [ ]    | `Cgroup: Clone` + `Drop` that deletes the cgroup is a footgun (S-06). Make it non-`Clone`, or use `Arc`.                                                                                                           |
 | X-17 | 🟡  | ✔    | [ ]    | `CGROUP_BASE = "/sys/fs/cgroup/ash"` hard-coded; session names are not validated.                                                                                                                                  |
-| X-18 | ⚪  | ✔    | [x]    | Two copies exist (local crate and git dep). _Decision:_ git dep wins; see B-01 (code not yet pushed). Also pin `broto`, `broto-buff`, `daemon`, `cgroups` to commits/tags (X-04). **Done:** the git dep is used and pinned by `rev` (X-04). |
+| X-18 | ⚪  | ✔    | [x]    | Two copies exist (local crate and git dep). _Decision:_ git dep wins; see B-01 (code not yet pushed). Also pin `broto`, `daemon`, `cgroups` to commits/tags (X-04). **Done:** the git dep is used and pinned by `rev` (X-04). |
 
 ### `fifo`
 
