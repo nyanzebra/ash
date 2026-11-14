@@ -31,7 +31,7 @@ pub(crate) struct Shared {
     pub(crate) store: Mutex<Store>,
     pub(crate) audit: Audit,
     /// The `ash-priv` socket for removals, if there is an `ash-priv`.
-    pub(crate) priv_socket: Option<std::path::PathBuf>,
+    pub(crate) priv_ash: Option<priv_api::Client>,
 }
 
 /// Who is on the other end of a connection.
@@ -405,17 +405,17 @@ fn removal_of(request: &Request) -> Option<Removal> {
 /// here. A failure is therefore recorded and logged, not returned: it leaves
 /// an unreachable user behind, never a way in.
 async fn deprovision(shared: &Shared, actor: &str, removal: Removal) {
-    let Some(socket) = &shared.priv_socket else {
+    let Some(priv_ash) = &shared.priv_ash else {
         return;
     };
     let work = async {
         let mut users = vec![];
         match &removal {
-            Removal::Account(id) => users.extend(priv_api::remove_account(socket, id).await?),
-            Removal::Role(role) => users.extend(priv_api::remove_role(socket, role).await?),
+            Removal::Account(id) => users.extend(priv_ash.remove_account(id).await?),
+            Removal::Role(role) => users.extend(priv_ash.remove_role(role).await?),
             Removal::AccountRoles(id, roles) => {
                 for role in roles {
-                    users.extend(priv_api::remove_account_role(socket, id, role).await?);
+                    users.extend(priv_ash.remove_account_role(id, role).await?);
                 }
             }
         }
@@ -751,7 +751,7 @@ mod tests {
             Arc::new(Shared {
                 store: Mutex::new(store),
                 audit,
-                priv_socket: None,
+                priv_ash: None,
             }),
         )
     }
@@ -829,19 +829,16 @@ mod tests {
         let listener = tokio::net::UnixListener::bind(path).unwrap();
         let log = seen.clone();
         tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                let Ok((request, _)) = priv_api::read_frame::<priv_api::Request>(&mut stream).await
-                else {
+            while let Ok((stream, _)) = listener.accept().await {
+                let mut channel = priv_api::PrivChannel::new(stream);
+                let Ok((request, _)) = channel.recv().await else {
                     continue;
                 };
                 log.lock().unwrap().push(request);
                 let users = vec!["ash-test".to_owned()];
-                _ = priv_api::write_frame(
-                    &mut stream,
-                    &priv_api::Response::Removed { users },
-                    None,
-                )
-                .await;
+                _ = channel
+                    .send(&priv_api::Response::Removed { users }, None)
+                    .await;
             }
         });
         seen
@@ -852,7 +849,7 @@ mod tests {
         let (dir, mut shared) = store().await;
         let socket = dir.path().join("priv.sock");
         let seen = fake_priv(&socket);
-        Arc::get_mut(&mut shared).unwrap().priv_socket = Some(socket);
+        Arc::get_mut(&mut shared).unwrap().priv_ash = Some(priv_api::Client::new(socket));
 
         let id = add_ack(&dispatch(&shared, &Caller::Local, add_account(1)).await, 1).unwrap();
         let remove_roles = Request::Account(account::Request::RemoveRoles(account::RemoveRoles {
@@ -891,7 +888,8 @@ mod tests {
     #[tokio::test]
     async fn an_unreachable_ash_priv_does_not_undo_the_removal() {
         let (dir, mut shared) = store().await;
-        Arc::get_mut(&mut shared).unwrap().priv_socket = Some(dir.path().join("nobody.sock"));
+        Arc::get_mut(&mut shared).unwrap().priv_ash =
+            Some(priv_api::Client::new(dir.path().join("nobody.sock")));
         let id = add_ack(&dispatch(&shared, &Caller::Local, add_account(1)).await, 1).unwrap();
         let response = dispatch(
             &shared,

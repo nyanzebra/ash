@@ -5,11 +5,10 @@ edition.workspace = true
 repository.workspace = true
 
 [dependencies]
-nix = { workspace = true, features = ["socket", "uio"] }
-serde = { workspace = true }
-serde_json = { workspace = true }
+broto = { workspace = true }
+ipc = { path = "../ipc" }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["net", "io-util"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tempfile = { workspace = true }
+tokio = { workspace = true }

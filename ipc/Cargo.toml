@@ -1,0 +1,14 @@
+[package]
+name = "ipc"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+broto = { workspace = true }
+rustix = { workspace = true, features = ["net"] }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["net"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "time"] }

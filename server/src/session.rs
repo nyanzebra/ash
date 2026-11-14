@@ -1,5 +1,4 @@
 use std::{
-    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
@@ -44,7 +43,7 @@ const MAX_SIZE: u16 = 1000;
 /// What a session needs from the outside.
 pub(crate) struct Context {
     pub(crate) authd: Authd,
-    pub(crate) priv_socket: PathBuf,
+    pub(crate) priv_ash: priv_api::Client,
     pub(crate) audit: Audit,
     /// How often authd is asked whether the certificate is still good.
     pub(crate) recheck: Duration,
@@ -300,7 +299,7 @@ where
         rows,
         cols,
     };
-    let (master, mut lease) = match priv_api::open(&ctx.priv_socket, open).await {
+    let (master, mut lease) = match ctx.priv_ash.open(open).await {
         Ok(opened) => opened,
         Err(err) => {
             let _ = record(
@@ -442,7 +441,7 @@ async fn watch(ctx: &Context, id: &Identity) -> End {
 mod tests {
     use std::{
         io::{Read as _, Write as _},
-        os::fd::AsRawFd as _,
+        os::fd::AsFd as _,
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     };
 
@@ -452,7 +451,7 @@ mod tests {
     };
     use broto::{Decode as _, Encode as _};
     use futures_util::io::AsyncReadExt as _;
-    use priv_api::{Response as PrivResponse, write_frame};
+    use priv_api::{PrivChannel, Response as PrivResponse};
     use tokio::net::UnixListener;
     use tokio_util::compat::TokioAsyncReadCompatExt as _;
 
@@ -527,14 +526,13 @@ mod tests {
         let listener = UnixListener::bind(path).unwrap();
         tokio::spawn(async move {
             loop {
-                let Ok((mut stream, _)) = listener.accept().await else {
+                let Ok((stream, _)) = listener.accept().await else {
                     return;
                 };
                 let (opens, closed) = (opens.clone(), closed.clone());
                 tokio::spawn(async move {
-                    let Ok((_request, _)) =
-                        priv_api::read_frame::<priv_api::Request>(&mut stream).await
-                    else {
+                    let mut channel = PrivChannel::new(stream);
+                    let Ok((_request, _)) = channel.recv().await else {
                         return;
                     };
                     opens.fetch_add(1, Ordering::SeqCst);
@@ -562,24 +560,24 @@ mod tests {
                             }
                         }
                     });
-                    write_frame(
-                        &mut stream,
-                        &PrivResponse::Opened { pid: 1234 },
-                        Some(pty.master.as_raw_fd()),
-                    )
-                    .await
-                    .unwrap();
+                    channel
+                        .send(
+                            &PrivResponse::Opened { pid: 1234 },
+                            Some(pty.master.as_fd()),
+                        )
+                        .await
+                        .unwrap();
                     drop(pty.master);
                     if let Some(status) = exit {
                         tokio::time::sleep(Duration::from_millis(100)).await;
-                        write_frame(&mut stream, &PrivResponse::Exited { status }, None)
+                        channel
+                            .send(&PrivResponse::Exited { status }, None)
                             .await
                             .unwrap();
                     }
 
                     // the lease: ends when ashd closes the connection
-                    let mut byte = [0u8; 1];
-                    let _ = stream.read(&mut byte).await;
+                    let _ = channel.recv().await;
                     closed.fetch_add(1, Ordering::SeqCst);
                 });
             }
@@ -603,7 +601,7 @@ mod tests {
         );
         let ctx = Context {
             authd: Authd::new(dir.path().join("authd.sock")),
-            priv_socket: dir.path().join("priv.sock"),
+            priv_ash: priv_api::Client::new(dir.path().join("priv.sock")),
             audit: Audit::open(dir.path().join("audit.jsonl"), "ashd").unwrap(),
             recheck: Duration::from_millis(50),
             grace: Duration::from_millis(200),

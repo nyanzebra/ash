@@ -11,8 +11,8 @@ members = [
   "ebpf/programs/cgroup-skb-egress",
   "ebpf/programs/cgroup-skb-ingress",
   "ebpf/programs/xdp",
+  "ipc",
   "priv-api",
-
   "proto",
   "server",
 ]
@@ -26,6 +26,7 @@ default-members = [
   "auth",
   "client",
   "ebpf",
+  "ipc",
   "priv-api",
   "proto",
   "server",

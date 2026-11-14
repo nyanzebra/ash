@@ -1216,6 +1216,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ipc"
+version = "0.1.0"
+dependencies = [
+ "broto 0.1.0 (git+https://github.com/nyanzebra/broto.git?rev=799e0bf34eb94a23e1b920ebe98c2bd3bd1a9a81)",
+ "rustix",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1362,15 +1372,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
-name = "memoffset"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
-dependencies = [
- "autocfg",
-]
-
-[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1408,7 +1409,6 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
- "memoffset",
 ]
 
 [[package]]
@@ -1602,9 +1602,9 @@ checksum = "4a6394b9e965e73d0a289ee54f589087e2c676aedf60885baf52c76b771e4958"
 name = "priv-api"
 version = "0.1.0"
 dependencies = [
- "nix",
- "serde",
- "serde_json",
+ "broto 0.1.0 (git+https://github.com/nyanzebra/broto.git?rev=799e0bf34eb94a23e1b920ebe98c2bd3bd1a9a81)",
+ "ipc",
+ "tempfile",
  "thiserror",
  "tokio",
 ]

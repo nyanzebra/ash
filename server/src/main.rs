@@ -77,7 +77,7 @@ async fn main() -> anyhow::Result<()> {
             let backends = &config.backends;
             let ctx = Arc::new(session::Context {
                 authd: authd::Authd::new(&backends.authd_socket),
-                priv_socket: backends.priv_socket.clone(),
+                priv_ash: priv_api::Client::new(&backends.priv_socket),
                 audit,
                 recheck: std::time::Duration::from_secs(backends.recheck_secs.max(1)),
                 grace: std::time::Duration::from_secs(backends.outage_grace_secs),

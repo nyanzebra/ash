@@ -256,7 +256,7 @@ async fn main() -> anyhow::Result<()> {
             let shared = Arc::new(service::Shared {
                 store: Mutex::new(store),
                 audit,
-                priv_socket: Some(priv_socket),
+                priv_ash: Some(priv_api::Client::new(priv_socket)),
             });
 
             let tcp = TcpListener::bind(listen).await?;

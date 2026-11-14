@@ -101,7 +101,7 @@ mod tests {
             Arc::new(service::Shared {
                 store: Mutex::new(store),
                 audit,
-                priv_socket: None,
+                priv_ash: None,
             }),
             listener,
             acceptor,

@@ -1,12 +1,12 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{os::fd::AsFd as _, path::PathBuf, sync::Arc, time::Duration};
 
 use access_control::{Permission, config::Rule, set_perms};
 use api::{Role, identity::parse_id};
 use audit::{Audit, Outcome};
 use cgroups::interface::v2::Cgroup;
 use log::{error, info, warn};
-use priv_api::{Open, Request, Response, read_frame, write_frame};
-use tokio::{net::UnixListener, net::UnixStream, sync::Mutex};
+use priv_api::{Open, PrivChannel, Request, Response};
+use tokio::{net::UnixListener, sync::Mutex};
 
 use crate::{
     Error, Result,
@@ -197,8 +197,9 @@ impl Server {
         }
     }
 
-    async fn connection(self: Arc<Self>, mut stream: UnixStream, peer: Peer) {
-        let request = match read_frame::<Request>(&mut stream).await {
+    async fn connection(self: Arc<Self>, stream: tokio::net::UnixStream, peer: Peer) {
+        let mut channel = PrivChannel::new(stream);
+        let request = match channel.recv().await {
             Ok((request, _)) => request,
             Err(err) => {
                 warn!("bad request: {err}");
@@ -206,15 +207,16 @@ impl Server {
             }
         };
         let result = match (request, peer) {
-            (Request::Open(open), Peer::Ashd(_)) => self.clone().open(open, &mut stream).await,
+            (Request::Open(open), Peer::Ashd(_)) => self.clone().open(open, &mut channel).await,
             (Request::RemoveAccount { account_id }, Peer::Authd(_)) => {
-                self.remove(&mut stream, Removal::Account(account_id)).await
+                self.remove(&mut channel, Removal::Account(account_id))
+                    .await
             }
             (Request::RemoveRole { role }, Peer::Authd(_)) => {
-                self.remove(&mut stream, Removal::Role(role)).await
+                self.remove(&mut channel, Removal::Role(role)).await
             }
             (Request::RemoveAccountRole { account_id, role }, Peer::Authd(_)) => {
-                self.remove(&mut stream, Removal::AccountRole(account_id, role))
+                self.remove(&mut channel, Removal::AccountRole(account_id, role))
                     .await
             }
             _ => Err(Error::Refused(format!(
@@ -232,7 +234,7 @@ impl Server {
                         "internal error".to_owned()
                     }
                 };
-                let _ = write_frame(&mut stream, &Response::Error { reason }, None).await;
+                let _ = channel.send(&Response::Error { reason }, None).await;
             }
         }
     }
@@ -244,7 +246,7 @@ impl Server {
             .map_err(|e| Error::Other(format!("audit: {e}")))
     }
 
-    async fn open(self: Arc<Self>, open: Open, stream: &mut UnixStream) -> Result<()> {
+    async fn open(self: Arc<Self>, open: Open, channel: &mut PrivChannel) -> Result<()> {
         let v = validate(&open)?;
         let who = vec![
             ("account", v.account.clone()),
@@ -260,7 +262,7 @@ impl Server {
                 detail.push(("user", user));
                 detail.push(("pid", spawned.pid.to_string()));
                 self.audit(Outcome::Ok, detail)?;
-                self.run(stream, spawned, confinement, &v).await;
+                self.run(channel, spawned, confinement, &v).await;
                 Ok(())
             }
             Err(err) => {
@@ -272,7 +274,7 @@ impl Server {
         }
     }
 
-    async fn remove(self: Arc<Self>, stream: &mut UnixStream, what: Removal) -> Result<()> {
+    async fn remove(self: Arc<Self>, channel: &mut PrivChannel, what: Removal) -> Result<()> {
         let (event, detail) = what.validate()?;
         let record = |outcome, extra: Vec<(&str, String)>| {
             let detail = detail.iter().cloned().chain(extra);
@@ -300,7 +302,7 @@ impl Server {
         match done {
             Ok(users) => {
                 record(Outcome::Ok, vec![("users", users.join(","))])?;
-                let _ = write_frame(stream, &Response::Removed { users }, None).await;
+                let _ = channel.send(&Response::Removed { users }, None).await;
                 Ok(())
             }
             Err(err) => {
@@ -391,15 +393,13 @@ impl Server {
     /// exits or `ashd` lets go of the connection.
     async fn run(
         &self,
-        stream: &mut UnixStream,
+        channel: &mut PrivChannel,
         mut spawned: session::Spawned,
         confinement: Confinement,
         v: &Validated,
     ) {
-        use std::os::fd::AsRawFd as _;
-
         let opened = Response::Opened { pid: spawned.pid };
-        if let Err(err) = write_frame(stream, &opened, Some(spawned.master.as_raw_fd())).await {
+        if let Err(err) = channel.send(&opened, Some(spawned.master.as_fd())).await {
             error!(
                 "session {}: unable to hand over the terminal: {err}",
                 v.session
@@ -409,19 +409,18 @@ impl Server {
         // The terminal is ashd's now.
         drop(spawned.master);
 
-        let mut byte = [0u8; 1];
         let status = tokio::select! {
             status = spawned.child.wait() => {
                 let status = status.ok().map(|s| {
                     use std::os::unix::process::ExitStatusExt as _;
                     s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))
                 }).unwrap_or(-1);
-                let _ = write_frame(stream, &Response::Exited { status }, None).await;
+                let _ = channel.send(&Response::Exited { status }, None).await;
                 Some(status)
             }
             // ashd never writes again: anything here, EOF included, means the
             // lease is over.
-            _ = tokio::io::AsyncReadExt::read(stream, &mut byte) => None,
+            _ = channel.recv() => None,
         };
         info!("session {} ended ({status:?})", v.session);
 
