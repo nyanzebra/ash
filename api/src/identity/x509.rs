@@ -11,6 +11,9 @@ use x509_parser::{
     prelude::{FromDer as _, X509Certificate},
 };
 
+mod error;
+pub use error::Error;
+
 use super::{
     ADMIN_CA_COMMON_NAME, URN_ACCOUNT, URN_ADMIN, URN_ROLE, URN_SESSION, intermediate_common_name,
     parse_id,
@@ -35,18 +38,6 @@ pub struct Claims {
     pub subject: Subject,
     /// The connection must be closed at this time.
     pub not_after: SystemTime,
-}
-
-/// Why a certificate was refused.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Error(pub String);
-
-impl std::error::Error for Error {}
-
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
 }
 
 fn err(why: impl Into<String>) -> Error {

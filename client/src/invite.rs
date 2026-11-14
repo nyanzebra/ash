@@ -10,10 +10,10 @@ use std::fmt;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 
-use crate::tls;
+use crate::{error::InviteError, tls};
 
-const PREFIX: &str = "ash-invite:";
-const VERSION: &str = "v1";
+pub(crate) const PREFIX: &str = "ash-invite:";
+pub(crate) const VERSION: &str = "v1";
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Invite {
@@ -38,22 +38,6 @@ impl fmt::Debug for Invite {
             .field("expires_at", &self.expires_at)
             .finish_non_exhaustive()
     }
-}
-
-#[derive(Debug, thiserror::Error, Eq, PartialEq)]
-pub enum InviteError {
-    #[error("not an ash invite (it must start with `{PREFIX}`)")]
-    Prefix,
-    #[error("unsupported invite version `{0}` (this client understands `{VERSION}`)")]
-    Version(String),
-    #[error("invite is not valid base64")]
-    Base64,
-    #[error("invite content is malformed: {0}")]
-    Json(String),
-    #[error("invite is invalid: {0}")]
-    Invalid(String),
-    #[error("invite has expired, ask for a new one")]
-    Expired,
 }
 
 impl Invite {

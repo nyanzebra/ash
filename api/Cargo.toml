@@ -17,6 +17,8 @@ derive_more = {
 
 uuid = { workspace = true, features = ["serde", "v4"] }
 
+thiserror = { workspace = true, optional = true }
+
 # Reading the claims out of certificates, for `authd` and `ashd`.
 x509-parser = { workspace = true, optional = true }
 
@@ -37,4 +39,4 @@ yaml_serde = "0.10"
 
 
 [features]
-x509 = ["dep:x509-parser"]
+x509 = ["dep:x509-parser", "dep:thiserror"]

@@ -92,6 +92,7 @@ dependencies = [
  "proto",
  "rcgen",
  "serde",
+ "thiserror",
  "time",
  "uuid",
  "x509-parser",

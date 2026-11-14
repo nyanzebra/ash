@@ -8,6 +8,7 @@ mod admin;
 mod authd;
 mod connect;
 mod enrol;
+mod error;
 mod invite;
 mod profile;
 mod timefmt;

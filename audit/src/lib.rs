@@ -33,22 +33,11 @@ use std::{
 use aws_lc_rs::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
 
+mod error;
+pub use error::{Error, Result};
+
 /// `prev_hash` of the first record of a log.
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
-
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error("audit log io error on '{0}': {1}")]
-    Io(PathBuf, std::io::Error),
-
-    #[error("audit log '{0}' is corrupt at line {1}: {2}")]
-    Corrupt(PathBuf, usize, &'static str),
-
-    #[error("audit log is unavailable after an earlier write failure")]
-    Poisoned,
-}
-
-pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
