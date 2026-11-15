@@ -642,7 +642,10 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 ///
 /// Anything that is not a valid admin certificate is anonymous, it may still
 /// redeem a token (for example re-enrolling with an expired session cert).
-fn caller_from_chain<C: AsRef<[u8]>>(chain: Option<&[C]>, source: IpAddr) -> Caller {
+fn caller_from_chain<C>(chain: Option<&[C]>, source: IpAddr) -> Caller
+where
+    C: AsRef<[u8]>,
+{
     let anonymous = Caller::Anonymous {
         source: Some(source),
     };

@@ -134,7 +134,10 @@ struct CgroupRules {
     whitelist: bool,
 }
 
-fn push_once<T: PartialEq>(list: &mut Vec<T>, item: T) {
+fn push_once<T>(list: &mut Vec<T>, item: T)
+where
+    T: PartialEq,
+{
     if !list.contains(&item) {
         list.push(item);
     }
@@ -421,7 +424,10 @@ fn remove_ipv6_rule(ebpf: &mut Ebpf, map_name: &str, cgroup_id: u64, addr: Ipv6A
 /// Adds `range` to the ranges the rule `key` already has. Several entries of a
 /// role for one address (say, ports 22 and 7000-7010 of 10.0.0.5) are one rule
 /// with several ranges; replacing the old value would drop all but the last.
-fn add_range<K: aya::Pod>(ebpf: &mut Ebpf, map_name: &str, key: K, range: [u16; 2]) -> Result<()> {
+fn add_range<K>(ebpf: &mut Ebpf, map_name: &str, key: K, range: [u16; 2]) -> Result<()>
+where
+    K: aya::Pod,
+{
     let map = ebpf
         .map_mut(map_name)
         .ok_or_else(|| Error::EbpfMapNotFound(map_name.to_string()))?;
@@ -449,7 +455,10 @@ fn merge_range(mut ranges: PortRanges, range: [u16; 2]) -> Option<PortRanges> {
 
 /// Removes the rule `key`. A rule that is not there is what the caller wanted
 /// anyway (an address listed twice has one rule), so that is not an error.
-fn remove_key<K: aya::Pod>(ebpf: &mut Ebpf, map_name: &str, key: K) -> Result<()> {
+fn remove_key<K>(ebpf: &mut Ebpf, map_name: &str, key: K) -> Result<()>
+where
+    K: aya::Pod,
+{
     let map = ebpf
         .map_mut(map_name)
         .ok_or_else(|| Error::EbpfMapNotFound(map_name.to_string()))?;

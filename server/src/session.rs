@@ -720,7 +720,10 @@ mod tests {
 
     use api::term::{Client, Server, read, write};
 
-    async fn hello<S: AsyncWrite + Unpin>(client: &mut S) {
+    async fn hello<S>(client: &mut S)
+    where
+        S: AsyncWrite + Unpin,
+    {
         write(
             client,
             &Client::Hello {
@@ -733,7 +736,10 @@ mod tests {
     }
 
     /// The next frame, failing the test instead of hanging.
-    async fn next<S: AsyncRead + Unpin>(client: &mut S) -> Option<Server> {
+    async fn next<S>(client: &mut S) -> Option<Server>
+    where
+        S: AsyncRead + Unpin,
+    {
         timeout(Duration::from_secs(5), read::<_, Server>(client))
             .await
             .expect("the server must answer")
@@ -741,7 +747,10 @@ mod tests {
     }
 
     /// Reads until the stream ends, returns the data and the last frame.
-    async fn until_end<S: AsyncRead + Unpin>(client: &mut S) -> (Vec<u8>, Option<Server>) {
+    async fn until_end<S>(client: &mut S) -> (Vec<u8>, Option<Server>)
+    where
+        S: AsyncRead + Unpin,
+    {
         let (mut data, mut last) = (vec![], None);
         while let Some(frame) = next(client).await {
             match frame {

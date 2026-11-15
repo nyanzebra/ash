@@ -40,7 +40,11 @@ pub struct Channel<Tx, Rx> {
     _messages: PhantomData<fn(&Tx) -> Rx>,
 }
 
-impl<Tx: broto::Encode, Rx: broto::Decode> Channel<Tx, Rx> {
+impl<Tx, Rx> Channel<Tx, Rx>
+where
+    Tx: broto::Encode,
+    Rx: broto::Decode,
+{
     pub fn new(stream: UnixStream) -> Self {
         Self {
             stream,
@@ -105,7 +109,10 @@ impl<Tx: broto::Encode, Rx: broto::Decode> Channel<Tx, Rx> {
     }
 }
 
-async fn decode<T: broto::Decode>(mut body: &[u8]) -> Result<T> {
+async fn decode<T>(mut body: &[u8]) -> Result<T>
+where
+    T: broto::Decode,
+{
     let message = T::decode(&mut body).await?;
     match body.len() {
         0 => Ok(message),
