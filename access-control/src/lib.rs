@@ -37,7 +37,7 @@ impl TryFrom<config::Permission> for Permission<Perm, Flag> {
                 deny,
                 Entry::User {
                     name,
-                    perms: Perm::from_str(&perms).map_err(|err| Error::Exacl(err.to_string()))?,
+                    perms: Perm::from_str(&perms).map_err(|_| Error::InvalidPermissions(perms))?,
                     flags: flags_of(flags),
                 },
             ),
@@ -50,7 +50,7 @@ impl TryFrom<config::Permission> for Permission<Perm, Flag> {
                 deny,
                 Entry::Group {
                     name,
-                    perms: Perm::from_str(&perms).map_err(|err| Error::Exacl(err.to_string()))?,
+                    perms: Perm::from_str(&perms).map_err(|_| Error::InvalidPermissions(perms))?,
                     flags: flags_of(flags),
                 },
             ),

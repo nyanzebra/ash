@@ -37,11 +37,13 @@ impl Connection {
             .await
             .map_err(|e| anyhow!("cannot send the request: {e:?}"))?;
         self.writer.flush().await?;
-        let response =
-            tokio::time::timeout(RESPONSE_TIMEOUT, api::wire::Response::decode(&mut self.reader))
-                .await
-                .map_err(|_| anyhow!("authd did not answer in time"))?
-                .map_err(|e| anyhow!("cannot read the response: {e:?}"))?;
+        let response = tokio::time::timeout(
+            RESPONSE_TIMEOUT,
+            api::wire::Response::decode(&mut self.reader),
+        )
+        .await
+        .map_err(|_| anyhow!("authd did not answer in time"))?
+        .map_err(|e| anyhow!("cannot read the response: {e:?}"))?;
         Ok(api::Response::from(response))
     }
 }

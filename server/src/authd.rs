@@ -49,7 +49,9 @@ impl Authd {
             correlation_id: CorrelationId::generate(),
             account_id,
         }));
-        api::wire::Request::from(request).encode(&mut writer).await?;
+        api::wire::Request::from(request)
+            .encode(&mut writer)
+            .await?;
         match Response::from(api::wire::Response::decode(&mut reader).await?) {
             Response::Session(session::Response::GetAck(session::GetAck { result, .. })) => result
                 .map_err(|reason| anyhow::anyhow!("authd refused: {}", reason.as_ref() as &str)),

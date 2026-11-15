@@ -48,7 +48,7 @@ impl Grant {
         Self {
             purpose: Purpose::Admin { handle },
             ttl,
-            additional_device: false.into(),
+            additional_device: false,
         }
     }
 }

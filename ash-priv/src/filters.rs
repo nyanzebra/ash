@@ -7,10 +7,6 @@ use ebpf::{Address, AllowList, CgroupFilter, Direction, NetworkConfig, NetworkMo
 
 use crate::{Error, Result};
 
-fn ebpf(err: ebpf::Error) -> Error {
-    Error::Other(format!("ebpf: {err}"))
-}
-
 pub struct Filters {
     ingress: CgroupFilter,
     egress: CgroupFilter,
@@ -19,8 +15,8 @@ pub struct Filters {
 impl Filters {
     pub fn load() -> Result<Self> {
         Ok(Self {
-            ingress: CgroupFilter::load(Direction::Ingress).map_err(ebpf)?,
-            egress: CgroupFilter::load(Direction::Egress).map_err(ebpf)?,
+            ingress: CgroupFilter::load(Direction::Ingress)?,
+            egress: CgroupFilter::load(Direction::Egress)?,
         })
     }
 
@@ -33,12 +29,12 @@ impl Filters {
     pub fn attach(&mut self, cgroup: &Cgroup<'_>, network: &NetworkConfig) -> Result<()> {
         let policy = Policy::parse(network)?;
 
-        let in_id = self.ingress.attach(cgroup).map_err(ebpf)?;
+        let in_id = self.ingress.attach(cgroup)?;
         let out_id = match self.egress.attach(cgroup) {
             Ok(id) => id,
             Err(err) => {
                 let _ = self.ingress.detach(cgroup.name());
-                return Err(ebpf(err));
+                return Err(err.into());
             }
         };
         if let Err(err) = self.apply(in_id, out_id, &policy) {
@@ -50,16 +46,16 @@ impl Filters {
 
     fn apply(&mut self, in_id: u64, out_id: u64, policy: &Policy) -> Result<()> {
         if policy.whitelist {
-            self.ingress.whitelist(in_id).map_err(ebpf)?;
-            self.egress.whitelist(out_id).map_err(ebpf)?;
+            self.ingress.whitelist(in_id)?;
+            self.egress.whitelist(out_id)?;
         }
         for (ip, range) in &policy.allowed {
-            self.ingress.allow(in_id, *ip, *range).map_err(ebpf)?;
-            self.egress.allow(out_id, *ip, *range).map_err(ebpf)?;
+            self.ingress.allow(in_id, *ip, *range)?;
+            self.egress.allow(out_id, *ip, *range)?;
         }
         for (ip, range) in &policy.denied {
-            self.ingress.block(in_id, *ip, *range).map_err(ebpf)?;
-            self.egress.block(out_id, *ip, *range).map_err(ebpf)?;
+            self.ingress.block(in_id, *ip, *range)?;
+            self.egress.block(out_id, *ip, *range)?;
         }
         Ok(())
     }
@@ -84,15 +80,13 @@ pub struct Policy {
 
 impl Policy {
     pub fn parse(network: &NetworkConfig) -> Result<Self> {
-        network
-            .validate()
-            .map_err(|e| Error::Refused(format!("network policy: {e}")))?;
+        network.validate().map_err(Error::NetworkPolicy)?;
         let rules = |list: &AllowList<Address>| {
             list.iter()
                 .map(|Address { ip, port }| {
                     let ip = ip
                         .parse::<IpAddr>()
-                        .map_err(|_| Error::Refused(format!("invalid address '{ip}' in role")))?;
+                        .map_err(|_| Error::InvalidAddress(ip.clone()))?;
                     Ok((ip, <[u16; 2]>::from(port)))
                 })
                 .collect::<Result<Vec<_>>>()

@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! client                                   server
-//!   Hello { version, rows, cols }  ───▶
+//!   Hello { version, size }  ───▶
 //!                                  ◀───  Ready            (or Error)
 //!   Data / Resize                  ───▶
 //!                                  ◀───  Data ...
@@ -36,11 +36,32 @@ const MAX_ERROR_TEXT: usize = 1024;
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
 pub enum Client {
     #[tag(1)]
-    Hello { version: u8, rows: u16, cols: u16 },
+    Hello { version: u8, size: Size },
     #[tag(2)]
     Data(Bytes),
     #[tag(3)]
-    Resize { rows: u16, cols: u16 },
+    Resize(Size),
+}
+
+/// The size of a terminal, in characters.
+#[derive(Copy, Clone, Debug, Eq, Hash, PartialEq, broto::Encode, broto::Decode)]
+pub struct Size {
+    pub rows: u16,
+    pub cols: u16,
+}
+
+impl Size {
+    /// The most rows or columns anyone gets: the peer is not trusted to be
+    /// sane, and the terminal's buffers grow with it.
+    pub const MAX: u16 = 1000;
+
+    /// This size within `1..=`[`Size::MAX`] on both sides.
+    pub fn clamped(self) -> Self {
+        Self {
+            rows: self.rows.clamp(1, Self::MAX),
+            cols: self.cols.clamp(1, Self::MAX),
+        }
+    }
 }
 
 /// Frames from the server.
@@ -76,7 +97,11 @@ impl Server {
 ///
 /// Encodes into memory first, so a frame goes out in one write and is never
 /// interleaved or left half-encoded by an error.
-pub async fn write<W: AsyncWrite + Unpin, T: broto::Encode>(w: &mut W, frame: &T) -> Result<()> {
+pub async fn write<W, T>(w: &mut W, frame: &T) -> Result<()>
+where
+    W: AsyncWrite + Unpin,
+    T: broto::Encode,
+{
     let mut wire = Vec::new();
     frame.encode(&mut wire).await?;
     w.write_all(&wire).await?;
@@ -89,7 +114,11 @@ pub async fn write<W: AsyncWrite + Unpin, T: broto::Encode>(w: &mut W, frame: &T
 ///
 /// Not cancel safe: do not use it as a branch of `select!`, read in a task
 /// and pass the frames on.
-pub async fn read<R: AsyncRead + Unpin, T: broto::Decode>(r: &mut R) -> Result<Option<T>> {
+pub async fn read<R, T>(r: &mut R) -> Result<Option<T>>
+where
+    R: AsyncRead + Unpin,
+    T: broto::Decode,
+{
     let mut first = [0u8; 1];
     if r.read(&mut first).await? == 0 {
         return Ok(None);
@@ -202,15 +231,14 @@ mod tests {
         for frame in [
             Client::Hello {
                 version: VERSION,
-                rows: 24,
-                cols: 80,
+                size: Size { rows: 24, cols: 80 },
             },
             Client::Data(b"ls\r".as_slice().into()),
             Client::Data(Bytes::default()),
-            Client::Resize {
+            Client::Resize(Size {
                 rows: 50,
                 cols: 200,
-            },
+            }),
         ] {
             assert_eq!(client_round_trip(frame.clone()).await, frame);
         }
@@ -233,8 +261,7 @@ mod tests {
             &mut wire,
             &Client::Hello {
                 version: 1,
-                rows: 24,
-                cols: 80,
+                size: Size { rows: 24, cols: 80 },
             },
         )
         .await
@@ -337,7 +364,7 @@ mod tests {
         write(&mut wire, &Client::Data(b"a".as_slice().into()))
             .await
             .unwrap();
-        write(&mut wire, &Client::Resize { rows: 1, cols: 2 })
+        write(&mut wire, &Client::Resize(Size { rows: 1, cols: 2 }))
             .await
             .unwrap();
         let mut r = wire.as_slice();
@@ -347,7 +374,7 @@ mod tests {
         );
         assert_eq!(
             read::<_, Client>(&mut r).await.unwrap(),
-            Some(Client::Resize { rows: 1, cols: 2 })
+            Some(Client::Resize(Size { rows: 1, cols: 2 }))
         );
         assert_eq!(read::<_, Client>(&mut r).await.unwrap(), None);
     }

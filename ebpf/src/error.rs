@@ -1,3 +1,5 @@
+use crate::config::PortRange;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("IO error: {0}")]
@@ -23,6 +25,15 @@ pub enum Error {
 
     #[error("an address can have at most {0} port ranges in one policy")]
     TooManyRanges(usize),
+
+    #[error("allowed_addresses has no effect in blacklist mode, set mode = \"whitelist\"")]
+    AllowedWithoutWhitelist,
+
+    #[error("invalid address '{0}'")]
+    InvalidAddress(String),
+
+    #[error("invalid port range {0}")]
+    InvalidPortRange(PortRange),
 }
 
 /// An error and its causes. aya keeps the errno of a failed syscall as the

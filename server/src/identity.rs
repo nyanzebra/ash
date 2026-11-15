@@ -24,8 +24,11 @@ pub(crate) struct Identity {
 
 /// Only session certificates open sessions: an admin certificate is refused
 /// here even though it chains to the same root.
-pub(crate) fn from_chain<C: AsRef<[u8]>>(chain: &[C]) -> Result<Identity> {
-    let claims = x509::claims(chain).map_err(|err| Error::PermissionDenied(err.0))?;
+pub(crate) fn from_chain<C>(chain: &[C]) -> Result<Identity>
+where
+    C: AsRef<[u8]>,
+{
+    let claims = x509::claims(chain)?;
     match claims.subject {
         Subject::Session {
             role,
@@ -37,9 +40,7 @@ pub(crate) fn from_chain<C: AsRef<[u8]>>(chain: &[C]) -> Result<Identity> {
             session_id,
             not_after: claims.not_after,
         }),
-        Subject::Admin { .. } => Err(Error::PermissionDenied(
-            "administrator certificates can not open sessions".to_owned(),
-        )),
+        Subject::Admin { .. } => Err(Error::AdminCertificate),
     }
 }
 

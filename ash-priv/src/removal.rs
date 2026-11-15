@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 
+use api::{AccountId, Role, identity::parse_id};
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
@@ -22,7 +23,7 @@ use nix::{
 
 use crate::{
     Error, Result, names,
-    users::{Policy, run},
+    users::{self, Policy, run},
 };
 
 /// A user created by ash, as found in the passwd file.
@@ -30,8 +31,8 @@ use crate::{
 pub struct Managed {
     pub name: String,
     pub uid: u32,
-    pub account: String,
-    pub role: String,
+    pub account: AccountId,
+    pub role: Role,
 }
 
 /// The managed users in `passwd`. Anything that is not exactly what
@@ -44,11 +45,16 @@ pub fn parse_passwd(passwd: &str, policy: &Policy) -> Vec<Managed> {
             let (name, _, uid, _, gecos) = (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
             let uid: u32 = uid.parse().ok()?;
             let (account, role) = gecos.strip_prefix("ash ")?.split_once('/')?;
-            (policy.contains(uid) && name == names::user_name(account, role)).then(|| Managed {
+            let (account, role) = (AccountId::from(parse_id(account)?), Role::from(role));
+            // The label must be the canonical one, "007" is not account 7.
+            let ours = policy.contains(uid)
+                && name == names::user_name(account, &role)
+                && gecos == users::comment(account, &role);
+            ours.then(|| Managed {
                 name: name.to_owned(),
                 uid,
-                account: account.to_owned(),
-                role: role.to_owned(),
+                account,
+                role,
             })
         })
         .collect()
@@ -145,7 +151,7 @@ fn pids_of(uid: u32) -> Vec<i32> {
 /// SIGKILLs every process of `uid`, repeatedly, since they may be forking.
 fn kill_all(uid: u32) -> Result<()> {
     if uid == 0 {
-        return Err(Error::Refused("refusing to kill root's processes".into()));
+        return Err(Error::KillRoot);
     }
     for _ in 0..50 {
         let pids = pids_of(uid);
@@ -157,7 +163,7 @@ fn kill_all(uid: u32) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    Err(Error::Other(format!("processes of uid {uid} survived")))
+    Err(Error::Survivors(uid))
 }
 
 /// Who is removed and for how long, as read from the markers.
@@ -250,10 +256,16 @@ mod tests {
         }
     }
 
-    fn line(account: &str, role: &str, uid: u32) -> String {
+    fn account(n: u128) -> AccountId {
+        AccountId::from(n)
+    }
+
+    fn line(account: u128, role: &str, uid: u32) -> String {
+        let (account, role) = (AccountId::from(account), Role::from(role));
         format!(
-            "{}:x:{uid}:{uid}:ash {account}/{role}:/h:/bin/sh",
-            names::user_name(account, role)
+            "{}:x:{uid}:{uid}:{}:/h:/bin/sh",
+            names::user_name(account, &role),
+            users::comment(account, &role)
         )
     }
 
@@ -263,10 +275,12 @@ mod tests {
         let p = policy(dir.path());
         let passwd = [
             "root:x:0:0:root:/root:/bin/sh".to_owned(),
-            line("7", "ro", 500_001),
-            line("7", "dev", 500_002),
+            line(7, "ro", 500_001),
+            line(7, "dev", 500_002),
             // right label, uid outside the range
-            line("8", "ro", 1000),
+            line(8, "ro", 1000),
+            // the label is not the canonical one
+            line(7, "ro", 500_005).replace("ash 7/", "ash 007/"),
             // right range and label, but the name was not derived from it
             "mallory:x:500_003:1:ash 7/ro:/h:/bin/sh".to_owned(),
             "mallory2:x:500003:1:ash 7/ro:/h:/bin/sh".to_owned(),
@@ -279,9 +293,12 @@ mod tests {
         assert_eq!(
             found
                 .iter()
-                .map(|m| (&*m.account, &*m.role))
+                .map(|m| (m.account, m.role.to_string()))
                 .collect::<Vec<_>>(),
-            [("7", "ro"), ("7", "dev")]
+            [
+                (account(7), "ro".to_owned()),
+                (account(7), "dev".to_owned())
+            ]
         );
     }
 
@@ -293,7 +310,7 @@ mod tests {
         let user = Managed {
             name: "ash-x".into(),
             uid: 599_999,
-            account: "7".into(),
+            account: account(7),
             role: "ro".into(),
         };
         // usermod fails here (no such user), which is only a warning
@@ -314,9 +331,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = policy(dir.path());
         let user = Managed {
-            name: names::user_name("7", "ro"),
+            name: names::user_name(account(7), &Role::from("ro")),
             uid: 599_998,
-            account: "7".into(),
+            account: account(7),
             role: "ro".into(),
         };
         std::fs::write(&p.passwd_file, "").unwrap(); // not in passwd any more

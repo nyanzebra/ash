@@ -5,6 +5,7 @@ use derive_more::{AsRef, Constructor, From, Into};
 pub mod account;
 pub mod admin;
 pub mod identity;
+pub mod privileged;
 pub mod role;
 pub mod session;
 pub mod term;
@@ -38,10 +39,38 @@ impl From<Flag> for bool {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into, broto::Encode, broto::Decode)]
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    Constructor,
+    From,
+    Into,
+    broto::Encode,
+    broto::Decode,
+)]
 pub struct Ttl(u64);
 
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into, broto::Encode, broto::Decode)]
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    Constructor,
+    From,
+    Into,
+    broto::Encode,
+    broto::Decode,
+)]
 pub struct Id(u128);
 
 impl Id {
@@ -68,7 +97,21 @@ impl Display for Id {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into, broto::Encode, broto::Decode)]
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    Constructor,
+    From,
+    Into,
+    broto::Encode,
+    broto::Decode,
+)]
 pub struct CorrelationId(Id);
 
 impl CorrelationId {
@@ -101,7 +144,21 @@ impl Display for CorrelationId {
     }
 }
 
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, AsRef, Constructor, From, Into, broto::Encode, broto::Decode)]
+#[derive(
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    AsRef,
+    Constructor,
+    From,
+    Into,
+    broto::Encode,
+    broto::Decode,
+)]
 #[from(String, &str)]
 pub struct Role(#[as_ref(str)] String);
 
@@ -111,23 +168,45 @@ impl Display for Role {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, AsRef, Constructor, From, Into, broto::Encode, broto::Decode)]
+#[derive(
+    Clone, Debug, Eq, PartialEq, AsRef, Constructor, From, Into, broto::Encode, broto::Decode,
+)]
 #[from(String, &str)]
 pub struct PublicKey(#[as_ref(str)] String);
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq, AsRef, Constructor, From, Into, broto::Encode, broto::Decode)]
+#[derive(
+    Clone, Debug, Eq, Hash, PartialEq, AsRef, Constructor, From, Into, broto::Encode, broto::Decode,
+)]
 #[from(String, &str)]
 pub struct Reason(#[as_ref(str)] String);
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq, AsRef, Constructor, From, Into, broto::Encode, broto::Decode)]
+#[derive(
+    Clone, Debug, Eq, Hash, PartialEq, AsRef, Constructor, From, Into, broto::Encode, broto::Decode,
+)]
 #[from(String, &str)]
 pub struct Token(#[as_ref(str)] String);
 
-#[derive(Clone, Debug, Eq, PartialEq, AsRef, Constructor, From, Into, broto::Encode, broto::Decode)]
+#[derive(
+    Clone, Debug, Eq, PartialEq, AsRef, Constructor, From, Into, broto::Encode, broto::Decode,
+)]
 #[from(String, &str)]
 pub struct Cert(#[as_ref(str)] String);
 
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into, broto::Encode, broto::Decode)]
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    Constructor,
+    From,
+    Into,
+    broto::Encode,
+    broto::Decode,
+)]
 pub struct AccountId(Id);
 
 impl Display for AccountId {
@@ -160,7 +239,21 @@ impl From<AccountId> for [u8; size_of::<AccountId>()] {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into, broto::Encode, broto::Decode)]
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    Constructor,
+    From,
+    Into,
+    broto::Encode,
+    broto::Decode,
+)]
 pub struct AdminId(Id);
 
 impl Display for AdminId {

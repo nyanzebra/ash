@@ -3,7 +3,10 @@
 use std::{io, time::SystemTime};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use api::identity::x509::{self, Claims, Subject};
+use api::{
+    identity::x509::{self, Claims, Subject},
+    term::Size,
+};
 use clap::Args as ClapArgs;
 use termion::raw::IntoRawMode as _;
 use tokio::{
@@ -12,6 +15,7 @@ use tokio::{
 };
 
 use crate::{
+    error::Disconnect,
     profile::{self, Profile},
     timefmt,
     tls::{self, Identity},
@@ -121,7 +125,7 @@ pub enum Outcome {
     /// The server ended the session and said why.
     Error(String),
     /// The connection went away without the server saying anything.
-    Closed(&'static str),
+    Closed(Disconnect),
 }
 
 /// Speaks the terminal protocol on `stream`: says hello with `size`, waits
@@ -130,10 +134,10 @@ pub enum Outcome {
 /// `input` and `output` and forwards `resizes` until the session ends.
 async fn converse<S, I, O, G>(
     stream: S,
-    (rows, cols): (u16, u16),
+    size: Size,
     mut input: I,
     mut output: O,
-    mut resizes: mpsc::Receiver<(u16, u16)>,
+    mut resizes: mpsc::Receiver<Size>,
     ready: impl FnOnce() -> Result<G>,
 ) -> Result<Outcome>
 where
@@ -146,8 +150,7 @@ where
         &mut to_server,
         &api::term::Client::Hello {
             version: api::term::VERSION,
-            rows,
-            cols,
+            size,
         },
     )
     .await?;
@@ -164,10 +167,10 @@ where
     let mut writer = tokio::spawn(async move {
         while let Some(frame) = queue.recv().await {
             if api::term::write(&mut to_server, &frame).await.is_err() {
-                return Outcome::Closed("connection error");
+                return Outcome::Closed(Disconnect::ConnectionError);
             }
         }
-        Outcome::Closed("connection error")
+        Outcome::Closed(Disconnect::ConnectionError)
     });
 
     let keys = frames.clone();
@@ -175,25 +178,21 @@ where
         let mut buffer = [0u8; 4096];
         loop {
             match input.read(&mut buffer).await {
-                Ok(0) => return Outcome::Closed("end of input"),
+                Ok(0) => return Outcome::Closed(Disconnect::EndOfInput),
                 Ok(n) => {
                     let data = api::term::Client::Data(buffer[..n].into());
                     if keys.send(data).await.is_err() {
-                        return Outcome::Closed("connection error");
+                        return Outcome::Closed(Disconnect::ConnectionError);
                     }
                 }
-                Err(_) => return Outcome::Closed("cannot read from the terminal"),
+                Err(_) => return Outcome::Closed(Disconnect::TerminalUnreadable),
             }
         }
     });
 
     let mut window = tokio::spawn(async move {
-        while let Some((rows, cols)) = resizes.recv().await {
-            if frames
-                .send(api::term::Client::Resize { rows, cols })
-                .await
-                .is_err()
-            {
+        while let Some(size) = resizes.recv().await {
+            if frames.send(api::term::Client::Resize(size)).await.is_err() {
                 break;
             }
         }
@@ -205,16 +204,16 @@ where
             match api::term::read(&mut from_server).await {
                 Ok(Some(api::term::Server::Data(data))) => {
                     if output.write_all(&data).await.is_err() || output.flush().await.is_err() {
-                        return Outcome::Closed("cannot write to the terminal");
+                        return Outcome::Closed(Disconnect::TerminalUnwritable);
                     }
                 }
                 Ok(Some(api::term::Server::Exit { status })) => return Outcome::Exit(status),
                 Ok(Some(api::term::Server::Error(reason))) => return Outcome::Error(reason),
                 Ok(Some(api::term::Server::Ready)) => {
-                    return Outcome::Closed("protocol error");
+                    return Outcome::Closed(Disconnect::ProtocolError);
                 }
-                Ok(None) => return Outcome::Closed("closed by the server"),
-                Err(_) => return Outcome::Closed("connection error"),
+                Ok(None) => return Outcome::Closed(Disconnect::ClosedByServer),
+                Err(_) => return Outcome::Closed(Disconnect::ConnectionError),
             }
         }
     });
@@ -228,14 +227,15 @@ where
     for task in [&screen, &keyboard, &writer, &window] {
         task.abort();
     }
-    Ok(outcome.unwrap_or(Outcome::Closed("internal error")))
+    Ok(outcome.unwrap_or(Outcome::Closed(Disconnect::Internal)))
 }
 
-fn size() -> Option<(u16, u16)> {
+/// The size of the terminal, if there is one.
+fn size() -> Option<Size> {
     // termion reports (columns, rows)
     termion::terminal_size()
         .ok()
-        .map(|(cols, rows)| (rows, cols))
+        .map(|(cols, rows)| Size { rows, cols })
 }
 
 /// Pipes the terminal to the connection until the session ends.
@@ -257,7 +257,7 @@ where
 
     let outcome = converse(
         stream,
-        size().unwrap_or((24, 80)),
+        size().unwrap_or(Size { rows: 24, cols: 80 }),
         tokio::io::stdin(),
         tokio::io::stdout(),
         resize_rx,
@@ -286,7 +286,7 @@ mod tests {
         keys: tokio::io::DuplexStream,
         /// What the terminal shows.
         screen: tokio::io::DuplexStream,
-        resize: mpsc::Sender<(u16, u16)>,
+        resize: mpsc::Sender<Size>,
         /// The server end.
         server: tokio::io::DuplexStream,
         outcome: tokio::task::JoinHandle<Result<Outcome>>,
@@ -299,7 +299,7 @@ mod tests {
         let (resize, resizes) = mpsc::channel(4);
         let outcome = tokio::spawn(converse(
             client_end,
-            (24, 80),
+            Size { rows: 24, cols: 80 },
             input,
             output,
             resizes,
@@ -329,8 +329,7 @@ mod tests {
             read::<_, Client>(&mut rig.server).await.unwrap(),
             Some(Client::Hello {
                 version: api::term::VERSION,
-                rows: 24,
-                cols: 80
+                size: Size { rows: 24, cols: 80 }
             })
         );
     }
@@ -347,13 +346,19 @@ mod tests {
             Some(Client::Data(b"ls\r".as_slice().into()))
         );
 
-        rig.resize.send((50, 132)).await.unwrap();
+        rig.resize
+            .send(Size {
+                rows: 50,
+                cols: 132,
+            })
+            .await
+            .unwrap();
         assert_eq!(
             read::<_, Client>(&mut rig.server).await.unwrap(),
-            Some(Client::Resize {
+            Some(Client::Resize(Size {
                 rows: 50,
                 cols: 132
-            })
+            }))
         );
 
         write(
@@ -396,7 +401,7 @@ mod tests {
         let flag = taken.clone();
         let run = tokio::spawn(converse(
             client_end,
-            (1, 1),
+            Size { rows: 1, cols: 1 },
             input,
             output,
             resizes,
@@ -423,7 +428,10 @@ mod tests {
         write(&mut rig.server, &Server::Ready).await.unwrap();
         drop(rig.server);
         rig.server = duplex(1).0;
-        assert_eq!(finished(rig).await, Outcome::Closed("closed by the server"));
+        assert_eq!(
+            finished(rig).await,
+            Outcome::Closed(Disconnect::ClosedByServer)
+        );
     }
 
     #[tokio::test]

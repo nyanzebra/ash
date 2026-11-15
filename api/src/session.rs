@@ -4,7 +4,21 @@ use derive_more::{Constructor, From, Into};
 
 use crate::{AccountId, Cert, CorrelationId, Id, PublicKey, Role, Token, Ttl};
 
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into, broto::Encode, broto::Decode)]
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    Constructor,
+    From,
+    Into,
+    broto::Encode,
+    broto::Decode,
+)]
 pub struct SessionId(Id);
 
 impl SessionId {

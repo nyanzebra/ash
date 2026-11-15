@@ -2,6 +2,8 @@ use std::fmt::{Display, Formatter, Result as FmtResult};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::Error;
+
 // Ports
 const ALL: &str = "*";
 const SEPERATOR: &str = "-";
@@ -119,12 +121,9 @@ pub struct NetworkConfig {
 
 impl NetworkConfig {
     /// Rejects a policy that can not mean what its author thought.
-    pub fn validate(&self) -> std::result::Result<(), String> {
+    pub fn validate(&self) -> crate::Result<()> {
         if self.mode == NetworkMode::Blacklist && !self.allowed_addresses.0.is_empty() {
-            return Err(
-                "allowed_addresses has no effect in blacklist mode, set mode = \"whitelist\""
-                    .to_owned(),
-            );
+            return Err(Error::AllowedWithoutWhitelist);
         }
         for Address { ip, port } in self
             .denied_addresses
@@ -132,11 +131,11 @@ impl NetworkConfig {
             .chain(self.allowed_addresses.iter())
         {
             ip.parse::<std::net::IpAddr>()
-                .map_err(|_| format!("invalid address '{ip}'"))?;
+                .map_err(|_| Error::InvalidAddress(ip.clone()))?;
             if let PortRange::Range(start, end) = port
                 && start > end
             {
-                return Err(format!("invalid port range {port}"));
+                return Err(Error::InvalidPortRange(port.clone()));
             }
         }
         Ok(())
@@ -384,7 +383,10 @@ mod tests {
     #[test]
     fn allowed_addresses_without_whitelist_are_refused() {
         let config = network("allowed_addresses = [{ ip = \"10.0.0.1\", port = \"443\" }]");
-        assert!(config.validate().unwrap_err().contains("whitelist"));
+        assert!(matches!(
+            config.validate(),
+            Err(Error::AllowedWithoutWhitelist)
+        ));
     }
 
     #[test]

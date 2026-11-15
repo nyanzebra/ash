@@ -1,6 +1,6 @@
 //! `ash-priv`: the only ASH component that runs as root.
 //!
-//! It accepts a narrow request (see `priv-api`) from `ashd`, and turns an
+//! It accepts a narrow request (see `api::privileged`) from `ashd`, and turns an
 //! (account, role) pair into a running, confined shell: a dedicated Unix user,
 //! a cgroup with limits, network filters, and a PTY.
 

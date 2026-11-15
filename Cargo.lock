@@ -140,10 +140,10 @@ dependencies = [
  "daemon",
  "ebpf",
  "env_logger",
+ "ipc",
  "libc",
  "log",
  "nix",
- "priv-api",
  "serde",
  "tempfile",
  "thiserror",
@@ -163,10 +163,10 @@ dependencies = [
  "daemon",
  "env_logger",
  "futures-util",
+ "ipc",
  "libc",
  "log",
  "nix",
- "priv-api",
  "rcgen",
  "rustls-pki-types",
  "serde",
@@ -249,10 +249,10 @@ dependencies = [
  "env_logger",
  "fjall",
  "futures-util",
+ "ipc",
  "log",
  "nix",
  "pem",
- "priv-api",
  "rcgen",
  "rustls-pki-types",
  "serde",
@@ -1556,17 +1556,6 @@ name = "powerfmt"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a6394b9e965e73d0a289ee54f589087e2c676aedf60885baf52c76b771e4958"
-
-[[package]]
-name = "priv-api"
-version = "0.1.0"
-dependencies = [
- "broto",
- "ipc",
- "tempfile",
- "thiserror",
- "tokio",
-]
 
 [[package]]
 name = "proc-macro2"

@@ -14,14 +14,12 @@ mod authd;
 mod config;
 mod error;
 mod identity;
+mod privileged;
 mod pty;
 mod session;
 mod watch;
 
-use crate::{
-    config::ServerConfig,
-    error::{Error, Result},
-};
+use crate::{config::ServerConfig, error::Result};
 
 #[derive(Debug, clap::Parser)]
 #[command(version, about = "ASH Daemon - Secure containerized shell server", long_about = None)]
@@ -77,7 +75,7 @@ async fn main() -> anyhow::Result<()> {
             let backends = &config.backends;
             let ctx = Arc::new(session::Context {
                 authd: authd::Authd::new(&backends.authd_socket),
-                priv_ash: priv_api::Client::new(&backends.priv_socket),
+                priv_ash: privileged::AshPriv::new(&backends.priv_socket),
                 audit,
                 recheck: std::time::Duration::from_secs(backends.recheck_secs.max(1)),
                 grace: std::time::Duration::from_secs(backends.outage_grace_secs),
@@ -130,19 +128,14 @@ fn build_tls_acceptor(
 
     let mut root_store = RootCertStore::empty();
     for ca_cert in read_certs(ca_cert_path)? {
-        root_store
-            .add(ca_cert)
-            .map_err(|err| Error::Config(err.to_string()))?;
+        root_store.add(ca_cert)?;
     }
 
-    let verifier = WebPkiClientVerifier::builder(Arc::new(root_store))
-        .build()
-        .map_err(|err| Error::Config(err.to_string()))?;
+    let verifier = WebPkiClientVerifier::builder(Arc::new(root_store)).build()?;
 
     let config = rustls::ServerConfig::builder()
         .with_client_cert_verifier(verifier)
-        .with_single_cert(certs, key)
-        .map_err(|err| Error::Config(err.to_string()))?;
+        .with_single_cert(certs, key)?;
 
     Ok(TlsAcceptor::from(Arc::new(config)))
 }

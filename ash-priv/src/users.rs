@@ -9,6 +9,7 @@ use std::{
     process::Command,
 };
 
+use api::{AccountId, Role};
 use nix::unistd::{Gid, Group, Uid, User};
 
 use crate::{Error, Result, names};
@@ -69,50 +70,54 @@ pub fn useradd_args(
     .collect()
 }
 
-pub(crate) fn run(program: &str, args: &[String]) -> Result<()> {
+pub(crate) fn run(program: &'static str, args: &[String]) -> Result<()> {
     let output = Command::new(program).args(args).output()?;
     if output.status.success() {
         Ok(())
     } else {
-        Err(Error::Other(format!(
-            "{program} failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )))
+        Err(Error::Command {
+            program,
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        })
     }
 }
 
 /// The label stored with the user, it is how an existing user is recognised
 /// as ours.
-pub fn comment(account: &str, role: &str) -> String {
+pub fn comment(account: AccountId, role: &Role) -> String {
     format!("ash {account}/{role}")
 }
 
 /// Makes sure the group of `role` exists and returns its gid.
-pub fn ensure_group(policy: &Policy, role: &str) -> Result<u32> {
+pub fn ensure_group(role: &Role) -> Result<u32> {
     let name = names::group_name(role);
     if let Some(group) = Group::from_name(&name)? {
-        return check_gid(policy, group.gid.as_raw(), &name);
+        return check_gid(group.gid.as_raw(), &name);
     }
     run("groupadd", &["--".to_owned(), name.clone()])?;
-    let group = Group::from_name(&name)?
-        .ok_or_else(|| Error::Other(format!("group {name} missing after groupadd")))?;
-    check_gid(policy, group.gid.as_raw(), &name)
+    let group = Group::from_name(&name)?.ok_or_else(|| Error::GroupMissing(name.clone()))?;
+    check_gid(group.gid.as_raw(), &name)
 }
 
 /// A group we manage must not be a pre-existing system group that merely has
 /// our name. Group ids are not confined to the uid range, but they must not
 /// be root.
-fn check_gid(_policy: &Policy, gid: u32, name: &str) -> Result<u32> {
+fn check_gid(gid: u32, name: &str) -> Result<u32> {
     if gid == 0 {
-        return Err(Error::Refused(format!("group {name} is the root group")));
+        return Err(Error::RootGroup(name.to_owned()));
     }
     Ok(gid)
 }
 
 /// Makes sure the user for (`account`, `role`) exists, with a private home.
-pub fn ensure_user(policy: &Policy, account: &str, role: &str, shell: &Path) -> Result<Identity> {
+pub fn ensure_user(
+    policy: &Policy,
+    account: AccountId,
+    role: &Role,
+    shell: &Path,
+) -> Result<Identity> {
     let name = names::user_name(account, role);
-    let gid = ensure_group(policy, role)?;
+    let gid = ensure_group(role)?;
     let home = policy.home_base.join(&name);
     let label = comment(account, role);
 
@@ -120,9 +125,7 @@ pub fn ensure_user(policy: &Policy, account: &str, role: &str, shell: &Path) -> 
         Some(user) => {
             // Only ever touch what we created.
             if !policy.contains(user.uid.as_raw()) || user.gecos.to_string_lossy() != label {
-                return Err(Error::Refused(format!(
-                    "user {name} exists and is not managed by ash"
-                )));
+                return Err(Error::UnmanagedUser(name));
             }
             user
         }
@@ -130,13 +133,12 @@ pub fn ensure_user(policy: &Policy, account: &str, role: &str, shell: &Path) -> 
             let uid = names::uid_for(account, role, policy.uid_min, policy.uid_max, |uid| {
                 matches!(User::from_uid(Uid::from_raw(uid)), Ok(Some(_)))
             })
-            .ok_or_else(|| Error::Other("no free uid in the managed range".to_owned()))?;
+            .ok_or(Error::NoFreeUid)?;
             run(
                 "useradd",
                 &useradd_args(&name, uid, gid, &label, &home, shell),
             )?;
-            User::from_name(&name)?
-                .ok_or_else(|| Error::Other(format!("user {name} missing after useradd")))?
+            User::from_name(&name)?.ok_or_else(|| Error::UserMissing(name.clone()))?
         }
     };
 
@@ -163,10 +165,7 @@ fn create_home(home: &Path, uid: u32, gid: u32) -> Result<()> {
     }
     let meta = std::fs::symlink_metadata(home)?;
     if !meta.file_type().is_dir() {
-        return Err(Error::Refused(format!(
-            "{} is not a directory",
-            home.display()
-        )));
+        return Err(Error::HomeNotDirectory(home.to_owned()));
     }
     chown(home, Some(uid), Some(gid))?;
     std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700))?;
@@ -176,10 +175,7 @@ fn create_home(home: &Path, uid: u32, gid: u32) -> Result<()> {
 /// The ids a session may switch to, after checking them against the policy.
 pub fn check_switch(policy: &Policy, id: &Identity) -> Result<(Uid, Gid)> {
     if !policy.contains(id.uid) || id.uid == 0 || id.gid == 0 {
-        return Err(Error::Refused(format!(
-            "{} is outside the managed uid range",
-            id.name
-        )));
+        return Err(Error::OutsideRange(id.name.clone()));
     }
     Ok((Uid::from_raw(id.uid), Gid::from_raw(id.gid)))
 }

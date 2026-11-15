@@ -7,7 +7,7 @@ repository.workspace = true
 [dependencies]
 api = { path = "../api", features = ["x509"] }
 audit = { path = "../audit" }
-priv-api = { path = "../priv-api" }
+ipc = { path = "../ipc" }
 
 daemon = { workspace = true }
 env_logger = { workspace = true }

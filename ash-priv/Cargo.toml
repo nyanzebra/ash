@@ -17,7 +17,7 @@ access-control = { path = "../access-control" }
 api = { path = "../api" }
 audit = { path = "../audit" }
 ebpf = { path = "../ebpf" }
-priv-api = { path = "../priv-api" }
+ipc = { path = "../ipc" }
 
 anyhow = { workspace = true }
 aws-lc-rs = { workspace = true }

@@ -257,7 +257,8 @@ mod tests {
                 return;
             };
             let (mut reader, mut writer) = stream.compat().split();
-            let request = api::Request::from(api::wire::Request::decode(&mut reader).await.unwrap());
+            let request =
+                api::Request::from(api::wire::Request::decode(&mut reader).await.unwrap());
             let api::Request::Session(session::Request::Auth(auth)) = request else {
                 panic!("expected Session.Auth, got {request:?}");
             };

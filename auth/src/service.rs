@@ -24,14 +24,18 @@ use tokio_util::compat::TokioAsyncReadCompatExt as _;
 #[cfg(test)]
 use tokio_util::compat::TokioAsyncWriteCompatExt as _;
 
-use crate::{Error, store::Store};
+use crate::{
+    Error,
+    privileged::{AshPriv, Removal},
+    store::Store,
+};
 
 /// Everything a connection needs, shared by all of them.
 pub(crate) struct Shared {
     pub(crate) store: Mutex<Store>,
     pub(crate) audit: Audit,
     /// The `ash-priv` socket for removals, if there is an `ash-priv`.
-    pub(crate) priv_ash: Option<priv_api::Client>,
+    pub(crate) priv_ash: Option<AshPriv>,
 }
 
 /// Who is on the other end of a connection.
@@ -250,7 +254,10 @@ fn detail_of(request: &Request, caller: &Caller) -> std::collections::BTreeMap<S
         Request::Token(token::Request::Generate(r)) => {
             pairs.push(("account", r.account_id.to_string()));
             pairs.push(("role", r.role.to_string()));
-            pairs.push(("additional_device", bool::from(r.additional_device).to_string()));
+            pairs.push((
+                "additional_device",
+                bool::from(r.additional_device).to_string(),
+            ));
         }
         Request::Admin(admin::Request::Invite(r)) => pairs.push(("handle", r.handle.clone())),
         Request::Admin(admin::Request::Revoke(r)) => pairs.push(("admin", r.id.to_string())),
@@ -380,21 +387,14 @@ pub(crate) async fn purge_loop(shared: Arc<Shared>) {
     }
 }
 
-/// What a successful request takes away from the host.
-enum Removal {
-    Account(String),
-    Role(String),
-    AccountRoles(String, Vec<String>),
-}
-
 fn removal_of(request: &Request) -> Option<Removal> {
     match request {
-        Request::Account(account::Request::Remove(r)) => Some(Removal::Account(r.id.to_string())),
+        Request::Account(account::Request::Remove(r)) => Some(Removal::Account(r.id)),
         Request::Account(account::Request::RemoveRoles(r)) => Some(Removal::AccountRoles(
-            r.account_id.to_string(),
-            r.roles.iter().map(|r| r.to_string()).collect(),
+            r.account_id,
+            r.roles.iter().cloned().collect(),
         )),
-        Request::Role(role::Request::Remove(r)) => Some(Removal::Role(r.role.to_string())),
+        Request::Role(role::Request::Remove(r)) => Some(Removal::Role(r.role.clone())),
         _ => None,
     }
 }
@@ -408,21 +408,12 @@ async fn deprovision(shared: &Shared, actor: &str, removal: Removal) {
     let Some(priv_ash) = &shared.priv_ash else {
         return;
     };
-    let work = async {
-        let mut users = vec![];
-        match &removal {
-            Removal::Account(id) => users.extend(priv_ash.remove_account(id).await?),
-            Removal::Role(role) => users.extend(priv_ash.remove_role(role).await?),
-            Removal::AccountRoles(id, roles) => {
-                for role in roles {
-                    users.extend(priv_ash.remove_account_role(id, role).await?);
-                }
-            }
-        }
-        Ok::<_, priv_api::Error>(users)
-    };
+    let work = priv_ash.remove(&removal);
     let (outcome, detail) = match timeout(PRIV_TIMEOUT, work).await {
-        Ok(Ok(users)) => (Outcome::Ok, ("users", users.join(","))),
+        Ok(Ok(users)) => {
+            let users: Vec<_> = users.iter().map(ToString::to_string).collect();
+            (Outcome::Ok, ("users", users.join(",")))
+        }
         Ok(Err(err)) => (Outcome::Error, ("reason", err.to_string())),
         Err(_) => (Outcome::Error, ("reason", "timed out".to_owned())),
     };
@@ -603,7 +594,9 @@ where
         };
 
         let response = dispatch(&shared, &caller, Request::from(request)).await;
-        api::wire::Response::from(response).encode(&mut writer).await?;
+        api::wire::Response::from(response)
+            .encode(&mut writer)
+            .await?;
     }
 }
 
@@ -721,7 +714,11 @@ where
 mod tests {
     use std::sync::Once;
 
-    use api::{AccountId, CorrelationId, PublicKey, Role, account::Account};
+    use api::{
+        AccountId, CorrelationId, PublicKey, Role,
+        account::Account,
+        privileged::{AccountRole, Request as PrivRequest, Response as PrivResponse, UnixUser},
+    };
     use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
 
     use super::*;
@@ -824,21 +821,19 @@ mod tests {
     }
 
     /// An `ash-priv` that records what it is asked and locks one user each.
-    fn fake_priv(path: &std::path::Path) -> Arc<std::sync::Mutex<Vec<priv_api::Request>>> {
+    fn fake_priv(path: &std::path::Path) -> Arc<std::sync::Mutex<Vec<PrivRequest>>> {
         let seen = Arc::new(std::sync::Mutex::new(vec![]));
         let listener = tokio::net::UnixListener::bind(path).unwrap();
         let log = seen.clone();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                let mut channel = priv_api::PrivChannel::new(stream);
+                let mut channel = ipc::Channel::<PrivResponse, PrivRequest>::new(stream);
                 let Ok((request, _)) = channel.recv().await else {
                     continue;
                 };
                 log.lock().unwrap().push(request);
-                let users = vec!["ash-test".to_owned()];
-                _ = channel
-                    .send(&priv_api::Response::Removed { users }, None)
-                    .await;
+                let users = vec![UnixUser::from("ash-test")];
+                _ = channel.send(&PrivResponse::Removed { users }, None).await;
             }
         });
         seen
@@ -849,7 +844,7 @@ mod tests {
         let (dir, mut shared) = store().await;
         let socket = dir.path().join("priv.sock");
         let seen = fake_priv(&socket);
-        Arc::get_mut(&mut shared).unwrap().priv_ash = Some(priv_api::Client::new(socket));
+        Arc::get_mut(&mut shared).unwrap().priv_ash = Some(AshPriv::new(socket));
 
         let id = add_ack(&dispatch(&shared, &Caller::Local, add_account(1)).await, 1).unwrap();
         let remove_roles = Request::Account(account::Request::RemoveRoles(account::RemoveRoles {
@@ -870,13 +865,11 @@ mod tests {
         assert_eq!(
             *seen,
             [
-                priv_api::Request::RemoveAccountRole {
-                    account_id: id.to_string(),
+                PrivRequest::RemoveAccountRole(AccountRole {
+                    account_id: id,
                     role: "admin".into()
-                },
-                priv_api::Request::RemoveAccount {
-                    account_id: id.to_string()
-                },
+                }),
+                PrivRequest::RemoveAccount(id),
             ]
         );
         // and it is on the record
@@ -889,7 +882,7 @@ mod tests {
     async fn an_unreachable_ash_priv_does_not_undo_the_removal() {
         let (dir, mut shared) = store().await;
         Arc::get_mut(&mut shared).unwrap().priv_ash =
-            Some(priv_api::Client::new(dir.path().join("nobody.sock")));
+            Some(AshPriv::new(dir.path().join("nobody.sock")));
         let id = add_ack(&dispatch(&shared, &Caller::Local, add_account(1)).await, 1).unwrap();
         let response = dispatch(
             &shared,

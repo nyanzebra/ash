@@ -7,6 +7,7 @@ use std::{
     task::{Context, Poll},
 };
 
+use api::term::Size;
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf, unix::AsyncFd};
 
@@ -30,12 +31,12 @@ impl Pty {
 pub(crate) struct Resizer(OwnedFd);
 
 impl Resizer {
-    pub(crate) fn resize(&self, rows: u16, cols: u16) -> io::Result<()> {
+    pub(crate) fn resize(&self, size: Size) -> io::Result<()> {
         use std::os::fd::AsRawFd as _;
 
         let size = libc::winsize {
-            ws_row: rows,
-            ws_col: cols,
+            ws_row: size.rows,
+            ws_col: size.cols,
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
@@ -125,7 +126,14 @@ mod tests {
     async fn the_window_size_reaches_the_terminal() {
         let pty = nix::pty::openpty(None, None).unwrap();
         let master = Pty::new(pty.master).unwrap();
-        master.resizer().unwrap().resize(40, 132).unwrap();
+        master
+            .resizer()
+            .unwrap()
+            .resize(Size {
+                rows: 40,
+                cols: 132,
+            })
+            .unwrap();
 
         let mut size = libc::winsize {
             ws_row: 0,

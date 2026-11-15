@@ -8,7 +8,9 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use api::{
-    AccountId, AdminId, Bounded, CorrelationId, Role, Ttl, account::{self, MAX_ROLES}, admin,
+    AccountId, AdminId, Bounded, CorrelationId, Role, Ttl,
+    account::{self, MAX_ROLES},
+    admin,
     identity::x509::{self, Subject},
     role, session, token,
 };

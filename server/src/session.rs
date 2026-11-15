@@ -3,9 +3,9 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use api::{privileged::Open, term::Size};
 use audit::{Audit, Outcome};
 use log::{error, info, warn};
-use priv_api::Open;
 use tokio::{
     io::{
         AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadHalf, WriteHalf, split,
@@ -18,8 +18,9 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::{
     authd::Authd,
-    error::{Error, Result},
+    error::{Denial, Error, OpenError, Result},
     identity::{self, Identity},
+    privileged::{AshPriv, Lease},
     pty::{Pty, Resizer},
     watch::{Check, End, Watch},
 };
@@ -39,13 +40,10 @@ const DRAIN: Duration = Duration::from_secs(1);
 /// How long to wait for the exit status once the terminal has closed.
 const EXIT_WAIT: Duration = Duration::from_secs(2);
 
-/// Window sizes are kept within this, like `ash-priv` does.
-const MAX_SIZE: u16 = 1000;
-
 /// What a session needs from the outside.
 pub(crate) struct Context {
     pub(crate) authd: Authd,
-    pub(crate) priv_ash: priv_api::Client,
+    pub(crate) priv_ash: AshPriv,
     pub(crate) audit: Audit,
     /// How often authd is asked whether the certificate is still good.
     pub(crate) recheck: Duration,
@@ -96,13 +94,13 @@ where
 async fn serve(stream: TcpStream, acceptor: TlsAcceptor, ctx: &Context) -> Result<()> {
     let stream = timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream))
         .await
-        .map_err(|_| Error::PermissionDenied("TLS handshake timed out".to_owned()))??;
+        .map_err(|_| Error::HandshakeTimeout)??;
 
     let chain = stream
         .get_ref()
         .1
         .peer_certificates()
-        .ok_or_else(|| Error::PermissionDenied("no client certificate provided".to_owned()))?;
+        .ok_or(Error::NoClientCertificate)?;
     let identity = identity::from_chain(chain)?;
     session(stream, identity, ctx).await
 }
@@ -119,15 +117,13 @@ fn record(
         ("session", id.session_id.to_string()),
     ];
     detail.extend(extra.iter().map(|(k, v)| (*k, v.clone())));
-    ctx.audit
-        .record(
-            event,
-            outcome,
-            &format!("account:{}", id.account_id),
-            audit::detail(detail),
-        )
-        .map(|_| ())
-        .map_err(|e| Error::Other(format!("audit: {e}")))
+    ctx.audit.record(
+        event,
+        outcome,
+        &format!("account:{}", id.account_id),
+        audit::detail(detail),
+    )?;
+    Ok(())
 }
 
 /// Why the relay stopped, which decides what the client is told.
@@ -192,7 +188,10 @@ struct Output<W> {
 
 /// Sends `frame`, giving up on a client that does not read: a stalled
 /// client must not hold the session open past revocation or expiry.
-async fn send<W: AsyncWrite + Unpin>(writer: &mut W, frame: &api::term::Server) -> bool {
+async fn send<W>(writer: &mut W, frame: &api::term::Server) -> bool
+where
+    W: AsyncWrite + Unpin,
+{
     matches!(
         timeout(WRITE_TIMEOUT, api::term::write(writer, frame)).await,
         Ok(Ok(()))
@@ -253,9 +252,8 @@ where
                     return;
                 }
             }
-            Ok(Some(api::term::Client::Resize { rows, cols })) => {
-                let (rows, cols) = (rows.clamp(1, MAX_SIZE), cols.clamp(1, MAX_SIZE));
-                if let Err(err) = resizer.resize(rows, cols) {
+            Ok(Some(api::term::Client::Resize(size))) => {
+                if let Err(err) = resizer.resize(size.clamped()) {
                     warn!("unable to resize the terminal: {err}");
                 }
             }
@@ -266,22 +264,21 @@ where
 }
 
 /// The client's first frame: protocol version and terminal size.
-async fn hello<R: AsyncRead + Unpin>(client: &mut R) -> Result<(u16, u16)> {
+async fn hello<R>(client: &mut R) -> Result<Size>
+where
+    R: AsyncRead + Unpin,
+{
     let frame = timeout(HELLO_TIMEOUT, api::term::read(client))
         .await
-        .map_err(|_| Error::PermissionDenied("no hello".to_owned()))?
-        .map_err(|e| Error::PermissionDenied(format!("bad hello: {e}")))?;
+        .map_err(|_| Error::HelloTimeout)?
+        .map_err(Error::BadHello)?;
     match frame {
         Some(api::term::Client::Hello {
             version: api::term::VERSION,
-            rows,
-            cols,
-        }) => Ok((rows.clamp(1, MAX_SIZE), cols.clamp(1, MAX_SIZE))),
-        Some(api::term::Client::Hello { version, .. }) => Err(Error::PermissionDenied(format!(
-            "unsupported protocol version {version}, this server speaks {}",
-            api::term::VERSION
-        ))),
-        _ => Err(Error::PermissionDenied("expected hello".to_owned())),
+            size,
+        }) => Ok(size.clamped()),
+        Some(api::term::Client::Hello { version, .. }) => Err(Error::UnsupportedVersion(version)),
+        _ => Err(Error::ExpectedHello),
     }
 }
 
@@ -316,8 +313,7 @@ struct Connection<'a, S> {
 /// The client said hello: a protocol version we speak and a terminal size.
 struct Admitted<'a, S> {
     connection: Connection<'a, S>,
-    rows: u16,
-    cols: u16,
+    size: Size,
 }
 
 /// The shell is open and the client has been told so.
@@ -325,7 +321,7 @@ struct Running<'a, S> {
     connection: Connection<'a, S>,
     pty: Pty,
     resizer: Resizer,
-    lease: priv_api::Lease,
+    lease: Lease,
 }
 
 impl<'a, S> Connection<'a, S>
@@ -342,17 +338,16 @@ where
     /// Reads the client's hello.
     async fn admit(mut self) -> Result<Admitted<'a, S>> {
         match hello(&mut self.reader).await {
-            Ok((rows, cols)) => Ok(Admitted {
+            Ok(size) => Ok(Admitted {
                 connection: self,
-                rows,
-                cols,
+                size,
             }),
             Err(err) => Err(self.refuse(err.to_string(), err).await),
         }
     }
 
     /// The certificate must be good *now*; if authd can not say, it is not.
-    async fn check(&self) -> std::result::Result<(), &'static str> {
+    async fn check(&self) -> std::result::Result<(), Denial> {
         match self
             .ctx
             .authd
@@ -360,8 +355,8 @@ where
             .await
         {
             Check::Live => Ok(()),
-            Check::Revoked => Err("certificate revoked"),
-            _ => Err("authd unreachable"),
+            Check::Revoked => Err(Denial::Revoked),
+            _ => Err(Denial::AuthdUnreachable),
         }
     }
 }
@@ -375,32 +370,29 @@ where
     async fn open(self) -> Result<Option<Running<'a, S>>> {
         let Admitted {
             mut connection,
-            rows,
-            cols,
+            size,
         } = self;
         let id = &connection.id;
 
         // Nothing happens before this is on record.
         record(connection.ctx, "session.open", Outcome::Attempt, id, &[])?;
 
-        if let Err(reason) = connection.check().await {
+        if let Err(denial) = connection.check().await {
             let _ = record(
                 connection.ctx,
                 "session.open",
                 Outcome::Denied,
                 id,
-                &[("reason", reason.to_owned())],
+                &[("reason", denial.to_string())],
             );
-            let err = Error::PermissionDenied(reason.to_owned());
-            return Err(connection.refuse(reason, err).await);
+            return Err(connection.refuse(denial.to_string(), denial.into()).await);
         }
 
         let open = Open {
-            account_id: id.account_id.to_string(),
-            role: id.role.to_string(),
-            session_id: id.session_id.to_string(),
-            rows,
-            cols,
+            account_id: id.account_id,
+            role: id.role.clone(),
+            session_id: id.session_id,
+            size,
         };
         let (master, lease) = match connection.ctx.priv_ash.open(open).await {
             Ok(opened) => opened,
@@ -413,11 +405,10 @@ where
                     &[("reason", err.to_string())],
                 );
                 let shown = match &err {
-                    priv_api::Error::Refused(reason) => reason.clone(),
+                    OpenError::Refused(refusal) => refusal.to_string(),
                     _ => "unable to open the session".to_owned(),
                 };
-                let err = Error::Other(format!("unable to open the session: {err}"));
-                return Err(connection.refuse(shown, err).await);
+                return Err(connection.refuse(shown, err.into()).await);
             }
         };
         let pty = Pty::new(master)?;
@@ -547,12 +538,13 @@ mod tests {
     };
 
     use api::{
-        AccountId, Cert, Id, Request, Response, Role, Ttl, session as api_session,
+        AccountId, Cert, Id, Request, Response, Role, Ttl,
+        privileged::{Pid, Request as PrivRequest, Response as PrivResponse},
+        session as api_session,
         session::SessionId,
     };
     use broto::{Decode as _, Encode as _};
     use futures_util::io::AsyncReadExt as _;
-    use priv_api::{PrivChannel, Response as PrivResponse};
     use tokio::net::UnixListener;
     use tokio_util::compat::TokioAsyncReadCompatExt as _;
 
@@ -611,7 +603,9 @@ mod tests {
                             correlation_id: get.correlation_id,
                             result: Ok(sessions),
                         }));
-                    let _ = api::wire::Response::from(response).encode(&mut writer).await;
+                    let _ = api::wire::Response::from(response)
+                        .encode(&mut writer)
+                        .await;
                 });
             }
         });
@@ -632,7 +626,7 @@ mod tests {
                 };
                 let (opens, closed) = (opens.clone(), closed.clone());
                 tokio::spawn(async move {
-                    let mut channel = PrivChannel::new(stream);
+                    let mut channel = ipc::Channel::<PrivResponse, PrivRequest>::new(stream);
                     let Ok((_request, _)) = channel.recv().await else {
                         return;
                     };
@@ -663,7 +657,9 @@ mod tests {
                     });
                     channel
                         .send(
-                            &PrivResponse::Opened { pid: 1234 },
+                            &PrivResponse::Opened {
+                                pid: Pid::new(1234),
+                            },
                             Some(pty.master.as_fd()),
                         )
                         .await
@@ -702,7 +698,7 @@ mod tests {
         );
         let ctx = Context {
             authd: Authd::new(dir.path().join("authd.sock")),
-            priv_ash: priv_api::Client::new(dir.path().join("priv.sock")),
+            priv_ash: AshPriv::new(dir.path().join("priv.sock")),
             audit: Audit::open(dir.path().join("audit.jsonl"), "ashd").unwrap(),
             recheck: Duration::from_millis(50),
             grace: Duration::from_millis(200),
@@ -729,8 +725,7 @@ mod tests {
             client,
             &Client::Hello {
                 version: api::term::VERSION,
-                rows: 24,
-                cols: 80,
+                size: Size { rows: 24, cols: 80 },
             },
         )
         .await
@@ -771,10 +766,10 @@ mod tests {
                 .unwrap();
             write(
                 &mut client,
-                &Client::Resize {
+                &Client::Resize(Size {
                     rows: 30,
                     cols: 100,
-                },
+                }),
             )
             .await
             .unwrap();
@@ -934,8 +929,7 @@ mod tests {
             &mut client,
             &Client::Hello {
                 version: 99,
-                rows: 24,
-                cols: 80,
+                size: Size { rows: 24, cols: 80 },
             },
         )
         .await

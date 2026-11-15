@@ -15,3 +15,22 @@ pub enum InviteError {
     #[error("invite has expired, ask for a new one")]
     Expired,
 }
+
+/// Why a session ended without the shell exiting or the server saying why.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum Disconnect {
+    #[error("connection error")]
+    ConnectionError,
+    #[error("end of input")]
+    EndOfInput,
+    #[error("cannot read from the terminal")]
+    TerminalUnreadable,
+    #[error("cannot write to the terminal")]
+    TerminalUnwritable,
+    #[error("protocol error")]
+    ProtocolError,
+    #[error("closed by the server")]
+    ClosedByServer,
+    #[error("internal error")]
+    Internal,
+}

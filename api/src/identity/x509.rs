@@ -12,7 +12,7 @@ use x509_parser::{
 };
 
 mod error;
-pub use error::Error;
+pub use error::{Claim, Error};
 
 use super::{
     ADMIN_CA_COMMON_NAME, URN_ACCOUNT, URN_ADMIN, URN_ROLE, URN_SESSION, intermediate_common_name,
@@ -40,14 +40,10 @@ pub struct Claims {
     pub not_after: SystemTime,
 }
 
-fn err(why: impl Into<String>) -> Error {
-    Error(why.into())
-}
-
 fn parse(der: &[u8]) -> Result<X509Certificate<'_>, Error> {
     X509Certificate::from_der(der)
         .map(|(_, cert)| cert)
-        .map_err(|e| err(format!("malformed certificate: {e}")))
+        .map_err(Error::Malformed)
 }
 
 /// Validates the claims of the leaf (`chain[0]`), which must be followed by
@@ -59,29 +55,30 @@ fn parse(der: &[u8]) -> Result<X509Certificate<'_>, Error> {
 ///   `urn:ash:` URIs
 /// - a session role is well formed and is the role of the issuing
 ///   intermediate, an admin leaf was issued by the Admin CA
-pub fn claims<C: AsRef<[u8]>>(chain: &[C]) -> Result<Claims, Error> {
+pub fn claims<C>(chain: &[C]) -> Result<Claims, Error>
+where
+    C: AsRef<[u8]>,
+{
     let [leaf, issuer, ..] = chain else {
-        return Err(err("certificate chain must contain the issuing CA"));
+        return Err(Error::ChainTooShort);
     };
     let leaf = parse(leaf.as_ref())?;
     let issuer = parse(issuer.as_ref())?;
 
     if leaf.is_ca() {
-        return Err(err("client certificate must not be a CA"));
+        return Err(Error::IsCa);
     }
     let client_auth = leaf
-        .extended_key_usage()
-        .map_err(|e| err(e.to_string()))?
+        .extended_key_usage()?
         .is_some_and(|eku| eku.value.client_auth);
     if !client_auth {
-        return Err(err("certificate is not valid for client authentication"));
+        return Err(Error::NotForClients);
     }
 
     let (mut role, mut account, mut session, mut admin) = (None, None, None, None);
     let san = leaf
-        .subject_alternative_name()
-        .map_err(|e| err(e.to_string()))?
-        .ok_or_else(|| err("certificate has no subject alternative names"))?;
+        .subject_alternative_name()?
+        .ok_or(Error::NoAlternativeNames)?;
     for name in &san.value.general_names {
         let GeneralName::URI(uri) = name else {
             continue;
@@ -95,12 +92,12 @@ pub fn claims<C: AsRef<[u8]>>(chain: &[C]) -> Result<Claims, Error> {
         } else if let Some(v) = uri.strip_prefix(URN_ADMIN) {
             (&mut admin, v)
         } else if uri.starts_with("urn:ash:") {
-            return Err(err("unknown ASH identity in certificate"));
+            return Err(Error::UnknownIdentity);
         } else {
             continue;
         };
         if slot.replace(value.to_owned()).is_some() {
-            return Err(err("duplicate ASH identity in certificate"));
+            return Err(Error::DuplicateIdentity);
         }
     }
 
@@ -110,42 +107,42 @@ pub fn claims<C: AsRef<[u8]>>(chain: &[C]) -> Result<Claims, Error> {
         .next()
         .and_then(|cn| cn.as_str().ok())
         .map(str::to_owned);
-    let id = |value: &Option<String>, what: &str| {
+    let id = |value: &Option<String>, claim: Claim| {
         value
             .as_deref()
             .and_then(parse_id)
-            .ok_or_else(|| err(format!("certificate has no valid {what}")))
+            .ok_or(Error::InvalidId(claim))
     };
 
     let subject = match (&role, &account, &session, &admin) {
         (None, None, None, Some(_)) => {
             if issuer_cn.as_deref() != Some(ADMIN_CA_COMMON_NAME) {
-                return Err(err("admin certificate was not issued by the Admin CA"));
+                return Err(Error::NotFromAdminCa);
             }
             Subject::Admin {
-                admin_id: AdminId::from(id(&admin, "admin")?),
+                admin_id: AdminId::from(id(&admin, Claim::Admin)?),
             }
         }
         (Some(_), Some(_), Some(_), None) => {
             let role = Role::from(role.clone().unwrap_or_default());
             if !role.is_valid() {
-                return Err(err("certificate has an invalid role"));
+                return Err(Error::InvalidRole);
             }
             // A leaf may only claim the role its issuer owns.
             if issuer_cn.as_deref() != Some(intermediate_common_name(&role).as_str()) {
-                return Err(err("role does not match the issuing CA"));
+                return Err(Error::RoleMismatch);
             }
             Subject::Session {
                 role,
-                account_id: AccountId::from(id(&account, "account")?),
-                session_id: SessionId::from(id(&session, "session")?),
+                account_id: AccountId::from(id(&account, Claim::Account)?),
+                session_id: SessionId::from(id(&session, Claim::Session)?),
             }
         }
-        _ => return Err(err("certificate has an incomplete or mixed identity")),
+        _ => return Err(Error::IncompleteIdentity),
     };
 
     let not_after = u64::try_from(leaf.validity().not_after.timestamp())
-        .map_err(|_| err("certificate expires before 1970"))?;
+        .map_err(|_| Error::ExpiresBeforeEpoch)?;
 
     Ok(Claims {
         subject,

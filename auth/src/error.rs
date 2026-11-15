@@ -64,4 +64,17 @@ pub(crate) enum Error {
     Fjall(#[from] fjall::Error),
 }
 
+/// Why `ash-priv` could not take a removal into effect.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RemovalError {
+    #[error(transparent)]
+    Ipc(#[from] ipc::Error),
+
+    #[error("ash-priv refused: {0}")]
+    Refused(api::privileged::Refusal),
+
+    #[error("unexpected answer from ash-priv: {0:?}")]
+    Unexpected(api::privileged::Response),
+}
+
 pub(crate) type Result<T> = std::result::Result<T, Error>;

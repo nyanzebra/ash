@@ -8,22 +8,31 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
+use api::Role;
+use serde::{Deserialize, Deserializer};
 
 use crate::{Error, Result};
 
 /// What a role is allowed.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleConfig {
     /// Must equal the file name.
-    pub role: String,
+    #[serde(deserialize_with = "role")]
+    pub role: Role,
     /// Login shell of the role's users.
     #[serde(default = "default_shell")]
     pub shell: PathBuf,
     pub acl: access_control::config::Config,
     pub cgroup: cgroups::Config,
     pub ebpf: ebpf::Config,
+}
+
+fn role<'de, D>(deserializer: D) -> std::result::Result<Role, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Role::from)
 }
 
 fn default_shell() -> PathBuf {
@@ -34,43 +43,43 @@ fn default_shell() -> PathBuf {
 ///
 /// The file must be a regular file (not a symlink), owned by `owner_uid`
 /// (root in production) and not writable by group or others.
-pub fn load(dir: &Path, role: &api::Role, owner_uid: u32) -> Result<RoleConfig> {
+pub fn load(dir: &Path, role: &Role, owner_uid: u32) -> Result<RoleConfig> {
     if !role.is_valid() {
-        return Err(Error::Refused(format!("invalid role name '{role}'")));
+        return Err(Error::InvalidRole(role.clone()));
     }
     let path = dir.join(format!("{role}.toml"));
-    let meta = std::fs::symlink_metadata(&path)
-        .map_err(|e| Error::Refused(format!("role '{role}' is not defined: {e}")))?;
+    let meta = std::fs::symlink_metadata(&path).map_err(|source| Error::UnknownRole {
+        role: role.clone(),
+        source,
+    })?;
     if !meta.file_type().is_file() {
-        return Err(Error::Refused(format!(
-            "{} is not a regular file",
-            path.display()
-        )));
+        return Err(Error::NotAFile(path));
     }
     if meta.uid() != owner_uid || meta.mode() & 0o022 != 0 {
-        return Err(Error::Refused(format!(
-            "{} must be owned by uid {owner_uid} and not writable by others",
-            path.display()
-        )));
+        return Err(Error::UntrustedRoleFile {
+            path,
+            owner: owner_uid,
+        });
     }
     let text = std::fs::read_to_string(&path)?;
-    let config: RoleConfig =
-        toml::from_str(&text).map_err(|e| Error::Refused(format!("{}: {e}", path.display())))?;
-    if config.role != role.as_ref() as &str {
-        return Err(Error::Refused(format!(
-            "{} defines role '{}'",
-            path.display(),
-            config.role
-        )));
+    let config: RoleConfig = toml::from_str(&text).map_err(|source| Error::RoleToml {
+        path: path.clone(),
+        source,
+    })?;
+    if config.role != *role {
+        return Err(Error::RoleMismatch {
+            path,
+            found: config.role.to_string(),
+        });
     }
     if !config.shell.is_absolute() {
-        return Err(Error::Refused("shell must be an absolute path".to_owned()));
+        return Err(Error::ShellNotAbsolute);
     }
     config
         .ebpf
         .network
         .validate()
-        .map_err(|e| Error::Refused(format!("{}: network policy: {e}", path.display())))?;
+        .map_err(Error::NetworkPolicy)?;
     Ok(config)
 }
 
@@ -106,8 +115,8 @@ denied_addresses = []
     fn loads_a_good_file() {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "ro.toml", GOOD, 0o644);
-        let config = load(dir.path(), &api::Role::from("ro"), me()).unwrap();
-        assert_eq!(config.role, "ro");
+        let config = load(dir.path(), &Role::from("ro"), me()).unwrap();
+        assert_eq!(config.role, Role::from("ro"));
         assert_eq!(config.shell, PathBuf::from("/bin/sh"));
     }
 
@@ -115,11 +124,11 @@ denied_addresses = []
     fn refuses_files_others_can_write_or_the_wrong_owner() {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "ro.toml", GOOD, 0o666);
-        assert!(load(dir.path(), &api::Role::from("ro"), me()).is_err());
+        assert!(load(dir.path(), &Role::from("ro"), me()).is_err());
         write(dir.path(), "ro.toml", GOOD, 0o664);
-        assert!(load(dir.path(), &api::Role::from("ro"), me()).is_err());
+        assert!(load(dir.path(), &Role::from("ro"), me()).is_err());
         write(dir.path(), "ro.toml", GOOD, 0o644);
-        assert!(load(dir.path(), &api::Role::from("ro"), me() + 1).is_err());
+        assert!(load(dir.path(), &Role::from("ro"), me() + 1).is_err());
     }
 
     #[test]
@@ -128,18 +137,15 @@ denied_addresses = []
         write(dir.path(), "real.toml", GOOD, 0o644);
         std::os::unix::fs::symlink(dir.path().join("real.toml"), dir.path().join("ro.toml"))
             .unwrap();
-        assert!(load(dir.path(), &api::Role::from("ro"), me()).is_err());
+        assert!(load(dir.path(), &Role::from("ro"), me()).is_err());
 
         for bad in ["../ro", "RO", ""] {
-            assert!(
-                load(dir.path(), &api::Role::from(bad), me()).is_err(),
-                "{bad}"
-            );
+            assert!(load(dir.path(), &Role::from(bad), me()).is_err(), "{bad}");
         }
 
         write(dir.path(), "rw.toml", GOOD, 0o644); // says role = "ro"
-        assert!(load(dir.path(), &api::Role::from("rw"), me()).is_err());
-        assert!(load(dir.path(), &api::Role::from("missing"), me()).is_err());
+        assert!(load(dir.path(), &Role::from("rw"), me()).is_err());
+        assert!(load(dir.path(), &Role::from("missing"), me()).is_err());
     }
 
     #[test]
@@ -152,7 +158,7 @@ denied_addresses = []
             &with(r#"allowed_addresses = [{ ip = "10.0.0.1", port = "443" }]"#),
             0o644,
         );
-        assert!(load(dir.path(), &api::Role::from("ro"), me()).is_err());
+        assert!(load(dir.path(), &Role::from("ro"), me()).is_err());
         write(
             dir.path(),
             "ro.toml",
@@ -161,10 +167,10 @@ denied_addresses = []
             ),
             0o644,
         );
-        assert!(load(dir.path(), &api::Role::from("ro"), me()).is_ok());
+        assert!(load(dir.path(), &Role::from("ro"), me()).is_ok());
         // a typo in a key is not ignored
         write(dir.path(), "ro.toml", &with("denyed_addresses = []"), 0o644);
-        assert!(load(dir.path(), &api::Role::from("ro"), me()).is_err());
+        assert!(load(dir.path(), &Role::from("ro"), me()).is_err());
     }
 
     #[test]
@@ -176,14 +182,14 @@ denied_addresses = []
             &format!("sudo = true\n{GOOD}"),
             0o644,
         );
-        assert!(load(dir.path(), &api::Role::from("ro"), me()).is_err());
+        assert!(load(dir.path(), &Role::from("ro"), me()).is_err());
         write(
             dir.path(),
             "ro.toml",
             &format!("shell = \"sh\"\n{GOOD}"),
             0o644,
         );
-        assert!(load(dir.path(), &api::Role::from("ro"), me()).is_err());
+        assert!(load(dir.path(), &Role::from("ro"), me()).is_err());
     }
 }
 
@@ -196,7 +202,7 @@ mod example_tests {
     fn the_example_role_file_is_valid() {
         let text = include_str!("../../docs/role.example.toml");
         let config: RoleConfig = toml::from_str(text).expect("docs/role.example.toml parses");
-        assert_eq!(config.role, "read-only");
+        assert_eq!(config.role, Role::from("read-only"));
         assert_eq!(config.acl.rules.len(), 1);
         assert_eq!(config.ebpf.network.denied_addresses.0.len(), 1);
     }

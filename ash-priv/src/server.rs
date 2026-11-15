@@ -1,11 +1,15 @@
 use std::{os::fd::AsFd as _, path::PathBuf, sync::Arc, time::Duration};
 
 use access_control::{Permission, config::Rule, set_perms};
-use api::{Role, identity::parse_id};
+use api::{
+    AccountId, Role,
+    privileged::{AccountRole, Open, Request, Response, UnixUser},
+    session::SessionId,
+    term::Size,
+};
 use audit::{Audit, Outcome};
 use cgroups::interface::v2::Cgroup;
 use log::{error, info, warn};
-use priv_api::{Open, PrivChannel, Request, Response};
 use tokio::{net::UnixListener, sync::Mutex};
 
 use crate::{
@@ -43,13 +47,16 @@ impl Peer {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Peer::Ashd(_) => "ashd",
             Peer::Authd(_) => "authd",
         }
     }
 }
+
+/// `ash-priv`'s end of a connection: it receives requests and sends responses.
+type Channel = ipc::Channel<Response, Request>;
 
 pub struct Server {
     config: Config,
@@ -77,46 +84,37 @@ impl Drop for Confinement {
     }
 }
 
-/// What a removal request covers, canonicalised.
+/// What a removal request covers.
 enum Removal {
-    Account(String),
-    Role(String),
-    AccountRole(String, String),
+    Account(AccountId),
+    Role(Role),
+    AccountRole(AccountId, Role),
 }
 
 impl Removal {
-    /// The audit event and detail, or a refusal if an id is not valid.
+    /// The audit event and detail, or a refusal if a role is not valid.
     fn validate(&self) -> Result<(&'static str, Vec<(&'static str, String)>)> {
-        let account = |id: &str| {
-            parse_id(id)
-                .map(|i| i.to_string())
-                .ok_or_else(|| Error::Refused("invalid account".to_owned()))
-        };
-        let role = |role: &str| {
-            Role::from(role.to_owned())
-                .is_valid()
-                .then(|| role.to_owned())
-                .ok_or_else(|| Error::Refused("invalid role".to_owned()))
+        let role = |role: &Role| {
+            role.is_valid()
+                .then(|| role.to_string())
+                .ok_or_else(|| Error::InvalidRole(role.clone()))
         };
         Ok(match self {
-            Removal::Account(a) => ("account.remove", vec![("account", account(a)?)]),
+            Removal::Account(a) => ("account.remove", vec![("account", a.to_string())]),
             Removal::Role(r) => ("role.remove", vec![("role", role(r)?)]),
             Removal::AccountRole(a, r) => (
                 "account.remove_role",
-                vec![("account", account(a)?), ("role", role(r)?)],
+                vec![("account", a.to_string()), ("role", role(r)?)],
             ),
         })
     }
 
     /// Only call after [`Removal::validate`].
     fn matches(&self, user: &removal::Managed) -> bool {
-        let canonical = |id: &str| parse_id(id).map(|i| i.to_string());
         match self {
-            Removal::Account(a) => canonical(a).as_deref() == Some(&user.account),
+            Removal::Account(a) => *a == user.account,
             Removal::Role(r) => *r == user.role,
-            Removal::AccountRole(a, r) => {
-                canonical(a).as_deref() == Some(&user.account) && *r == user.role
-            }
+            Removal::AccountRole(a, r) => *a == user.account && *r == user.role,
         }
     }
 }
@@ -131,33 +129,23 @@ fn now() -> u64 {
 /// The validated form of [`Open`].
 #[derive(Debug, Eq, PartialEq)]
 pub struct Validated {
-    pub account: String,
+    pub account: AccountId,
     pub role: Role,
-    pub session: String,
-    pub rows: u16,
-    pub cols: u16,
+    pub session: SessionId,
+    pub size: Size,
 }
 
-/// Re-checks everything `ashd` sent, it is not trusted to have done so.
-pub fn validate(open: &Open) -> Result<Validated> {
-    let id = |what: &str, value: &str| {
-        parse_id(value)
-            .map(|id| id.to_string())
-            .ok_or_else(|| Error::Refused(format!("invalid {what}")))
-    };
-    let role = Role::from(open.role.clone());
-    if !role.is_valid() {
-        return Err(Error::Refused("invalid role".to_owned()));
+/// Re-checks everything `ashd` sent, it is not trusted to have done so. The
+/// ids can not be malformed, they are numbers, the role is a string.
+pub fn validate(open: Open) -> Result<Validated> {
+    if !open.role.is_valid() {
+        return Err(Error::InvalidRole(open.role));
     }
-    // Canonical forms, so "007" and "7" are the same account.
-    let account = id("account", &open.account_id)?;
-    let session = id("session", &open.session_id)?;
     Ok(Validated {
-        account,
-        role,
-        session,
-        rows: open.rows.clamp(1, 1000),
-        cols: open.cols.clamp(1, 1000),
+        account: open.account_id,
+        role: open.role,
+        session: open.session_id,
+        size: open.size.clamped(),
     })
 }
 
@@ -198,7 +186,7 @@ impl Server {
     }
 
     async fn connection(self: Arc<Self>, stream: tokio::net::UnixStream, peer: Peer) {
-        let mut channel = PrivChannel::new(stream);
+        let mut channel = Channel::new(stream);
         let request = match channel.recv().await {
             Ok((request, _)) => request,
             Err(err) => {
@@ -208,50 +196,36 @@ impl Server {
         };
         let result = match (request, peer) {
             (Request::Open(open), Peer::Ashd(_)) => self.clone().open(open, &mut channel).await,
-            (Request::RemoveAccount { account_id }, Peer::Authd(_)) => {
-                self.remove(&mut channel, Removal::Account(account_id))
-                    .await
+            (Request::RemoveAccount(account), Peer::Authd(_)) => {
+                self.remove(&mut channel, Removal::Account(account)).await
             }
-            (Request::RemoveRole { role }, Peer::Authd(_)) => {
+            (Request::RemoveRole(role), Peer::Authd(_)) => {
                 self.remove(&mut channel, Removal::Role(role)).await
             }
-            (Request::RemoveAccountRole { account_id, role }, Peer::Authd(_)) => {
+            (Request::RemoveAccountRole(AccountRole { account_id, role }), Peer::Authd(_)) => {
                 self.remove(&mut channel, Removal::AccountRole(account_id, role))
                     .await
             }
-            _ => Err(Error::Refused(format!(
-                "not allowed on the {} socket",
-                peer.name()
-            ))),
+            _ => Err(Error::NotAllowed(peer)),
         };
-        match result {
-            Ok(()) => {}
-            Err(err) => {
-                let reason = match &err {
-                    Error::Refused(reason) => reason.clone(),
-                    other => {
-                        error!("session failed: {other}");
-                        "internal error".to_owned()
-                    }
-                };
-                let _ = channel.send(&Response::Error { reason }, None).await;
-            }
+        if let Err(err) = result {
+            warn!("{} request failed: {err}", peer.name());
+            let _ = channel.send(&Response::Refused(err.refusal()), None).await;
         }
     }
 
     fn audit(&self, outcome: Outcome, detail: Vec<(&str, String)>) -> Result<()> {
         self.audit
-            .record("session.open", outcome, "ashd", audit::detail(detail))
-            .map(|_| ())
-            .map_err(|e| Error::Other(format!("audit: {e}")))
+            .record("session.open", outcome, "ashd", audit::detail(detail))?;
+        Ok(())
     }
 
-    async fn open(self: Arc<Self>, open: Open, channel: &mut PrivChannel) -> Result<()> {
-        let v = validate(&open)?;
+    async fn open(self: Arc<Self>, open: Open, channel: &mut Channel) -> Result<()> {
+        let v = validate(open)?;
         let who = vec![
-            ("account", v.account.clone()),
+            ("account", v.account.to_string()),
             ("role", v.role.to_string()),
-            ("session", v.session.clone()),
+            ("session", v.session.to_string()),
         ];
         // Nothing is created before this is on record.
         self.audit(Outcome::Attempt, who.clone())?;
@@ -274,34 +248,33 @@ impl Server {
         }
     }
 
-    async fn remove(self: Arc<Self>, channel: &mut PrivChannel, what: Removal) -> Result<()> {
+    async fn remove(self: Arc<Self>, channel: &mut Channel, what: Removal) -> Result<()> {
         let (event, detail) = what.validate()?;
         let record = |outcome, extra: Vec<(&str, String)>| {
             let detail = detail.iter().cloned().chain(extra);
             self.audit
-                .record(event, outcome, "authd", audit::detail(detail))
-                .map(|_| ())
-                .map_err(|e| Error::Other(format!("audit: {e}")))
+                .record(event, outcome, "authd", audit::detail(detail))?;
+            Ok::<_, Error>(())
         };
         record(Outcome::Attempt, vec![])?;
 
         let policy = self.config.policy.clone();
-        let done = tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
+        let done = tokio::task::spawn_blocking(move || -> Result<Vec<UnixUser>> {
             let mut locked = vec![];
             for user in removal::managed_users(&policy)? {
                 if what.matches(&user) {
                     removal::remove_user(&policy, &user, now())?;
-                    locked.push(user.name);
+                    locked.push(UnixUser::from(user.name));
                 }
             }
             Ok(locked)
         })
-        .await
-        .map_err(|e| Error::Other(e.to_string()))?;
+        .await?;
 
         match done {
             Ok(users) => {
-                record(Outcome::Ok, vec![("users", users.join(","))])?;
+                let names: Vec<_> = users.iter().map(ToString::to_string).collect();
+                record(Outcome::Ok, vec![("users", names.join(","))])?;
                 let _ = channel.send(&Response::Removed { users }, None).await;
                 Ok(())
             }
@@ -351,22 +324,17 @@ impl Server {
         let role = rolefile::load(&config.roles_dir, &v.role, config.role_owner_uid)?;
 
         let policy = config.policy.clone();
-        let (account, role_name, shell) =
-            (v.account.clone(), v.role.to_string(), role.shell.clone());
+        let (account, role_name, shell) = (v.account, v.role.clone(), role.shell.clone());
         let identity = tokio::task::spawn_blocking(move || {
-            users::ensure_user(&policy, &account, &role_name, &shell)
+            users::ensure_user(&policy, account, &role_name, &shell)
         })
-        .await
-        .map_err(|e| Error::Other(e.to_string()))??;
+        .await??;
         let switch = users::check_switch(&config.policy, &identity)?;
 
         let acl = role.acl.clone();
-        tokio::task::spawn_blocking(move || apply_acl(&acl.rules))
-            .await
-            .map_err(|e| Error::Other(e.to_string()))??;
+        tokio::task::spawn_blocking(move || apply_acl(&acl.rules)).await??;
 
-        let cgroup = Cgroup::build(&format!("ash-{}", v.session), &role.cgroup)
-            .map_err(|e| Error::Other(format!("cgroup: {e}")))?;
+        let cgroup = Cgroup::build(&format!("ash-{}", v.session), &role.cgroup)?;
         let confinement = Confinement {
             cgroup,
             server: self.clone(),
@@ -381,8 +349,7 @@ impl Server {
             shell: role.shell,
             home: identity.home.clone(),
             switch: Some(switch),
-            rows: v.rows,
-            cols: v.cols,
+            size: v.size,
             cgroup_procs: Some(confinement.cgroup.path().join("cgroup.procs")),
         };
         let spawned = session::spawn(&plan)?;
@@ -393,7 +360,7 @@ impl Server {
     /// exits or `ashd` lets go of the connection.
     async fn run(
         &self,
-        channel: &mut PrivChannel,
+        channel: &mut Channel,
         mut spawned: session::Spawned,
         confinement: Confinement,
         v: &Validated,
@@ -432,7 +399,7 @@ impl Server {
             Outcome::Ok,
             "ashd",
             audit::detail([
-                ("session", v.session.clone()),
+                ("session", v.session.to_string()),
                 (
                     "status",
                     status.map_or("lease dropped".to_owned(), |s| s.to_string()),
@@ -450,9 +417,14 @@ fn apply_acl(rules: &[Rule]) -> Result<()> {
             .iter()
             .map(|p| Permission::try_from(p.clone()))
             .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|e| Error::Refused(format!("invalid ACL rule for '{path}': {e}")))?;
-        set_perms(path, None, permissions)
-            .map_err(|e| Error::Other(format!("ACL for '{path}': {e}")))?;
+            .map_err(|source| Error::InvalidAclRule {
+                path: path.clone(),
+                source,
+            })?;
+        set_perms(path, None, permissions).map_err(|source| Error::Acl {
+            path: path.clone(),
+            source,
+        })?;
     }
     Ok(())
 }
@@ -461,84 +433,97 @@ fn apply_acl(rules: &[Rule]) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn open(account: &str, role: &str, session: &str) -> Open {
+    fn open(account: u128, role: &str, session: u128) -> Open {
         Open {
-            account_id: account.into(),
-            role: role.into(),
-            session_id: session.into(),
-            rows: 24,
-            cols: 80,
+            account_id: AccountId::from(account),
+            role: Role::from(role),
+            session_id: SessionId::from(session.to_be_bytes()),
+            size: Size { rows: 24, cols: 80 },
         }
     }
 
     #[test]
-    fn valid_requests_are_canonicalised() {
-        let v = validate(&open("007", "ro", "9")).unwrap();
-        assert_eq!(v.account, "7");
-        assert_eq!(v.session, "9");
+    fn valid_requests_pass_unchanged() {
+        let v = validate(open(7, "ro", 9)).unwrap();
+        assert_eq!(v.account, AccountId::from(7u128));
+        assert_eq!(v.session, SessionId::from(9u128.to_be_bytes()));
         assert_eq!(v.role, Role::from("ro"));
     }
 
     #[test]
-    fn hostile_requests_are_refused() {
-        for (account, role, session) in [
-            ("../../etc", "ro", "9"),
-            ("7", "../ro", "9"),
-            ("7", "RO", "9"),
-            ("7", "ro", "9; rm -rf /"),
-            ("", "ro", "9"),
-            ("7", "ro", ""),
-            ("-1", "ro", "9"),
-            ("7", &"a".repeat(25), "9"),
-        ] {
+    fn hostile_roles_are_refused() {
+        for role in ["../ro", "RO", "", "a b", &"a".repeat(25)] {
             assert!(
-                validate(&open(account, role, session)).is_err(),
-                "{account:?} {role:?} {session:?}"
+                matches!(validate(open(7, role, 9)), Err(Error::InvalidRole(_))),
+                "{role:?}"
             );
         }
     }
 
-    fn managed(account: &str, role: &str) -> removal::Managed {
+    fn managed(account: u128, role: &str) -> removal::Managed {
         removal::Managed {
             name: "ash-x".into(),
             uid: 500_001,
-            account: account.into(),
+            account: AccountId::from(account),
             role: role.into(),
         }
     }
 
     #[test]
     fn removals_match_exactly_what_they_name() {
-        let user = managed("7", "ro");
-        assert!(Removal::Account("007".into()).matches(&user));
-        assert!(!Removal::Account("8".into()).matches(&user));
+        let user = managed(7, "ro");
+        let account = |n: u128| AccountId::from(n);
+        assert!(Removal::Account(account(7)).matches(&user));
+        assert!(!Removal::Account(account(8)).matches(&user));
         assert!(Removal::Role("ro".into()).matches(&user));
         assert!(!Removal::Role("r".into()).matches(&user));
-        assert!(Removal::AccountRole("7".into(), "ro".into()).matches(&user));
-        assert!(!Removal::AccountRole("7".into(), "dev".into()).matches(&user));
-        assert!(!Removal::AccountRole("8".into(), "ro".into()).matches(&user));
+        assert!(Removal::AccountRole(account(7), "ro".into()).matches(&user));
+        assert!(!Removal::AccountRole(account(7), "dev".into()).matches(&user));
+        assert!(!Removal::AccountRole(account(8), "ro".into()).matches(&user));
     }
 
     #[test]
     fn hostile_removals_are_refused() {
         for removal in [
-            Removal::Account("../x".into()),
-            Removal::Account(String::new()),
             Removal::Role("../ro".into()),
             Removal::Role("RO".into()),
-            Removal::AccountRole("7".into(), "a b".into()),
+            Removal::AccountRole(AccountId::from(7u128), "a b".into()),
         ] {
-            assert!(removal.validate().is_err());
+            assert!(matches!(removal.validate(), Err(Error::InvalidRole(_))));
         }
         assert!(Removal::Role("ro".into()).validate().is_ok());
     }
 
     #[test]
     fn terminal_size_is_bounded() {
-        let mut o = open("7", "ro", "9");
-        o.rows = 0;
-        o.cols = u16::MAX;
-        let v = validate(&o).unwrap();
-        assert_eq!((v.rows, v.cols), (1, 1000));
+        let mut o = open(7, "ro", 9);
+        o.size = Size {
+            rows: 0,
+            cols: u16::MAX,
+        };
+        let v = validate(o).unwrap();
+        assert_eq!(
+            v.size,
+            Size {
+                rows: 1,
+                cols: 1000
+            }
+        );
+    }
+
+    #[test]
+    fn only_what_is_safe_is_shown() {
+        use api::privileged::Refusal;
+        assert_eq!(
+            Error::InvalidRole("x".into()).refusal(),
+            Refusal::InvalidRole
+        );
+        assert_eq!(
+            Error::NotAllowed(Peer::Ashd(1)).refusal(),
+            Refusal::NotAllowed
+        );
+        // paths, commands and ids stay in the log
+        assert_eq!(Error::Survivors(500_000).refusal(), Refusal::Internal);
+        assert_eq!(Error::NoFreeUid.refusal(), Refusal::Internal);
     }
 }

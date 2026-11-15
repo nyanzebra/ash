@@ -19,6 +19,7 @@ use std::{
     process::Stdio,
 };
 
+use api::{privileged::Pid, term::Size};
 use nix::{
     fcntl::{FcntlArg, FdFlag, fcntl},
     pty::{Winsize, openpty},
@@ -38,8 +39,7 @@ pub struct Plan {
     /// The ids to become. `None` only in tests, it keeps the shell as the
     /// current user.
     pub switch: Option<(Uid, Gid)>,
-    pub rows: u16,
-    pub cols: u16,
+    pub size: Size,
     /// The `cgroup.procs` file of the session's cgroup. The shell is moved
     /// into it before it does anything else. `None` only in tests.
     pub cgroup_procs: Option<PathBuf>,
@@ -49,7 +49,7 @@ pub struct Spawned {
     pub child: Child,
     /// The terminal, to be handed to `ashd`.
     pub master: OwnedFd,
-    pub pid: i32,
+    pub pid: Pid,
 }
 
 /// The environment of a shell, nothing is inherited from `ash-priv`.
@@ -71,9 +71,10 @@ fn cloexec(fd: &impl std::os::fd::AsFd) -> Result<()> {
 
 /// Starts the shell.
 pub fn spawn(plan: &Plan) -> Result<Spawned> {
+    let size = plan.size.clamped();
     let winsize = Winsize {
-        ws_row: plan.rows.max(1),
-        ws_col: plan.cols.max(1),
+        ws_row: size.rows,
+        ws_col: size.cols,
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
@@ -93,7 +94,7 @@ pub fn spawn(plan: &Plan) -> Result<Spawned> {
         .as_ref()
         .map(|path| OpenOptions::new().write(true).open(path))
         .transpose()
-        .map_err(|e| Error::Other(format!("cgroup: {e}")))?;
+        .map_err(Error::CgroupProcs)?;
     let procs_fd = procs.as_ref().map(|f| f.as_raw_fd());
     let switch = plan.switch.map(|(u, g)| (u.as_raw(), g.as_raw()));
 
@@ -154,16 +155,11 @@ pub fn spawn(plan: &Plan) -> Result<Spawned> {
         });
     }
 
-    let child = command
-        .spawn()
-        .map_err(|e| Error::Other(format!("unable to start the shell: {e}")))?;
+    let child = command.spawn().map_err(Error::Spawn)?;
     drop(command);
     drop(procs);
 
-    let pid = child
-        .id()
-        .ok_or_else(|| Error::Other("the shell exited immediately".to_owned()))?
-        as i32;
+    let pid = Pid::new(child.id().ok_or(Error::ShellExited)? as i32);
 
     Ok(Spawned {
         child,
@@ -184,8 +180,7 @@ mod tests {
             shell: shell.into(),
             home: std::env::temp_dir(),
             switch: None,
-            rows: 24,
-            cols: 80,
+            size: Size { rows: 24, cols: 80 },
             cgroup_procs: None,
         }
     }
