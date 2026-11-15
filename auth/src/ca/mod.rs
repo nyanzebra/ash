@@ -385,10 +385,11 @@ impl ServerCertInfo {
             pem::parse_x509_pem,
         };
 
-        let bad = |what: &str| Error::Tls(format!("{}: {what}", path.display()));
         let pem = std::fs::read(path)?;
-        let (_, pem) = parse_x509_pem(&pem).map_err(|_| bad("not a PEM certificate"))?;
-        let cert = pem.parse_x509().map_err(|_| bad("not a certificate"))?;
+        let (_, pem) = parse_x509_pem(&pem).map_err(|_| Error::NotPem(path.to_owned()))?;
+        let cert = pem
+            .parse_x509()
+            .map_err(|_| Error::NotCertificate(path.to_owned()))?;
         let mut names = vec![];
         for ext in cert.extensions() {
             if let ParsedExtension::SubjectAlternativeName(san) = ext.parsed_extension() {
@@ -408,7 +409,7 @@ impl ServerCertInfo {
                                 )
                                 .to_string(),
                             ),
-                            _ => return Err(bad("odd IP address in the SAN")),
+                            _ => return Err(Error::OddAddress(path.to_owned())),
                         },
                         _ => {}
                     }
@@ -416,7 +417,7 @@ impl ServerCertInfo {
             }
         }
         if names.is_empty() {
-            return Err(bad("no names in the certificate"));
+            return Err(Error::NoNames(path.to_owned()));
         }
         Ok(Self {
             names,
@@ -527,7 +528,7 @@ fn issue_leaf(
 ) -> crate::Result<Issued> {
     let mut csr = CertificateSigningRequestParams::from_pem(public_key.as_ref())?;
     if csr.public_key.algorithm() != &PKCS_ECDSA_P256_SHA256 {
-        return Err(Error::InvalidCsr("key must be ECDSA P-256"));
+        return Err(Error::CsrKey);
     }
 
     csr.params.subject_alt_names = uris
@@ -535,7 +536,7 @@ fn issue_leaf(
         .map(|uri| {
             uri.try_into()
                 .map(SanType::URI)
-                .map_err(|_| Error::InvalidCsr("identity is not a valid URI"))
+                .map_err(|_| Error::CsrIdentity)
         })
         .collect::<crate::Result<_>>()?;
 
@@ -776,6 +777,6 @@ mod tests {
             )
             .err()
             .expect("must reject");
-        assert!(matches!(err, Error::InvalidCsr(_)), "{err}");
+        assert!(matches!(err, Error::CsrKey), "{err}");
     }
 }

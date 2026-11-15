@@ -1,6 +1,6 @@
 use crate::invite::{PREFIX, VERSION};
 
-#[derive(Debug, thiserror::Error, Eq, PartialEq)]
+#[derive(Debug, thiserror::Error)]
 pub enum InviteError {
     #[error("not an ash invite (it must start with `{PREFIX}`)")]
     Prefix,
@@ -9,9 +9,15 @@ pub enum InviteError {
     #[error("invite is not valid base64")]
     Base64,
     #[error("invite content is malformed: {0}")]
-    Json(String),
-    #[error("invite is invalid: {0}")]
-    Invalid(String),
+    Json(#[from] serde_json::Error),
+    #[error("invite is invalid: authd is not a host:port address")]
+    InvalidAuthd,
+    #[error("invite is invalid: ashd is not a host:port address")]
+    InvalidAshd,
+    #[error("invite is invalid: token is empty")]
+    EmptyToken,
+    #[error("invite is invalid: root_ca holds no certificate")]
+    NoRootCa,
     #[error("invite has expired, ask for a new one")]
     Expired,
 }

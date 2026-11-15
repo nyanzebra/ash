@@ -246,6 +246,7 @@ dependencies = [
  "broto",
  "clap",
  "daemon",
+ "derive_more",
  "env_logger",
  "fjall",
  "futures-util",

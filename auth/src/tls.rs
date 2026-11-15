@@ -6,43 +6,37 @@ use tokio_rustls::{
     rustls::{self, RootCertStore, server::WebPkiClientVerifier},
 };
 
-use crate::{Error, ca::Paths};
+use crate::{Error, ca::Paths, error::TlsFile};
 
 /// The authd listener: a server certificate from the root CA, and an
 /// *optional* client certificate. Enrolment has no certificate yet, the admin
 /// requests are authorised per request (see `service`).
 pub(crate) fn acceptor(paths: &Paths) -> crate::Result<TlsAcceptor> {
-    let config_err = |what: &str, err: &dyn std::fmt::Display| {
-        log::error!("{what}: {err}");
-        Error::Tls(what.to_owned())
-    };
+    let pem = |what| move |source| Error::Pem { what, source };
 
     let chain = CertificateDer::pem_file_iter(paths.server_cert())
-        .map_err(|e| config_err("server certificate", &e))?
+        .map_err(pem(TlsFile::ServerCertificate))?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| config_err("server certificate", &e))?;
-    let key = PrivateKeyDer::from_pem_file(paths.server_key())
-        .map_err(|e| config_err("server key", &e))?;
+        .map_err(pem(TlsFile::ServerCertificate))?;
+    let key = PrivateKeyDer::from_pem_file(paths.server_key()).map_err(pem(TlsFile::ServerKey))?;
 
     let mut roots = RootCertStore::empty();
     for cert in CertificateDer::pem_file_iter(paths.root_cert_path())
-        .map_err(|e| config_err("root certificate", &e))?
+        .map_err(pem(TlsFile::RootCertificate))?
     {
-        let cert = cert.map_err(|e| config_err("root certificate", &e))?;
-        roots
-            .add(cert)
-            .map_err(|e| config_err("root certificate", &e))?;
+        let cert = cert.map_err(pem(TlsFile::RootCertificate))?;
+        roots.add(cert).map_err(Error::RootCertificate)?;
     }
 
     let verifier = WebPkiClientVerifier::builder(Arc::new(roots))
         .allow_unauthenticated()
         .build()
-        .map_err(|e| config_err("client verifier", &e))?;
+        .map_err(Error::ClientVerifier)?;
 
     let config = rustls::ServerConfig::builder()
         .with_client_cert_verifier(verifier)
         .with_single_cert(chain, key)
-        .map_err(|e| config_err("server identity", &e))?;
+        .map_err(Error::ServerIdentity)?;
 
     Ok(TlsAcceptor::from(Arc::new(config)))
 }

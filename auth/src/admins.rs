@@ -1,7 +1,7 @@
 use api::AdminId;
 use serde::{Deserialize, Serialize};
 
-use crate::Error;
+use crate::{Error, error::Stored};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct Admin {
@@ -48,7 +48,7 @@ impl Admins {
     pub(crate) fn get(&self, id: AdminId) -> crate::Result<Option<Admin>> {
         self.admins
             .get(key(id))?
-            .map(|v| serde_json::from_slice(&v).map_err(|_| Error::Corrupt("admin record")))
+            .map(|v| serde_json::from_slice(&v).map_err(|_| Error::Corrupt(Stored::Admin)))
             .transpose()
     }
 
@@ -68,8 +68,8 @@ impl Admins {
         for guard in self.admins.iter() {
             let (k, v) = guard.into_inner()?;
             let id: [u8; size_of::<AdminId>()] =
-                (&*k).try_into().map_err(|_| Error::Corrupt("admin key"))?;
-            let admin = serde_json::from_slice(&v).map_err(|_| Error::Corrupt("admin record"))?;
+                (&*k).try_into().map_err(|_| Error::Corrupt(Stored::AdminKey))?;
+            let admin = serde_json::from_slice(&v).map_err(|_| Error::Corrupt(Stored::Admin))?;
             admins.push((AdminId::from(id), admin));
         }
         Ok(admins)

@@ -178,7 +178,7 @@ async fn main() -> anyhow::Result<()> {
                         "Copy admin.crt, admin.key and root.crt to the admin machine, then delete them here."
                     );
                 }
-                Err(err @ Error::Bootstrap(_)) => {
+                Err(err @ (Error::NoServerNames | Error::AlreadyBootstrapped)) => {
                     println!("Skipping bootstrap: {err}");
                 }
                 Err(err) => return Err(err.into()),

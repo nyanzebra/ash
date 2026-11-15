@@ -8,7 +8,7 @@ use aws_lc_rs::digest::{SHA256, digest};
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
 use rustls_pki_types::{CertificateDer, pem::PemObject as _};
 
-use crate::{Error, ca::write_new, store::Store};
+use crate::{Error, ca::write_new, error::Stored, store::Store};
 
 pub(crate) struct Bootstrapped {
     /// SHA-256 of the root CA, for the operator to compare on the client.
@@ -19,7 +19,7 @@ pub(crate) struct Bootstrapped {
 /// `AA:BB:..` SHA-256 of the DER certificate in `pem`.
 pub(crate) fn fingerprint(pem: &str) -> crate::Result<String> {
     let der = CertificateDer::from_pem_slice(pem.as_bytes())
-        .map_err(|_| Error::Corrupt("root certificate"))?;
+        .map_err(|_| Error::Corrupt(Stored::RootCertificate))?;
     let hash = digest(&SHA256, der.as_ref());
     Ok(hash
         .as_ref()
@@ -42,11 +42,11 @@ pub(crate) async fn run(
     admin_dir: &Path,
 ) -> crate::Result<Bootstrapped> {
     if server_names.is_empty() {
-        return Err(Error::Bootstrap("at least one server name is needed"));
+        return Err(Error::NoServerNames);
     }
     let mut store = Store::new(db_path, root).await?;
     if store.has_admins()? {
-        return Err(Error::Bootstrap("already bootstrapped, an admin exists"));
+        return Err(Error::AlreadyBootstrapped);
     }
     store.ensure_server_cert(server_names).await?;
 
@@ -137,7 +137,7 @@ mod tests {
             &dir.path().join("other"),
         )
         .await;
-        assert!(matches!(again, Err(Error::Bootstrap(_))));
+        assert!(matches!(again, Err(Error::AlreadyBootstrapped)));
         assert_eq!(
             std::fs::read(admin_dir.join("admin.key")).unwrap(),
             key_before
@@ -150,6 +150,6 @@ mod tests {
         init_ids();
         let dir = tempfile::tempdir().unwrap();
         let result = run(dir.path(), &dir.path().join("db"), &[], "alice", dir.path()).await;
-        assert!(matches!(result, Err(Error::Bootstrap(_))));
+        assert!(matches!(result, Err(Error::NoServerNames)));
     }
 }

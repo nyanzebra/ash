@@ -4,7 +4,7 @@ use api::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::Error;
+use crate::{Error, error::Stored};
 
 /// The persisted form of an issued certificate. Ids are decimal strings so
 /// the 128 bit values survive any JSON reader.
@@ -81,9 +81,9 @@ impl SessionLog {
         for guard in self.sessions.iter() {
             let value = guard.value()?;
             let r: Record =
-                serde_json::from_slice(&value).map_err(|_| Error::Corrupt("session record"))?;
+                serde_json::from_slice(&value).map_err(|_| Error::Corrupt(Stored::Session))?;
             let (Some(account), Some(session)) = (parse(&r.account), parse(&r.session)) else {
-                return Err(Error::Corrupt("session record"));
+                return Err(Error::Corrupt(Stored::Session));
             };
             all.push((
                 AccountId::from(account),

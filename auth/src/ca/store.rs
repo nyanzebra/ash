@@ -133,9 +133,7 @@ impl Store {
         force: bool,
     ) -> crate::Result<()> {
         if names.is_empty() {
-            return Err(crate::Error::Tls(
-                "at least one server name is needed".into(),
-            ));
+            return Err(crate::Error::NoServerNames);
         }
         let cert = self.root.server_cert(names)?;
         let root = self.root.cert_pem().to_owned();
@@ -150,10 +148,7 @@ impl Store {
             if !force
                 && let Some((name, _, _)) = files.iter().find(|(n, _, _)| dir.join(n).exists())
             {
-                return Err(crate::Error::Tls(format!(
-                    "{} already exists, use --force to replace it",
-                    dir.join(name).display()
-                )));
+                return Err(crate::Error::AlreadyExists(dir.join(name)));
             }
             for (name, contents, mode) in files {
                 super::replace_file(&dir.join(name), contents, mode, owner)?;

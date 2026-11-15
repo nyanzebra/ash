@@ -1,4 +1,6 @@
-use std::time::SystemTimeError;
+use std::{path::PathBuf, time::SystemTimeError};
+
+use tokio_rustls::rustls;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
@@ -27,16 +29,46 @@ pub(crate) enum Error {
     LastAdmin,
 
     #[error("Stored data is corrupt: {0}")]
-    Corrupt(&'static str),
+    Corrupt(Stored),
 
     #[error("Too many failed attempts, try again later")]
     RateLimited,
 
-    #[error("TLS configuration: {0}")]
-    Tls(String),
+    #[error("{what}: {source}")]
+    Pem {
+        what: TlsFile,
+        source: rustls_pki_types::pem::Error,
+    },
 
-    #[error("Bootstrap: {0}")]
-    Bootstrap(&'static str),
+    #[error("root certificate: {0}")]
+    RootCertificate(rustls::Error),
+
+    #[error("client verifier: {0}")]
+    ClientVerifier(rustls::server::VerifierBuilderError),
+
+    #[error("server identity: {0}")]
+    ServerIdentity(rustls::Error),
+
+    #[error("{} is not a PEM certificate", .0.display())]
+    NotPem(PathBuf),
+
+    #[error("{} is not a certificate", .0.display())]
+    NotCertificate(PathBuf),
+
+    #[error("{}: odd IP address in the SAN", .0.display())]
+    OddAddress(PathBuf),
+
+    #[error("{}: no names in the certificate", .0.display())]
+    NoNames(PathBuf),
+
+    #[error("{} already exists, use --force to replace it", .0.display())]
+    AlreadyExists(PathBuf),
+
+    #[error("at least one server name is needed")]
+    NoServerNames,
+
+    #[error("already bootstrapped, an admin exists")]
+    AlreadyBootstrapped,
 
     #[error("Permission denied")]
     PermissionDenied,
@@ -51,8 +83,11 @@ pub(crate) enum Error {
     #[error("Invalid role: '{0}'")]
     InvalidRole(api::Role),
 
-    #[error("Invalid certificate request: {0}")]
-    InvalidCsr(&'static str),
+    #[error("Invalid certificate request: key must be ECDSA P-256")]
+    CsrKey,
+
+    #[error("Invalid certificate request: identity is not a valid URI")]
+    CsrIdentity,
 
     #[error("RCGEN: '{0}'")]
     Rcgen(#[from] rcgen::Error),
@@ -75,6 +110,30 @@ pub(crate) enum RemovalError {
 
     #[error("unexpected answer from ash-priv: {0:?}")]
     Unexpected(api::privileged::Response),
+}
+
+/// What was found corrupt in storage.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, derive_more::Display)]
+pub(crate) enum Stored {
+    #[display("session record")]
+    Session,
+    #[display("root certificate")]
+    RootCertificate,
+    #[display("admin record")]
+    Admin,
+    #[display("admin key")]
+    AdminKey,
+}
+
+/// A file of authd's TLS identity.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, derive_more::Display)]
+pub(crate) enum TlsFile {
+    #[display("server certificate")]
+    ServerCertificate,
+    #[display("server key")]
+    ServerKey,
+    #[display("root certificate")]
+    RootCertificate,
 }
 
 pub(crate) type Result<T> = std::result::Result<T, Error>;
