@@ -159,9 +159,7 @@ pub(crate) mod tests {
     #[test]
     fn rejects_unknown_version() {
         let text = invite(1000).format().replace(":v1:", ":v2:");
-        assert!(
-            matches!(Invite::parse(&text, 1000), Err(InviteError::Version(v)) if v == "v2")
-        );
+        assert!(matches!(Invite::parse(&text, 1000), Err(InviteError::Version(v)) if v == "v2"));
         assert!(matches!(
             Invite::parse("ash-invite:v1", 1000),
             Err(InviteError::Base64 | InviteError::Json(_))
@@ -217,12 +215,10 @@ pub(crate) mod tests {
             assert!(
                 matches!(
                     Invite::parse(&invite.format(), 1000),
-                    Err(
-                        InviteError::InvalidAuthd
-                            | InviteError::InvalidAshd
-                            | InviteError::EmptyToken
-                            | InviteError::NoRootCa
-                    )
+                    Err(InviteError::InvalidAuthd
+                        | InviteError::InvalidAshd
+                        | InviteError::EmptyToken
+                        | InviteError::NoRootCa)
                 ),
                 "{invite:?}"
             );

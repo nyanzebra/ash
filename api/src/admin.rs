@@ -1,11 +1,11 @@
-use crate::{AdminId, CorrelationId, Flag, Token};
+use crate::{AdminId, CorrelationId, Token};
 
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
 pub struct AdminInfo {
     pub id: AdminId,
     pub handle: String,
     pub not_after: u64,
-    pub revoked: Flag,
+    pub revoked: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
@@ -95,7 +95,7 @@ mod tests {
             id: admin_id(n),
             handle: format!("admin-{n}"),
             not_after: 1_700_000_000 + n as u64,
-            revoked: revoked.into(),
+            revoked,
         }
     }
 
@@ -120,6 +120,18 @@ mod tests {
         roundtrip(crate::wire::Response::from(crate::Response::Admin(
             response,
         )));
+    }
+
+    #[test]
+    fn a_bool_is_one_byte_and_nothing_but_0_or_1() {
+        use broto::{Decode as _, Encode as _};
+        use futures::{executor::block_on, io::Cursor};
+
+        let mut bytes = Vec::new();
+        block_on(info(1, true).encode(&mut bytes)).unwrap();
+        assert_eq!(bytes.last(), Some(&1));
+        *bytes.last_mut().unwrap() = 2;
+        assert!(block_on(AdminInfo::decode(&mut Cursor::new(bytes))).is_err());
     }
 
     #[test]
@@ -194,7 +206,7 @@ mod tests {
             account_id: crate::AccountId::from(1u128),
             role: crate::Role::from("admin"),
             ttl: crate::Ttl::from(60u64),
-            additional_device: true.into(),
+            additional_device: true,
         };
         let request = crate::Request::Token(crate::token::Request::Generate(generate));
         roundtrip(crate::wire::Request::from(request));

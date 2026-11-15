@@ -254,10 +254,7 @@ fn detail_of(request: &Request, caller: &Caller) -> std::collections::BTreeMap<S
         Request::Token(token::Request::Generate(r)) => {
             pairs.push(("account", r.account_id.to_string()));
             pairs.push(("role", r.role.to_string()));
-            pairs.push((
-                "additional_device",
-                bool::from(r.additional_device).to_string(),
-            ));
+            pairs.push(("additional_device", r.additional_device.to_string()));
         }
         Request::Admin(admin::Request::Invite(r)) => pairs.push(("handle", r.handle.clone())),
         Request::Admin(admin::Request::Revoke(r)) => pairs.push(("admin", r.id.to_string())),
@@ -390,10 +387,9 @@ pub(crate) async fn purge_loop(shared: Arc<Shared>) {
 fn removal_of(request: &Request) -> Option<Removal> {
     match request {
         Request::Account(account::Request::Remove(r)) => Some(Removal::Account(r.id)),
-        Request::Account(account::Request::RemoveRoles(r)) => Some(Removal::AccountRoles(
-            r.account_id,
-            r.roles.iter().cloned().collect(),
-        )),
+        Request::Account(account::Request::RemoveRoles(r)) => {
+            Some(Removal::AccountRoles(r.account_id, r.roles.clone()))
+        }
         Request::Role(role::Request::Remove(r)) => Some(Removal::Role(r.role.clone())),
         _ => None,
     }
@@ -534,7 +530,7 @@ async fn execute(store: &Mutex<Store>, caller: &Caller, request: Request) -> Res
         })) => Response::Token(token::Response::GenerateAck(token::GenerateAck {
             correlation_id,
             result: store
-                .generate_token_for_account(account_id, role, ttl, additional_device.into())
+                .generate_token_for_account(account_id, role, ttl, additional_device)
                 .map_err(reason),
         })),
         Request::Admin(request) => Response::Admin(match request {
@@ -758,7 +754,7 @@ mod tests {
             correlation_id: CorrelationId::from(n),
             account: Account {
                 email: "cats@gmail.com".to_string(),
-                roles: vec![Role::from("admin")].into(),
+                roles: vec![Role::from("admin")],
             },
         }))
     }
@@ -850,7 +846,7 @@ mod tests {
         let remove_roles = Request::Account(account::Request::RemoveRoles(account::RemoveRoles {
             correlation_id: CorrelationId::from(2),
             account_id: id,
-            roles: vec![Role::from("admin")].into(),
+            roles: vec![Role::from("admin")],
         }));
         let remove = Request::Account(account::Request::Remove(account::Remove {
             correlation_id: CorrelationId::from(3),

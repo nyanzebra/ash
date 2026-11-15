@@ -67,8 +67,9 @@ impl Admins {
         let mut admins = vec![];
         for guard in self.admins.iter() {
             let (k, v) = guard.into_inner()?;
-            let id: [u8; size_of::<AdminId>()] =
-                (&*k).try_into().map_err(|_| Error::Corrupt(Stored::AdminKey))?;
+            let id: [u8; size_of::<AdminId>()] = (&*k)
+                .try_into()
+                .map_err(|_| Error::Corrupt(Stored::AdminKey))?;
             let admin = serde_json::from_slice(&v).map_err(|_| Error::Corrupt(Stored::Admin))?;
             admins.push((AdminId::from(id), admin));
         }

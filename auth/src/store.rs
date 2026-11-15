@@ -215,7 +215,7 @@ impl Store {
                 id,
                 handle: admin.handle,
                 not_after: admin.not_after,
-                revoked: admin.revoked.into(),
+                revoked: admin.revoked,
             })
             .collect())
     }
@@ -459,7 +459,7 @@ mod tests {
             store
                 .upsert_account(Account {
                     email: "a@x.com".into(),
-                    roles: vec![Role::from("../../etc/passwd")].into(),
+                    roles: vec![Role::from("../../etc/passwd")],
                 })
                 .await,
             Err(Error::InvalidRole(_))
@@ -689,7 +689,7 @@ mod persistence_tests {
             let account = store
                 .upsert_account(Account {
                     email: "a@x.com".into(),
-                    roles: vec![Role::from("ro")].into(),
+                    roles: vec![Role::from("ro")],
                 })
                 .await
                 .unwrap();

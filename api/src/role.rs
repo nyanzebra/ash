@@ -1,14 +1,12 @@
-use crate::{Bounded, CorrelationId, Role, session::SessionId};
-
-/// Largest role template accepted on the wire. A collection's length is a
-/// `u16`, so this can not exceed 65535.
-pub const MAX_TEMPLATE_BYTES: usize = 32 * 1024;
+use crate::{CorrelationId, Role, session::SessionId};
 
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
 pub struct Add {
     pub correlation_id: CorrelationId,
     pub role: Role,
-    pub template: Bounded<u8, MAX_TEMPLATE_BYTES>,
+    /// At most 32 KiB, checked before anything is allocated.
+    #[bound(32768)]
+    pub template: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
@@ -56,5 +54,32 @@ impl Response {
             Response::AddAck(resp) => resp.correlation_id,
             Response::RemoveAck(resp) => resp.correlation_id,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use broto::{Decode as _, Encode as _};
+    use futures::{executor::block_on, io::Cursor};
+
+    use super::Add;
+    use crate::{CorrelationId, Role};
+
+    fn add(len: usize) -> Add {
+        Add {
+            correlation_id: CorrelationId::from(1u128),
+            role: Role::from("dev".to_owned()),
+            template: vec![b'x'; len],
+        }
+    }
+
+    #[test]
+    fn a_template_of_32_kib_round_trips_and_one_byte_more_does_not() {
+        let mut bytes = Vec::new();
+        block_on(add(32 * 1024).encode(&mut bytes)).unwrap();
+        let decoded = block_on(Add::decode(&mut Cursor::new(bytes))).unwrap();
+        assert_eq!(decoded, add(32 * 1024));
+
+        assert!(block_on(add(32 * 1024 + 1).encode(&mut Vec::new())).is_err());
     }
 }

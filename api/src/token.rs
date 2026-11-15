@@ -1,4 +1,4 @@
-use super::{AccountId, CorrelationId, Flag, Role, Token, Ttl};
+use super::{AccountId, CorrelationId, Role, Token, Ttl};
 
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
 pub struct Generate {
@@ -6,7 +6,7 @@ pub struct Generate {
     pub account_id: AccountId,
     pub role: Role,
     pub ttl: Ttl,
-    pub additional_device: Flag,
+    pub additional_device: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]

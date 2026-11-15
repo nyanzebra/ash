@@ -1,12 +1,11 @@
-use crate::{AccountId, Bounded, CorrelationId, Role, session::SessionId};
-
-/// Most roles a single request may carry.
-pub const MAX_ROLES: usize = 256;
+use crate::{AccountId, CorrelationId, Role, session::SessionId};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, broto::Encode, broto::Decode)]
 pub struct Account {
     pub email: String,
-    pub roles: Bounded<Role, MAX_ROLES>,
+    /// At most 256 roles, checked before anything is allocated.
+    #[bound(256)]
+    pub roles: Vec<Role>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
@@ -49,7 +48,9 @@ pub struct RemoveAck {
 pub struct AddRoles {
     pub correlation_id: CorrelationId,
     pub account_id: AccountId,
-    pub roles: Bounded<Role, MAX_ROLES>,
+    /// At most 256 roles, checked before anything is allocated.
+    #[bound(256)]
+    pub roles: Vec<Role>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
@@ -62,7 +63,9 @@ pub struct AddRolesAck {
 pub struct RemoveRoles {
     pub correlation_id: CorrelationId,
     pub account_id: AccountId,
-    pub roles: Bounded<Role, MAX_ROLES>,
+    /// At most 256 roles, checked before anything is allocated.
+    #[bound(256)]
+    pub roles: Vec<Role>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
@@ -110,5 +113,45 @@ impl Response {
             Response::RemoveAck(resp) => resp.correlation_id,
             Response::RemoveRolesAck(resp) => resp.correlation_id,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use broto::{Decode as _, Encode as _};
+    use futures::{executor::block_on, io::Cursor};
+
+    use super::Account;
+    use crate::Role;
+
+    fn account(roles: usize) -> Account {
+        Account {
+            email: "a@example.org".to_owned(),
+            roles: (0..roles).map(|n| Role::from(format!("r{n}"))).collect(),
+        }
+    }
+
+    fn encode(account: &Account) -> broto::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        block_on(account.encode(&mut bytes))?;
+        Ok(bytes)
+    }
+
+    #[test]
+    fn the_most_roles_allowed_round_trip() {
+        let bytes = encode(&account(256)).unwrap();
+        let decoded = block_on(Account::decode(&mut Cursor::new(bytes))).unwrap();
+        assert_eq!(decoded, account(256));
+    }
+
+    #[test]
+    fn too_many_roles_are_refused_both_ways() {
+        assert!(encode(&account(257)).is_err());
+
+        // A peer that does not use our encoder and claims far more than it sends.
+        let mut bytes = encode(&account(0)).unwrap();
+        let at = bytes.len() - 2;
+        bytes[at..].copy_from_slice(&u16::MAX.to_be_bytes());
+        assert!(block_on(Account::decode(&mut Cursor::new(bytes))).is_err());
     }
 }

@@ -473,7 +473,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 [[package]]
 name = "broto"
 version = "0.1.0"
-source = "git+https://github.com/nyanzebra/broto.git?rev=799e0bf34eb94a23e1b920ebe98c2bd3bd1a9a81#799e0bf34eb94a23e1b920ebe98c2bd3bd1a9a81"
+source = "git+https://github.com/nyanzebra/broto.git?rev=58d1a20fbc8110cab9080d4049b528d9fe59996d#58d1a20fbc8110cab9080d4049b528d9fe59996d"
 dependencies = [
  "broto-derive",
  "futures",
@@ -485,7 +485,7 @@ dependencies = [
 [[package]]
 name = "broto-derive"
 version = "0.1.0"
-source = "git+https://github.com/nyanzebra/broto.git?rev=799e0bf34eb94a23e1b920ebe98c2bd3bd1a9a81#799e0bf34eb94a23e1b920ebe98c2bd3bd1a9a81"
+source = "git+https://github.com/nyanzebra/broto.git?rev=58d1a20fbc8110cab9080d4049b528d9fe59996d#58d1a20fbc8110cab9080d4049b528d9fe59996d"
 dependencies = [
  "proc-macro2",
  "quote",

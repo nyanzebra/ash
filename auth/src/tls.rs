@@ -151,7 +151,7 @@ mod tests {
             correlation_id: CorrelationId::from(1),
             account: Account {
                 email: "bob@example.com".into(),
-                roles: vec![Role::from("ro")].into(),
+                roles: vec![Role::from("ro")],
             },
         }))
     }
@@ -237,7 +237,7 @@ mod tests {
                     account_id: *account_id,
                     role: Role::from("ro"),
                     ttl: api::Ttl::from(3600),
-                    additional_device: false.into(),
+                    additional_device: false,
                 },
             ))],
         )

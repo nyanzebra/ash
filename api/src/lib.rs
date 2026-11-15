@@ -12,32 +12,8 @@ pub mod term;
 pub mod token;
 pub mod wire;
 
-mod bounded;
-pub use bounded::Bounded;
-
 mod error;
 pub use error::{Error, Result};
-
-/// A boolean on the wire: `broto` has no `bool`.
-#[derive(Copy, Clone, Debug, Eq, Hash, PartialEq, broto::Encode, broto::Decode)]
-pub enum Flag {
-    #[tag(0)]
-    Off,
-    #[tag(1)]
-    On,
-}
-
-impl From<bool> for Flag {
-    fn from(value: bool) -> Self {
-        if value { Self::On } else { Self::Off }
-    }
-}
-
-impl From<Flag> for bool {
-    fn from(flag: Flag) -> Self {
-        flag == Flag::On
-    }
-}
 
 #[derive(
     Copy,
