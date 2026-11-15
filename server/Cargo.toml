@@ -19,9 +19,9 @@ clap = { workspace = true, features = ["derive"] }
 daemon = { workspace = true }
 env_logger = { workspace = true }
 futures-util = { workspace = true }
-libc = { workspace = true }
 log = { workspace = true }
 nix = { workspace = true, features = ["fs", "term"] }
+pty-process = { workspace = true }
 rustls-pki-types = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
@@ -32,5 +32,6 @@ toml = { workspace = true }
 
 [dev-dependencies]
 rcgen = { workspace = true }
+rustix = { workspace = true }
 tempfile = "3.8"
 time = { workspace = true }

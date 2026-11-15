@@ -6,6 +6,7 @@ use std::{
 use api::{privileged::Open, term::Size};
 use audit::{Audit, Outcome};
 use log::{error, info, warn};
+use pty_process::OwnedWritePty;
 use tokio::{
     io::{
         AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadHalf, WriteHalf, split,
@@ -21,7 +22,7 @@ use crate::{
     error::{Denial, Error, OpenError, Result},
     identity::{self, Identity},
     privileged::{AshPriv, Lease},
-    pty::{Pty, Resizer},
+    pty,
     watch::{Check, End, Watch},
 };
 
@@ -240,10 +241,9 @@ where
 }
 
 /// Client to terminal. Ends when the client goes, or breaks the protocol.
-async fn input<R, W>(mut client: R, mut pty: W, resizer: Resizer)
+async fn input<R>(mut client: R, mut pty: OwnedWritePty)
 where
     R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
 {
     loop {
         match api::term::read(&mut client).await {
@@ -253,7 +253,8 @@ where
                 }
             }
             Ok(Some(api::term::Client::Resize(size))) => {
-                if let Err(err) = resizer.resize(size.clamped()) {
+                let size = size.clamped();
+                if let Err(err) = pty.resize(pty_process::Size::new(size.rows, size.cols)) {
                     warn!("unable to resize the terminal: {err}");
                 }
             }
@@ -319,8 +320,7 @@ struct Admitted<'a, S> {
 /// The shell is open and the client has been told so.
 struct Running<'a, S> {
     connection: Connection<'a, S>,
-    pty: Pty,
-    resizer: Resizer,
+    pty: pty_process::Pty,
     lease: Lease,
 }
 
@@ -411,8 +411,7 @@ where
                 return Err(connection.refuse(shown, err.into()).await);
             }
         };
-        let pty = Pty::new(master)?;
-        let resizer = pty.resizer()?;
+        let pty = pty::adopt(master)?;
         record(
             connection.ctx,
             "session.open",
@@ -430,7 +429,6 @@ where
         Ok(Some(Running {
             connection,
             pty,
-            resizer,
             lease,
         }))
     }
@@ -446,7 +444,6 @@ where
         let Running {
             connection,
             pty,
-            resizer,
             mut lease,
         } = self;
         let Connection {
@@ -463,10 +460,10 @@ where
 
         // Each direction is its own task so that a full terminal does not hold
         // up the output, and neither is ever cancelled half way through a frame.
-        let (pty_out, pty_in) = split(pty);
+        let (pty_out, pty_in) = pty.into_split();
         let (mode, mode_rx) = watch::channel(Mode::Run);
         let mut output = tokio::spawn(output(pty_out, writer, mode_rx));
-        let mut input = tokio::spawn(input(reader, pty_in, resizer));
+        let mut input = tokio::spawn(input(reader, pty_in));
 
         let mut finished = None;
         let why = tokio::select! {

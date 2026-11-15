@@ -164,10 +164,11 @@ dependencies = [
  "env_logger",
  "futures-util",
  "ipc",
- "libc",
  "log",
  "nix",
+ "pty-process",
  "rcgen",
+ "rustix",
  "rustls-pki-types",
  "serde",
  "tempfile",
@@ -1577,6 +1578,16 @@ dependencies = [
  "quote",
  "syn 2.0.119",
  "version_check",
+]
+
+[[package]]
+name = "pty-process"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f0cff49b5194f464ce14bfaef7d6dba180889934e9bfa37ca5f2528ea515c0b"
+dependencies = [
+ "rustix",
+ "tokio",
 ]
 
 [[package]]

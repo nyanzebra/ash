@@ -12,6 +12,9 @@ pub(crate) enum Error {
     #[error("io err '{0}'")]
     Io(#[from] std::io::Error),
 
+    #[error("terminal: {0}")]
+    Terminal(#[from] pty_process::Error),
+
     #[error("tls configuration: {0}")]
     Tls(#[from] rustls::Error),
 
