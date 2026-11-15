@@ -105,7 +105,7 @@ flowchart TD
 | Session server    | `server` → `ashd`                   | **One** mTLS session listener. Validates certs against authd, tracks live sessions, enforces revocation and cert expiry. **Unprivileged**, no capabilities.                     |
 | Privileged helper | new → `ash-priv` 🔶                 | Root. Narrow API over a Unix socket, identified by `SO_PEERCRED`. Creates users and groups, applies ACLs, creates cgroups, attaches eBPF, drops privileges and execs the shell. |
 | Auth daemon       | `auth` → `authd`                    | Accounts, admins, roles, one-time tokens, certificate authority, revocations. **Two** listeners: TLS (enrolment and admin) and a Unix socket (`ashd` and local root).           |
-| Wire types        | `proto`, `api`                      | `proto`: hand-written `broto` messages (versioned). `api`: the domain types.     |
+| Wire types        | `api`                               | The domain types are the `broto` messages: ids, `Role`, requests, `term` frames, `privileged` (ashd/authd to ash-priv). |
 | Sandbox pieces    | `cgroups`, `ebpf`, `access-control` | Used by `ash-priv`. `cgroups` is consumed as a **git dependency** ✅.                                                                                                           |
 
 ---
@@ -303,7 +303,7 @@ Requirements
 - `ashd` never chooses a uid, path or command. It passes IDs; `ash-priv` resolves them from root-owned state. 🔶
 - Per-session resources are owned by one session object whose teardown runs on every exit path.
 
-### 5.1 Terminal protocol (`proto::term`)
+### 5.1 Terminal protocol (`api::term`)
 
 After the TLS handshake the stream carries `broto` frames, like every other message: a `u8` tag (pinned with `#[tag(..)]`), then the fields. Terminal bytes are a `Bytes`: `u16` length (max 32 KiB, checked before anything is allocated), then the bytes.
 
@@ -518,14 +518,14 @@ flowchart LR
 | Chain delivery, persisted cert records       | `auth/src/{store,sessionlog}.rs`            | Done. Certs and admins survive a restart. Tokens are in memory only, so a restart invalidates unredeemed invites.                                                      |
 | Tokens                                       | `auth/src/tokens.rs`, `ratelimit.rs`        | Done: SHA-256 only, 10 min, single use, burned after issue, rate limit per source IP. Role certs capped at 24 h, admin certs 90 days.                                  |
 | `ashd` as an unprivileged relay              | `server/`                                   | Done: one mTLS listener, claims from the cert, authd check on connect and every 30 s, 5 min outage grace, expiry timer, audit log, async PTY relay.                    |
-| `ash-priv` helper                            | `ash-priv/`, messages in `priv-api/`, frames and fd passing in `ipc/` | Runs as root in the e2e suite. One connection per session, the connection is the lease. Frames are `broto` messages with a `u16` length, the PTY master travels as `SCM_RIGHTS` (`rustix`, no `unsafe`). |
+| `ash-priv` helper                            | `ash-priv/`, messages in `api::privileged`, frames and fd passing in `ipc/` | Runs as root in the e2e suite. One connection per session, the connection is the lease. Frames are `broto` messages with a `u16` length, the PTY master travels as `SCM_RIGHTS` (`rustix`, no `unsafe`). |
 | Per-account-role Unix users                  | `ash-priv/src/{names,users}.rs`             | Written. `ash-<12 hex>`, uid range enforced, existing users only touched if the GECOS label matches. Removal: authd tells `ash-priv` (own socket, own peer uid) after an account/role/account-role removal; users are locked and killed, the home is kept 30 days and purged by an hourly task (written, untested as root, P-04, P-06).                     |
 | Role-level ACL provisioning                  | `access-control`, `ash-priv`                | Idempotent (replace per user/group). Applied on every open, not once per role (S-08). `Deny` grants an empty set because POSIX ACLs have no deny entries.              |
 | Network policy                               | `ebpf`, `ash-priv/src/filters.rs`           | Blacklist (default) and whitelist modes, deny wins, exact IPs only (no CIDR). Written and compiles, **never loaded into a kernel** (X-14, P-12). Packets with no ports are matched as port 0.                                                                                                                |
 | Syscall logging                              | none                                        | Open (X-10, S-33).                                                                                                                                                     |
 | Audit log                                    | `audit/`                                    | Done for authd, ashd and ash-priv: hash chained, verified at start, fails closed. In-process size rotation keeps one chain, `ash-audit verify` checks it. `chattr +a` is open (L-05, L-06).                                      |
 | Revocation + expiry enforcement              | `server/src/{authd,watch,session}.rs`       | Polling (30 s) instead of a push stream. A revocation ends the session at the next check.                                                                              |
-| Terminal protocol                            | `proto/src/term.rs`, `server/src/session.rs`, `client/src/connect.rs` | Done and tested with in-memory streams: Hello/Ready, Data, Resize, Exit/Error, exit status propagated, clean refusals. Not yet run over a real TLS connection with a real `ash-priv`. |
+| Terminal protocol                            | `api/src/term.rs`, `server/src/session.rs`, `client/src/connect.rs` | Done and tested with in-memory streams: Hello/Ready, Data, Resize, Exit/Error, exit status propagated, clean refusals. Not yet run over a real TLS connection with a real `ash-priv`. |
 | Client enrolment and cert storage            | `client/`                                   | Done: `ash enrol`, `ash connect`, `ash admin ...`; profiles under `~/.config/ash/`.                                                                                    |
 | TOTP                                         | removed                                     | Done.                                                                                                                                                                  |
 | End-to-end tests                             | `e2e/`                                      | Docker suite (privileged container, real users/cgroups/eBPF/ACLs, pty-driven client). Both modes pass: `cli` (no root) and `full` (34 tests, Docker Desktop on aarch64, kernel 7.0), see `e2e/README.md`. No systemd units covered. |
