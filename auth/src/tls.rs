@@ -141,12 +141,12 @@ mod tests {
         let (mut reader, mut writer) = stream.compat().split();
         let mut responses = vec![];
         for request in requests {
-            proto::Request::from(request)
+            api::wire::Request::from(request)
                 .encode(&mut writer)
                 .await
                 .unwrap();
             responses.push(api::Response::from(
-                proto::Response::decode(&mut reader).await.unwrap(),
+                api::wire::Response::decode(&mut reader).await.unwrap(),
             ));
         }
         responses
@@ -157,7 +157,7 @@ mod tests {
             correlation_id: CorrelationId::from(1),
             account: Account {
                 email: "bob@example.com".into(),
-                roles: vec![Role::from("ro")],
+                roles: vec![Role::from("ro")].into(),
             },
         }))
     }
@@ -243,7 +243,7 @@ mod tests {
                     account_id: *account_id,
                     role: Role::from("ro"),
                     ttl: api::Ttl::from(3600),
-                    additional_device: false,
+                    additional_device: false.into(),
                 },
             ))],
         )

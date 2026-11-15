@@ -250,7 +250,7 @@ fn detail_of(request: &Request, caller: &Caller) -> std::collections::BTreeMap<S
         Request::Token(token::Request::Generate(r)) => {
             pairs.push(("account", r.account_id.to_string()));
             pairs.push(("role", r.role.to_string()));
-            pairs.push(("additional_device", r.additional_device.to_string()));
+            pairs.push(("additional_device", bool::from(r.additional_device).to_string()));
         }
         Request::Admin(admin::Request::Invite(r)) => pairs.push(("handle", r.handle.clone())),
         Request::Admin(admin::Request::Revoke(r)) => pairs.push(("admin", r.id.to_string())),
@@ -273,7 +273,7 @@ fn join(roles: &[api::Role]) -> String {
 /// Whether the response is a success, with the identifiers it produced.
 fn outcome_of(response: &Response) -> (Outcome, Vec<(&'static str, String)>) {
     fn out<T>(
-        result: &api::Result<T>,
+        result: &Result<T, api::Reason>,
         ok: impl FnOnce(&T) -> Vec<(&'static str, String)>,
     ) -> (Outcome, Vec<(&'static str, String)>) {
         match result {
@@ -543,7 +543,7 @@ async fn execute(store: &Mutex<Store>, caller: &Caller, request: Request) -> Res
         })) => Response::Token(token::Response::GenerateAck(token::GenerateAck {
             correlation_id,
             result: store
-                .generate_token_for_account(account_id, role, ttl, additional_device)
+                .generate_token_for_account(account_id, role, ttl, additional_device.into())
                 .map_err(reason),
         })),
         Request::Admin(request) => Response::Admin(match request {
@@ -586,7 +586,7 @@ where
     W: broto::AsyncWrite + Unpin + Send + 'static,
 {
     loop {
-        let decoded = proto::Request::decode(&mut reader);
+        let decoded = api::wire::Request::decode(&mut reader);
         let request = match caller {
             Caller::Anonymous { .. } => timeout(ANONYMOUS_IDLE, decoded)
                 .await
@@ -603,7 +603,7 @@ where
         };
 
         let response = dispatch(&shared, &caller, Request::from(request)).await;
-        proto::Response::from(response).encode(&mut writer).await?;
+        api::wire::Response::from(response).encode(&mut writer).await?;
     }
 }
 
@@ -761,7 +761,7 @@ mod tests {
             correlation_id: CorrelationId::from(n),
             account: Account {
                 email: "cats@gmail.com".to_string(),
-                roles: vec![Role::from("admin")],
+                roles: vec![Role::from("admin")].into(),
             },
         }))
     }
@@ -802,7 +802,7 @@ mod tests {
 
         tokio::spawn(async move {
             for request in [add_account(1), add_account(2)] {
-                _ = proto::Request::from(request)
+                _ = api::wire::Request::from(request)
                     .encode(&mut request_writer)
                     .await;
             }
@@ -812,7 +812,7 @@ mod tests {
         });
 
         let mut responses = vec![];
-        while let Ok(response) = proto::Response::decode(&mut response_reader).await {
+        while let Ok(response) = api::wire::Response::decode(&mut response_reader).await {
             responses.push(Response::from(response));
         }
 
@@ -855,7 +855,7 @@ mod tests {
         let remove_roles = Request::Account(account::Request::RemoveRoles(account::RemoveRoles {
             correlation_id: CorrelationId::from(2),
             account_id: id,
-            roles: vec![Role::from("admin")],
+            roles: vec![Role::from("admin")].into(),
         }));
         let remove = Request::Account(account::Request::Remove(account::Remove {
             correlation_id: CorrelationId::from(3),
@@ -914,10 +914,10 @@ mod tests {
         // `role::Add` ends with its template, so the last 2 bytes are the
         // template's length prefix. Claim an absurd length.
         let mut bytes = vec![];
-        proto::Request::from(Request::Role(role::Request::Add(role::Add {
+        api::wire::Request::from(Request::Role(role::Request::Add(role::Add {
             correlation_id: CorrelationId::from(1),
             role: Role::from("ro"),
-            template: vec![],
+            template: Default::default(),
         })))
         .encode(&mut futures_util::io::Cursor::new(&mut bytes))
         .await

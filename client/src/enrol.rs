@@ -257,7 +257,7 @@ mod tests {
                 return;
             };
             let (mut reader, mut writer) = stream.compat().split();
-            let request = api::Request::from(proto::Request::decode(&mut reader).await.unwrap());
+            let request = api::Request::from(api::wire::Request::decode(&mut reader).await.unwrap());
             let api::Request::Session(session::Request::Auth(auth)) = request else {
                 panic!("expected Session.Auth, got {request:?}");
             };
@@ -290,7 +290,7 @@ mod tests {
                 correlation_id: auth.correlation_id,
                 result,
             }));
-            proto::Response::from(response)
+            api::wire::Response::from(response)
                 .encode(&mut writer)
                 .await
                 .unwrap();

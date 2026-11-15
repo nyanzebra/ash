@@ -7,12 +7,41 @@ pub mod admin;
 pub mod identity;
 pub mod role;
 pub mod session;
+pub mod term;
 pub mod token;
+pub mod wire;
 
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into)]
+mod bounded;
+pub use bounded::Bounded;
+
+mod error;
+pub use error::{Error, Result};
+
+/// A boolean on the wire: `broto` has no `bool`.
+#[derive(Copy, Clone, Debug, Eq, Hash, PartialEq, broto::Encode, broto::Decode)]
+pub enum Flag {
+    #[tag(0)]
+    Off,
+    #[tag(1)]
+    On,
+}
+
+impl From<bool> for Flag {
+    fn from(value: bool) -> Self {
+        if value { Self::On } else { Self::Off }
+    }
+}
+
+impl From<Flag> for bool {
+    fn from(flag: Flag) -> Self {
+        flag == Flag::On
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into, broto::Encode, broto::Decode)]
 pub struct Ttl(u64);
 
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into)]
+#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into, broto::Encode, broto::Decode)]
 pub struct Id(u128);
 
 impl Id {
@@ -39,7 +68,7 @@ impl Display for Id {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into)]
+#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into, broto::Encode, broto::Decode)]
 pub struct CorrelationId(Id);
 
 impl CorrelationId {
@@ -72,7 +101,7 @@ impl Display for CorrelationId {
     }
 }
 
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, AsRef, Constructor, From, Into)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, AsRef, Constructor, From, Into, broto::Encode, broto::Decode)]
 #[from(String, &str)]
 pub struct Role(#[as_ref(str)] String);
 
@@ -82,25 +111,23 @@ impl Display for Role {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, AsRef, Constructor, From, Into)]
+#[derive(Clone, Debug, Eq, PartialEq, AsRef, Constructor, From, Into, broto::Encode, broto::Decode)]
 #[from(String, &str)]
 pub struct PublicKey(#[as_ref(str)] String);
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq, AsRef, Constructor, From, Into)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, AsRef, Constructor, From, Into, broto::Encode, broto::Decode)]
 #[from(String, &str)]
 pub struct Reason(#[as_ref(str)] String);
 
-pub type Result<T> = std::result::Result<T, Reason>;
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq, AsRef, Constructor, From, Into)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, AsRef, Constructor, From, Into, broto::Encode, broto::Decode)]
 #[from(String, &str)]
 pub struct Token(#[as_ref(str)] String);
 
-#[derive(Clone, Debug, Eq, PartialEq, AsRef, Constructor, From, Into)]
+#[derive(Clone, Debug, Eq, PartialEq, AsRef, Constructor, From, Into, broto::Encode, broto::Decode)]
 #[from(String, &str)]
 pub struct Cert(#[as_ref(str)] String);
 
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into)]
+#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into, broto::Encode, broto::Decode)]
 pub struct AccountId(Id);
 
 impl Display for AccountId {
@@ -133,7 +160,7 @@ impl From<AccountId> for [u8; size_of::<AccountId>()] {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into)]
+#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Constructor, From, Into, broto::Encode, broto::Decode)]
 pub struct AdminId(Id);
 
 impl Display for AdminId {
@@ -166,7 +193,7 @@ impl From<AdminId> for [u8; size_of::<AdminId>()] {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
 pub enum Request {
     Account(account::Request),
     Admin(admin::Request),
@@ -175,7 +202,7 @@ pub enum Request {
     Token(token::Request),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
 pub enum Response {
     Account(account::Response),
     Admin(admin::Response),
@@ -184,204 +211,26 @@ pub enum Response {
     Token(token::Response),
 }
 
-mod v1 {
-    use proto::v1;
-
-    use super::*;
-
-    impl From<v1::Ttl> for Ttl {
-        fn from(ttl: v1::Ttl) -> Self {
-            Self(u64::from(ttl))
+impl Request {
+    pub fn correlation_id(&self) -> CorrelationId {
+        match self {
+            Request::Account(req) => req.correlation_id(),
+            Request::Admin(req) => req.correlation_id(),
+            Request::Role(req) => req.correlation_id(),
+            Request::Session(req) => req.correlation_id(),
+            Request::Token(req) => req.correlation_id(),
         }
     }
+}
 
-    impl From<Ttl> for v1::Ttl {
-        fn from(ttl: Ttl) -> Self {
-            v1::Ttl::from(u64::from(ttl))
-        }
-    }
-
-    impl From<v1::Id> for Id {
-        fn from(id: v1::Id) -> Self {
-            Self(u128::from(id))
-        }
-    }
-
-    impl From<Id> for v1::Id {
-        fn from(id: Id) -> Self {
-            v1::Id::from(u128::from(id))
-        }
-    }
-
-    impl From<v1::CorrelationId> for CorrelationId {
-        fn from(id: v1::CorrelationId) -> Self {
-            Self(Id::from(v1::Id::from(id)))
-        }
-    }
-
-    impl From<CorrelationId> for v1::CorrelationId {
-        fn from(id: CorrelationId) -> Self {
-            Self::from(v1::Id::from(id.0))
-        }
-    }
-
-    impl From<v1::Role> for Role {
-        fn from(role: v1::Role) -> Self {
-            Self(role.into())
-        }
-    }
-
-    impl From<Role> for v1::Role {
-        fn from(role: Role) -> Self {
-            Self::from(role.0)
-        }
-    }
-
-    impl From<v1::PublicKey> for PublicKey {
-        fn from(key: v1::PublicKey) -> Self {
-            Self(key.into())
-        }
-    }
-
-    impl From<PublicKey> for v1::PublicKey {
-        fn from(key: PublicKey) -> Self {
-            Self::from(key.0)
-        }
-    }
-
-    impl From<v1::Cert> for Cert {
-        fn from(msg: v1::Cert) -> Self {
-            Self(msg.into())
-        }
-    }
-
-    impl From<Cert> for v1::Cert {
-        fn from(msg: Cert) -> Self {
-            Self::from(msg.0)
-        }
-    }
-
-    impl From<v1::Token> for Token {
-        fn from(msg: v1::Token) -> Self {
-            Self(msg.into())
-        }
-    }
-
-    impl From<Token> for v1::Token {
-        fn from(msg: Token) -> Self {
-            Self::from(msg.0)
-        }
-    }
-
-    impl From<v1::AccountId> for AccountId {
-        fn from(msg: v1::AccountId) -> Self {
-            Self(v1::Id::from(msg).into())
-        }
-    }
-
-    impl From<AccountId> for v1::AccountId {
-        fn from(msg: AccountId) -> Self {
-            Self::from(v1::Id::from(msg.0))
-        }
-    }
-
-    impl From<v1::AdminId> for AdminId {
-        fn from(msg: v1::AdminId) -> Self {
-            Self(v1::Id::from(msg).into())
-        }
-    }
-
-    impl From<AdminId> for v1::AdminId {
-        fn from(msg: AdminId) -> Self {
-            Self::from(v1::Id::from(msg.0))
-        }
-    }
-
-    impl From<v1::Reason> for Reason {
-        fn from(reason: v1::Reason) -> Self {
-            Self(reason.into())
-        }
-    }
-
-    impl From<Reason> for v1::Reason {
-        fn from(reason: Reason) -> Self {
-            Self::from(reason.0)
-        }
-    }
-
-    impl From<v1::Request> for Request {
-        fn from(msg: v1::Request) -> Self {
-            match msg {
-                v1::Request::Account(account) => Self::Account(account.into()),
-                v1::Request::Admin(admin) => Self::Admin(admin.into()),
-                v1::Request::Role(role) => Self::Role(role.into()),
-                v1::Request::Session(session) => Self::Session(session.into()),
-                v1::Request::Token(token) => Self::Token(token.into()),
-            }
-        }
-    }
-
-    impl From<Request> for v1::Request {
-        fn from(msg: Request) -> Self {
-            match msg {
-                Request::Account(account) => Self::Account(account.into()),
-                Request::Admin(admin) => Self::Admin(admin.into()),
-                Request::Role(role) => Self::Role(role.into()),
-                Request::Session(session) => Self::Session(session.into()),
-                Request::Token(token) => Self::Token(token.into()),
-            }
-        }
-    }
-
-    impl From<proto::Request> for Request {
-        fn from(msg: proto::Request) -> Self {
-            match msg {
-                proto::Request::V1(request) => request.into(),
-            }
-        }
-    }
-
-    impl From<Request> for proto::Request {
-        fn from(msg: Request) -> Self {
-            proto::Request::V1(msg.into())
-        }
-    }
-
-    impl From<v1::Response> for Response {
-        fn from(msg: v1::Response) -> Self {
-            match msg {
-                v1::Response::Account(account) => Self::Account(account.into()),
-                v1::Response::Admin(admin) => Self::Admin(admin.into()),
-                v1::Response::Role(role) => Self::Role(role.into()),
-                v1::Response::Session(session) => Self::Session(session.into()),
-                v1::Response::Token(token) => Self::Token(token.into()),
-            }
-        }
-    }
-
-    impl From<Response> for v1::Response {
-        fn from(msg: Response) -> Self {
-            match msg {
-                Response::Account(account) => Self::Account(account.into()),
-                Response::Admin(admin) => Self::Admin(admin.into()),
-                Response::Role(role) => Self::Role(role.into()),
-                Response::Session(session) => Self::Session(session.into()),
-                Response::Token(token) => Self::Token(token.into()),
-            }
-        }
-    }
-
-    impl From<proto::Response> for Response {
-        fn from(msg: proto::Response) -> Self {
-            match msg {
-                proto::Response::V1(response) => response.into(),
-            }
-        }
-    }
-
-    impl From<Response> for proto::Response {
-        fn from(msg: Response) -> Self {
-            proto::Response::V1(msg.into())
+impl Response {
+    pub fn correlation_id(&self) -> CorrelationId {
+        match self {
+            Response::Account(resp) => resp.correlation_id(),
+            Response::Admin(resp) => resp.correlation_id(),
+            Response::Role(resp) => resp.correlation_id(),
+            Response::Session(resp) => resp.correlation_id(),
+            Response::Token(resp) => resp.correlation_id(),
         }
     }
 }

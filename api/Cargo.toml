@@ -8,24 +8,26 @@ repository.workspace = true
 name = "api"
 
 [dependencies]
-proto = { path = "../proto" }
-
+broto = { workspace = true, features = ["async"] }
 derive_more = {
   workspace = true,
   features = ["as_ref", "constructor", "display", "from", "into"]
 }
-
+futures-util = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util"] }
+tokio-util = { workspace = true, features = ["compat"] }
 uuid = { workspace = true, features = ["serde", "v4"] }
-
-thiserror = { workspace = true, optional = true }
 
 # Reading the claims out of certificates, for `authd` and `ashd`.
 x509-parser = { workspace = true, optional = true }
 
 [dev-dependencies]
+futures = "0.3"
 rcgen = { workspace = true }
 time = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
 x509-parser = { workspace = true }
 
 [features]
-x509 = ["dep:x509-parser", "dep:thiserror"]
+x509 = ["dep:x509-parser"]

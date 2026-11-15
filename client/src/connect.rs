@@ -142,28 +142,28 @@ where
     O: AsyncWrite + Send + Unpin + 'static,
 {
     let (mut from_server, mut to_server) = tokio::io::split(stream);
-    proto::term::write(
+    api::term::write(
         &mut to_server,
-        &proto::term::Client::Hello {
-            version: proto::term::VERSION,
+        &api::term::Client::Hello {
+            version: api::term::VERSION,
             rows,
             cols,
         },
     )
     .await?;
-    match proto::term::read(&mut from_server).await? {
-        Some(proto::term::Server::Ready) => {}
-        Some(proto::term::Server::Error(reason)) => return Ok(Outcome::Error(reason)),
+    match api::term::read(&mut from_server).await? {
+        Some(api::term::Server::Ready) => {}
+        Some(api::term::Server::Error(reason)) => return Ok(Outcome::Error(reason)),
         Some(_) => bail!("the server answered with something unexpected"),
         None => bail!("the server closed the connection without answering"),
     }
     let _guard = ready()?;
 
     // One task owns the write side, the others send it frames.
-    let (frames, mut queue) = mpsc::channel::<proto::term::Client>(32);
+    let (frames, mut queue) = mpsc::channel::<api::term::Client>(32);
     let mut writer = tokio::spawn(async move {
         while let Some(frame) = queue.recv().await {
-            if proto::term::write(&mut to_server, &frame).await.is_err() {
+            if api::term::write(&mut to_server, &frame).await.is_err() {
                 return Outcome::Closed("connection error");
             }
         }
@@ -177,7 +177,7 @@ where
             match input.read(&mut buffer).await {
                 Ok(0) => return Outcome::Closed("end of input"),
                 Ok(n) => {
-                    let data = proto::term::Client::Data(buffer[..n].into());
+                    let data = api::term::Client::Data(buffer[..n].into());
                     if keys.send(data).await.is_err() {
                         return Outcome::Closed("connection error");
                     }
@@ -190,7 +190,7 @@ where
     let mut window = tokio::spawn(async move {
         while let Some((rows, cols)) = resizes.recv().await {
             if frames
-                .send(proto::term::Client::Resize { rows, cols })
+                .send(api::term::Client::Resize { rows, cols })
                 .await
                 .is_err()
             {
@@ -202,15 +202,15 @@ where
 
     let mut screen = tokio::spawn(async move {
         loop {
-            match proto::term::read(&mut from_server).await {
-                Ok(Some(proto::term::Server::Data(data))) => {
+            match api::term::read(&mut from_server).await {
+                Ok(Some(api::term::Server::Data(data))) => {
                     if output.write_all(&data).await.is_err() || output.flush().await.is_err() {
                         return Outcome::Closed("cannot write to the terminal");
                     }
                 }
-                Ok(Some(proto::term::Server::Exit { status })) => return Outcome::Exit(status),
-                Ok(Some(proto::term::Server::Error(reason))) => return Outcome::Error(reason),
-                Ok(Some(proto::term::Server::Ready)) => {
+                Ok(Some(api::term::Server::Exit { status })) => return Outcome::Exit(status),
+                Ok(Some(api::term::Server::Error(reason))) => return Outcome::Error(reason),
+                Ok(Some(api::term::Server::Ready)) => {
                     return Outcome::Closed("protocol error");
                 }
                 Ok(None) => return Outcome::Closed("closed by the server"),
@@ -275,7 +275,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use proto::term::{Client, Server, read, write};
+    use api::term::{Client, Server, read, write};
     use tokio::io::duplex;
 
     use super::*;
@@ -328,7 +328,7 @@ mod tests {
         assert_eq!(
             read::<_, Client>(&mut rig.server).await.unwrap(),
             Some(Client::Hello {
-                version: proto::term::VERSION,
+                version: api::term::VERSION,
                 rows: 24,
                 cols: 80
             })

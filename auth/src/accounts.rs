@@ -110,7 +110,7 @@ impl Accounts {
             roles.push(Role::from(role));
         }
 
-        Ok(Account { email, roles })
+        Ok(Account { email, roles: roles.into() })
     }
 
     pub(crate) fn add_roles(&mut self, id: AccountId, roles: &[Role]) -> crate::Result<()> {

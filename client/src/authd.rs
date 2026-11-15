@@ -1,7 +1,7 @@
 //! The request/response client for the authd TLS listener.
 //!
-//! Each request is one `api::Request`, encoded as `proto::Request`; the answer
-//! is one `proto::Response`.
+//! Each request is one `api::Request`, encoded as `api::wire::Request`; the answer
+//! is one `api::wire::Response`.
 
 use std::time::Duration;
 
@@ -32,13 +32,13 @@ impl Connection {
 
     /// Sends `request` and waits for the response.
     pub async fn call(&mut self, request: api::Request) -> Result<api::Response> {
-        proto::Request::from(request)
+        api::wire::Request::from(request)
             .encode(&mut self.writer)
             .await
             .map_err(|e| anyhow!("cannot send the request: {e:?}"))?;
         self.writer.flush().await?;
         let response =
-            tokio::time::timeout(RESPONSE_TIMEOUT, proto::Response::decode(&mut self.reader))
+            tokio::time::timeout(RESPONSE_TIMEOUT, api::wire::Response::decode(&mut self.reader))
                 .await
                 .map_err(|_| anyhow!("authd did not answer in time"))?
                 .map_err(|e| anyhow!("cannot read the response: {e:?}"))?;
@@ -47,7 +47,7 @@ impl Connection {
 }
 
 /// Turns an authd refusal into an error.
-pub fn accepted<T>(result: api::Result<T>) -> Result<T> {
+pub fn accepted<T>(result: std::result::Result<T, api::Reason>) -> Result<T> {
     result.map_err(|reason| anyhow!("authd refused the request: {}", String::from(reason)))
 }
 

@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use api::{
-    AccountId, AdminId, CorrelationId, Role, Ttl, account, admin,
+    AccountId, AdminId, Bounded, CorrelationId, Role, Ttl, account::{self, MAX_ROLES}, admin,
     identity::x509::{self, Subject},
     role, session, token,
 };
@@ -167,7 +167,7 @@ fn parse_id(text: &str) -> Result<api::Id> {
     api::identity::parse_id(text).ok_or_else(|| anyhow!("`{text}` is not an id (a decimal number)"))
 }
 
-fn parse_roles(roles: Vec<String>) -> Result<Vec<Role>> {
+fn parse_roles(roles: Vec<String>) -> Result<Bounded<Role, MAX_ROLES>> {
     roles.into_iter().map(parse_role).collect()
 }
 
@@ -267,7 +267,7 @@ async fn execute(
             let request = api::Request::Role(role::Request::Add(role::Add {
                 correlation_id,
                 role: parse_role(role)?,
-                template: vec![],
+                template: Bounded::default(),
             }));
             let api::Response::Role(role::Response::AddAck(ack)) = authd.call(request).await?
             else {
@@ -302,7 +302,7 @@ async fn execute(
                 account_id: AccountId::from(parse_id(&account)?),
                 role: parse_role(role)?,
                 ttl: Ttl::from(ttl),
-                additional_device,
+                additional_device: additional_device.into(),
             }));
             let api::Response::Token(token::Response::GenerateAck(ack)) =
                 authd.call(request).await?
@@ -386,7 +386,7 @@ fn admins_table(admins: &[admin::AdminInfo]) -> String {
             a.id,
             a.handle,
             timefmt::utc(a.not_after),
-            if a.revoked { "yes" } else { "no" }
+            if bool::from(a.revoked) { "yes" } else { "no" }
         ));
     }
     out
@@ -673,7 +673,7 @@ mod tests {
             id: AdminId::from(5u128),
             handle: "alice".to_owned(),
             not_after: 1_000_000_000,
-            revoked: true,
+            revoked: true.into(),
         }]);
         let lines: Vec<_> = table.lines().collect();
         assert_eq!(lines.len(), 2);

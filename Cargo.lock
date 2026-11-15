@@ -87,11 +87,15 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 name = "api"
 version = "0.1.0"
 dependencies = [
+ "broto",
  "derive_more",
- "proto",
+ "futures",
+ "futures-util",
  "rcgen",
  "thiserror",
  "time",
+ "tokio",
+ "tokio-util",
  "uuid",
  "x509-parser",
 ]
@@ -108,7 +112,6 @@ dependencies = [
  "env_logger",
  "futures-util",
  "log",
- "proto",
  "rcgen",
  "rustls-pki-types",
  "serde",
@@ -164,7 +167,6 @@ dependencies = [
  "log",
  "nix",
  "priv-api",
- "proto",
  "rcgen",
  "rustls-pki-types",
  "serde",
@@ -251,7 +253,6 @@ dependencies = [
  "nix",
  "pem",
  "priv-api",
- "proto",
  "rcgen",
  "rustls-pki-types",
  "serde",
@@ -1586,19 +1587,6 @@ dependencies = [
  "quote",
  "syn 2.0.119",
  "version_check",
-]
-
-[[package]]
-name = "proto"
-version = "0.1.0"
-dependencies = [
- "broto",
- "derive_more",
- "futures",
- "futures-util",
- "thiserror",
- "tokio",
- "tokio-util",
 ]
 
 [[package]]

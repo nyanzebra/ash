@@ -13,7 +13,6 @@ members = [
   "ebpf/programs/xdp",
   "ipc",
   "priv-api",
-  "proto",
   "server",
 ]
 
@@ -28,7 +27,6 @@ default-members = [
   "ebpf",
   "ipc",
   "priv-api",
-  "proto",
   "server",
 ]
 
@@ -69,7 +67,6 @@ log = "0.4"
 network-types = "0.2"
 nix = "0.31"
 parking_lot = "0.12"
-portable-pty = "0"
 rand = "0.10"
 rcgen = {
   version = "0.14",

@@ -10,7 +10,7 @@ use std::io::{Error as IoError, ErrorKind};
 
 /// A `Vec<T>` that refuses to decode more than `MAX` elements. The length is
 /// checked before anything is allocated.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Eq, Hash, PartialEq)]
 pub struct Bounded<T, const MAX: usize>(Vec<T>);
 
 impl<T, const MAX: usize> Bounded<T, MAX> {
@@ -43,6 +43,15 @@ impl<T, const MAX: usize> IntoIterator for Bounded<T, MAX> {
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.into_iter()
+    }
+}
+
+impl<'a, T, const MAX: usize> IntoIterator for &'a Bounded<T, MAX> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
     }
 }
 

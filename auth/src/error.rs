@@ -15,7 +15,7 @@ pub(crate) enum Error {
     Io(#[from] std::io::Error),
 
     #[error("Proto err: '{0}'")]
-    Proto(#[from] proto::Error),
+    Proto(#[from] api::Error),
 
     #[error("Token clock skew due to: '{0}'")]
     TokenClockSkew(#[from] SystemTimeError),

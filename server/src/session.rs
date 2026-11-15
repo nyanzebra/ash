@@ -142,8 +142,8 @@ enum Why {
 impl Why {
     /// What to log, and the last frame for the client if it is still
     /// listening, given the shell's `status` if it is known.
-    fn ending(&self, status: Option<i32>) -> (String, Option<proto::term::Server>) {
-        use proto::term::Server;
+    fn ending(&self, status: Option<i32>) -> (String, Option<api::term::Server>) {
+        use api::term::Server;
         match self {
             Why::ClientGone => ("client disconnected".to_owned(), None),
             Why::Authd(End::Revoked) => (
@@ -192,9 +192,9 @@ struct Output<W> {
 
 /// Sends `frame`, giving up on a client that does not read: a stalled
 /// client must not hold the session open past revocation or expiry.
-async fn send<W: AsyncWrite + Unpin>(writer: &mut W, frame: &proto::term::Server) -> bool {
+async fn send<W: AsyncWrite + Unpin>(writer: &mut W, frame: &api::term::Server) -> bool {
     matches!(
-        timeout(WRITE_TIMEOUT, proto::term::write(writer, frame)).await,
+        timeout(WRITE_TIMEOUT, api::term::write(writer, frame)).await,
         Ok(Ok(()))
     )
 }
@@ -229,7 +229,7 @@ where
             }
             n = read => match n {
                 Ok(n) if n > 0 => {
-                    let frame = proto::term::Server::Data(buffer[..n].into());
+                    let frame = api::term::Server::Data(buffer[..n].into());
                     if !send(&mut writer, &frame).await {
                         return Output { writer, broken: true };
                     }
@@ -247,39 +247,39 @@ where
     W: AsyncWrite + Unpin,
 {
     loop {
-        match proto::term::read(&mut client).await {
-            Ok(Some(proto::term::Client::Data(data))) => {
+        match api::term::read(&mut client).await {
+            Ok(Some(api::term::Client::Data(data))) => {
                 if pty.write_all(&data).await.is_err() {
                     return;
                 }
             }
-            Ok(Some(proto::term::Client::Resize { rows, cols })) => {
+            Ok(Some(api::term::Client::Resize { rows, cols })) => {
                 let (rows, cols) = (rows.clamp(1, MAX_SIZE), cols.clamp(1, MAX_SIZE));
                 if let Err(err) = resizer.resize(rows, cols) {
                     warn!("unable to resize the terminal: {err}");
                 }
             }
             // `Hello` is only valid once, and anything unreadable ends it.
-            Ok(Some(proto::term::Client::Hello { .. })) | Ok(None) | Err(_) => return,
+            Ok(Some(api::term::Client::Hello { .. })) | Ok(None) | Err(_) => return,
         }
     }
 }
 
 /// The client's first frame: protocol version and terminal size.
 async fn hello<R: AsyncRead + Unpin>(client: &mut R) -> Result<(u16, u16)> {
-    let frame = timeout(HELLO_TIMEOUT, proto::term::read(client))
+    let frame = timeout(HELLO_TIMEOUT, api::term::read(client))
         .await
         .map_err(|_| Error::PermissionDenied("no hello".to_owned()))?
         .map_err(|e| Error::PermissionDenied(format!("bad hello: {e}")))?;
     match frame {
-        Some(proto::term::Client::Hello {
-            version: proto::term::VERSION,
+        Some(api::term::Client::Hello {
+            version: api::term::VERSION,
             rows,
             cols,
         }) => Ok((rows.clamp(1, MAX_SIZE), cols.clamp(1, MAX_SIZE))),
-        Some(proto::term::Client::Hello { version, .. }) => Err(Error::PermissionDenied(format!(
+        Some(api::term::Client::Hello { version, .. }) => Err(Error::PermissionDenied(format!(
             "unsupported protocol version {version}, this server speaks {}",
-            proto::term::VERSION
+            api::term::VERSION
         ))),
         _ => Err(Error::PermissionDenied("expected hello".to_owned())),
     }
@@ -335,7 +335,7 @@ where
     /// Tells the client why the session is over, then returns the error to
     /// fail with. `shown` has to be text that is safe to show.
     async fn refuse(mut self, shown: impl Into<String>, err: Error) -> Error {
-        let _ = send(&mut self.writer, &proto::term::Server::error(shown)).await;
+        let _ = send(&mut self.writer, &api::term::Server::error(shown)).await;
         err
     }
 
@@ -433,7 +433,7 @@ where
             "account '{}' in role '{}': session '{}' open",
             id.account_id, id.role, id.session_id
         );
-        if !send(&mut connection.writer, &proto::term::Server::Ready).await {
+        if !send(&mut connection.writer, &api::term::Server::Ready).await {
             return Ok(None);
         }
         Ok(Some(Running {
@@ -589,7 +589,7 @@ mod tests {
                 let live = live.clone();
                 tokio::spawn(async move {
                     let (mut reader, mut writer) = stream.compat().split();
-                    let Ok(request) = proto::Request::decode(&mut reader).await else {
+                    let Ok(request) = api::wire::Request::decode(&mut reader).await else {
                         return;
                     };
                     let Request::Session(api_session::Request::Get(get)) = Request::from(request)
@@ -611,7 +611,7 @@ mod tests {
                             correlation_id: get.correlation_id,
                             result: Ok(sessions),
                         }));
-                    let _ = proto::Response::from(response).encode(&mut writer).await;
+                    let _ = api::wire::Response::from(response).encode(&mut writer).await;
                 });
             }
         });
@@ -722,13 +722,13 @@ mod tests {
         std::fs::read_to_string(path).unwrap()
     }
 
-    use proto::term::{Client, Server, read, write};
+    use api::term::{Client, Server, read, write};
 
     async fn hello<S: AsyncWrite + Unpin>(client: &mut S) {
         write(
             client,
             &Client::Hello {
-                version: proto::term::VERSION,
+                version: api::term::VERSION,
                 rows: 24,
                 cols: 80,
             },
