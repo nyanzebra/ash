@@ -1,48 +1,45 @@
 {
-    "format_on_save": "on",
-    "inlay_hints": {
-        "enabled": true
-    },
-    "file_types": {
-        "TOML": ["toml"]
-    },
-    "languages": {
-        "TOML": {
-            "language_servers": ["tombi"],
-            "formatter": {
-                "language_server": {
-                    "name": "tombi"
-                }
-            }
-        }
-    },
-    "lsp": {
-        "rust-analyzer": {
-            "binary": {
-                "path": "/usr/local/cargo/bin/rust-analyzer"
-            },
-            "initialization_options": {
-                "checkOnSave": true,
-                "check": {
-                    "command": "clippy",
-                    "workspace": true
-                },
-                "cargo": {
-                    "allTargets": false
-                },
-                "procMacro": {
-                    "enable": true
-                },
-                "rustfmt": {
-                    "extraArgs": ["+nightly"]
-                }
-            }
+  "format_on_save": "on",
+  "inlay_hints": {
+    "enabled": true,
+  },
+  "file_types": {
+    "TOML": ["toml"],
+  },
+  "languages": {
+    "TOML": {
+      "language_servers": ["tombi"],
+      "formatter": {
+        "language_server": {
+          "name": "tombi",
         },
-        "tombi": {
-            "binary": {
-                "path": "/home/vscode/.local/bin/tombi",
-                "arguments": ["lsp"]
-            }
-        }
-    }
+      },
+    },
+  },
+  "lsp": {
+    "rust-analyzer": {
+      "initialization_options": {
+        "checkOnSave": true,
+        "check": {
+          "command": "clippy",
+          "workspace": true,
+        },
+        "cargo": {
+          "allTargets": false,
+        },
+        "procMacro": {
+          "enable": true,
+        },
+        "rustfmt": {
+          "extraArgs": ["+nightly"],
+        },
+      },
+    },
+    "tombi": {
+      "binary": {
+        "path": "tombi",
+        "arguments": ["lsp"],
+      },
+    },
+  },
 }

@@ -1,3 +1,6 @@
+#[cfg(not(target_os = "linux"))]
+compile_error!("this crate only supports Linux");
+
 use std::{path::Path, str::FromStr as _};
 
 pub use exacl::{AclEntry, AclOption, Flag, Perm};
