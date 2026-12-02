@@ -58,6 +58,9 @@ Type=simple
 ExecStart=/usr/local/bin/ash-authd start
 User=ash-auth
 Group=ash-auth
+# The key of the audit log's hash chain: root owns the file, the daemon only
+# gets a copy for as long as it runs. Created by `ash-authd install`.
+LoadCredential=audit-key:/etc/credstore/ash-authd.audit-key
 
 # /run/ash-auth holds the unix socket
 RuntimeDirectory=ash-auth

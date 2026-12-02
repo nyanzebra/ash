@@ -1,0 +1,128 @@
+#:schema https://raw.githubusercontent.com/nyanzebra/daemon/main/schemas/daemon-schema.json
+
+help = """
+ash-notify installed. It delivers invites to the people they are for, through
+the providers you enable in /etc/ash-notify/config.toml (none are, to start
+with). Its audit key is in /etc/credstore/ash-notify.audit-key.
+
+A provider that needs a secret (the access token of a ntfy server) takes it
+from a systemd credential, never from the config. Add it with a drop-in
+(`systemctl edit ash-notify`):
+
+    [Service]
+    LoadCredential=ntfy-token:/etc/credstore/ash-notify.ntfy-token
+
+then name it in the config (`token_credential = "ntfy-token"`).
+
+Start with: systemctl start ash-notify
+"""
+
+groups = ["ash-notify"]
+
+[[users]]
+name = "ash-notify"
+belongs_to = ["ash-notify"]
+
+# The config: root-owned, ash-notify can read it but not change where tokens
+# are sent.
+[[directories]]
+permissions = 0o755
+user = "root"
+group = "root"
+
+[directories.path]
+Configuration = "ash-notify"
+
+# The audit log.
+[[directories]]
+permissions = 0o750
+user = "ash-notify"
+group = "ash-notify"
+
+[directories.path]
+Logs = "ash-notify"
+
+[bootstrap.path]
+Configuration = "ash-notify"
+
+[[bootstrap.configs]]
+filename = "config.toml"
+content = """
+# A provider is enabled by having its table here, no table means refused.
+# Where tokens are sent is decided here and nowhere else.
+#
+# [ntfy]
+# server = "https://ntfy.example.org"   # https; http only for the local host
+# token_credential = "ntfy-token"       # a systemd credential, if the server needs a login
+"""
+
+[binary]
+name = "ash-notify"
+src = "./target/release/ash-notify"
+dst = "/usr/local/bin/ash-notify"
+
+# The only daemon with both network access and provider secrets, and it has no
+# CA keys: authd asks it over a socket and never goes online itself.
+[service]
+name = "ash-notify"
+content = """
+[Unit]
+Description=ASH notifier
+Documentation=https://github.com/nyanzebra/ash
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ash-notify start
+User=ash-notify
+Group=ash-notify
+# The socket belongs to the group of authd, which may use it
+SupplementaryGroups=ash-auth
+# The key of the audit log's hash chain: root owns the file, the daemon only
+# gets a copy for as long as it runs. Created by `ash-notify install`.
+LoadCredential=audit-key:/etc/credstore/ash-notify.audit-key
+
+# /run/ash-notify holds the unix socket
+RuntimeDirectory=ash-notify
+RuntimeDirectoryMode=0750
+# /etc/ash-notify holds the config
+ConfigurationDirectory=ash-notify
+ConfigurationDirectoryMode=0755
+# /var/log/ash-notify holds the audit log
+LogsDirectory=ash-notify
+LogsDirectoryMode=0750
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ash-notify
+
+Restart=on-failure
+RestartSec=5s
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+UMask=0077
+
+LimitNOFILE=4096
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target
+"""

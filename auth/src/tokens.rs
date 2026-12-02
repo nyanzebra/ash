@@ -84,6 +84,11 @@ impl Tokens {
         token
     }
 
+    /// When `token` stops working, if it is still there.
+    pub(crate) fn expires_at(&self, token: &Token) -> Option<u64> {
+        self.tokens.get(&hash(token)).map(|entry| entry.expires_at)
+    }
+
     /// Looks up the grant for `token` without consuming it.
     pub(crate) fn peek(&mut self, token: &Token) -> crate::Result<Grant> {
         self.peek_at(token, unix_now())

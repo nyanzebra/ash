@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 import harness
-from harness import audit_events, find_bin, tls_probe, wait_for
+from harness import audit_events, tls_probe, verify_audit, wait_for
 from harness import sh as run_cmd
 
 HOME_BASE = Path("/var/lib/ash/home")
@@ -104,7 +104,7 @@ class Listener(threading.Thread):
 class Base(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.s = harness.STACK
+        cls.s = harness.stack()
 
 
 class SessionTests(Base):
@@ -159,7 +159,10 @@ class SessionTests(Base):
                 timeout=60,
             )[1]
             events = (cg / "pids.events").read_text()
-            blocked = int(re.search(r"max (\d+)", events).group(1))
+            match = re.search(r"max (\d+)", events)
+            if match is None:
+                self.fail(f"no pids.max event in {events!r}")
+            blocked = int(match.group(1))
             self.assertTrue(
                 blocked > 0 or "fork" in out.lower(),
                 f"80 processes were allowed with pids.max=50: {out!r} {events!r}",
@@ -222,6 +225,7 @@ class SessionTests(Base):
                 group="tester",
                 extra_groups=[],
                 capture_output=True,
+                check=False,
                 text=True,
             )
             self.assertNotEqual(r.returncode, 0, f"{sock} is open to other users")
@@ -382,7 +386,7 @@ class RemovalTests(Base):
         self.assertTrue((HOME_BASE / user).exists(), "the home is kept for a while")
         wait_for(
             lambda: any(
-                e["event"] == "privilege.deprovision"
+                e["method"] == "privilege.deprovision"
                 for e in audit_events(self.s.authd_audit)
             ),
             20,
@@ -423,19 +427,15 @@ class AuditTests(Base):
 
     def test_02_all_three_chains_verify(self):
         for log in (self.s.authd_audit, self.s.ashd_audit, self.s.priv_audit):
-            r = subprocess.run(
-                [find_bin("ash-audit"), "verify", str(log)],
-                text=True,
-                capture_output=True,
-            )
-            self.assertEqual(r.returncode, 0, f"{log}: {r.stderr}")
+            r = verify_audit(log)
+            self.assertEqual(r.returncode, 0, f"{log}: {r.stdout}{r.stderr}")
 
     def test_03_the_events_that_should_be_there_are(self):
-        ashd = {e["event"] for e in audit_events(self.s.ashd_audit)}
+        ashd = {e["method"] for e in audit_events(self.s.ashd_audit)}
         self.assertTrue({"ashd.start", "session.open", "session.end"} <= ashd, ashd)
-        priv = {e["event"] for e in audit_events(self.s.priv_audit)}
+        priv = {e["method"] for e in audit_events(self.s.priv_audit)}
         self.assertIn("ash-priv.start", priv)
-        authd = {e["event"] for e in audit_events(self.s.authd_audit)}
+        authd = {e["method"] for e in audit_events(self.s.authd_audit)}
         self.assertTrue({"authd.start", "privilege.deprovision"} <= authd, authd)
 
 

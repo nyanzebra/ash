@@ -17,7 +17,7 @@ use termion::input::TermRead as _;
 
 use crate::{
     authd::{self, Connection},
-    invite::Invite,
+    invite::{self, Invite},
     profile::{self, ADMIN_STEM, Info, Profile, ROOT_FILE},
     timefmt, tls,
 };
@@ -50,7 +50,7 @@ pub struct Enrolled {
 
 pub async fn run(args: Args) -> Result<()> {
     let text = read_invite(args.invite_file.as_deref())?;
-    let invite = Invite::parse(&text, timefmt::now_unix())?;
+    let invite = invite::parse(&text, timefmt::now_unix())?;
     let root = profile::config_root()?;
     let enrolled = redeem(&invite, &root, args.profile.as_deref()).await?;
 

@@ -50,7 +50,18 @@ journalctl -u ash-priv -u ashd -u ash-authd -f
 Look for: `ash-priv` creating `/sys/fs/cgroup/ash` and enabling controllers
 (`cgroup_bootstrap` only logs warnings), both sockets (`/run/ash-priv/priv.sock`
 for `ashd`, `/run/ash-priv/authd.sock` for `authd`) with the right group, and
-the three audit logs verifying (`ash-audit verify /var/log/ash-priv/audit.jsonl`).
+the three audit logs verifying. `install` created one key per daemon in
+`/etc/credstore/<daemon>.audit-key` (root only, handed to the unit with
+`LoadCredential=`). The daemons are multi-threaded, so entries can reach a file
+out of chain order: verify with `--unordered`.
+
+```sh
+ash-log-verify --key-file /etc/credstore/ash-priv.audit-key --unordered < /var/log/ash-priv/audit.jsonl
+```
+
+A hash chain cannot show that the *end* of a log was cut off. Note the last
+`chain_index` that `ash-log-verify` prints (or ship the logs off the host) and
+pass `--expect-count` later.
 
 ## 3. Enrol and connect (the flow from the README)
 

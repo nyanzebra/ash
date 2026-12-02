@@ -28,7 +28,7 @@ impl Authd {
     /// Whether the certificate of `session_id` for `account_id` is live. Any
     /// failure to get an answer is [`Check::Unreachable`], never `Live`.
     pub(crate) async fn check(&self, account_id: AccountId, session_id: SessionId) -> Check {
-        match timeout(TIMEOUT, self.sessions(account_id)).await {
+        match timeout(TIMEOUT, sessions(&self.socket, account_id)).await {
             Ok(Ok(sessions)) if sessions.iter().any(|s| s.id == session_id) => Check::Live,
             Ok(Ok(_)) => Check::Revoked,
             Ok(Err(err)) => {
@@ -41,21 +41,25 @@ impl Authd {
             }
         }
     }
+}
 
-    async fn sessions(&self, account_id: AccountId) -> anyhow::Result<Vec<session::Session>> {
-        let stream = UnixStream::connect(&self.socket).await?;
-        let (mut reader, mut writer) = stream.compat().split();
-        let request = Request::Session(session::Request::Get(session::Get {
-            correlation_id: CorrelationId::generate(),
-            account_id,
-        }));
-        api::wire::Request::from(request)
-            .encode(&mut writer)
-            .await?;
-        match Response::from(api::wire::Response::decode(&mut reader).await?) {
-            Response::Session(session::Response::GetAck(session::GetAck { result, .. })) => result
-                .map_err(|reason| anyhow::anyhow!("authd refused: {}", reason.as_ref() as &str)),
-            other => anyhow::bail!("unexpected answer from authd: {other:?}"),
+async fn sessions(
+    socket: &PathBuf,
+    account_id: AccountId,
+) -> anyhow::Result<Vec<session::Session>> {
+    let stream = UnixStream::connect(socket).await?;
+    let (mut reader, mut writer) = stream.compat().split();
+    let request = Request::Session(session::Request::Get(session::Get {
+        correlation_id: CorrelationId::generate(),
+        account_id,
+    }));
+    api::wire::Request::from(request)
+        .encode(&mut writer)
+        .await?;
+    match Response::from(api::wire::Response::decode(&mut reader).await?) {
+        Response::Session(session::Response::GetAck(session::GetAck { result, .. })) => {
+            result.map_err(|reason| anyhow::anyhow!("authd refused: {}", reason.as_ref() as &str))
         }
+        other => anyhow::bail!("unexpected answer from authd: {other:?}"),
     }
 }

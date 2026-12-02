@@ -3,19 +3,18 @@
 import json
 import re
 import shutil
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 import harness
-from harness import find_bin
+from harness import verify_audit
 
 
 class CliTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.s = harness.STACK
+        cls.s = harness.stack()
 
     def test_01_bootstrap_made_the_admin_credentials(self):
         self.assertIn("fingerprint", self.s.bootstrap_output)
@@ -100,13 +99,154 @@ class CliTests(unittest.TestCase):
         )
         self.assertNotEqual(r.returncode, 0)
 
-    def test_11_the_audit_log_verifies_and_detects_tampering(self):
+    def test_11_providers_are_validated_stored_and_kept_out_of_the_log(self):
+        self.s.ensure_role("read-only")
+        admin = self.s.admin.admin
+        out = admin(
+            "account-add",
+            "--role", "read-only",
+            "--provider", "email=lena-canary-3b7f@example.com",
+        ).stdout
+        match = re.search(r"account (\d+)", out)
+        if match is None:
+            self.fail(f"no account id in {out!r}")
+        account = match.group(1)
+
+        # one of the same kind replaces, a new kind is added
+        admin("account-providers-add", "--id", account,
+              "--provider", "ntfy=lena-topic-canary-3b7f")
+        admin("account-providers-add", "--id", account,
+              "--provider", "email=lena2-canary-3b7f@example.com")
+        admin("account-providers-remove", "--id", account, "--kind", "ntfy")
+
+        # refused by the client before anything is sent, and the value is not
+        # echoed back
+        for bad in ("sms=555", "email=not-an-address", "ntfy=../x", "plain"):
+            r = admin("account-providers-add", "--id", account, "--provider", bad, check=False)
+            self.assertNotEqual(r.returncode, 0, bad)
+        r = admin("account-add", "--role", "read-only", "--provider", "email=nope", check=False)
+        self.assertNotEqual(r.returncode, 0)
+
+        # the audit log says which kinds, never where they lead
+        log = self.s.authd_audit.read_text()
+        self.assertIn("Account.AddProviders", log)
+        self.assertIn("Account.RemoveProviders", log)
+        self.assertNotIn("canary-3b7f", log)
+
+    def test_12_accounts_can_be_listed_without_remembering_their_ids(self):
+        self.s.ensure_role("read-only")
+        out = self.s.admin.admin(
+            "account-add",
+            "--role", "read-only",
+            "--provider", "email=lister-canary-9c2e@example.com",
+            "--provider", "ntfy=lister-topic-canary-9c2e",
+        ).stdout
+        match = re.search(r"account (\d+)", out)
+        if match is None:
+            self.fail(f"no account id in {out!r}")
+        account = match.group(1)
+
+        listing = self.s.admin.admin("accounts").stdout
+        header, *rows = listing.splitlines()
+        self.assertEqual(header.split(), ["ID", "ROLES", "PROVIDERS"])
+        mine = [row.split() for row in rows if row.split()[0] == account]
+        self.assertEqual(mine, [[account, "read-only", "email,ntfy"]], listing)
+        # every account made so far is there, once
+        ids = [row.split()[0] for row in rows]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertGreater(len(ids), 1)
+        # kinds, never where they lead
+        self.assertNotIn("canary", listing)
+
+    def _account_with(self, *providers: str) -> str:
+        self.s.ensure_role("read-only")
+        args = [x for p in providers for x in ("--provider", p)]
+        out = self.s.admin.admin("account-add", "--role", "read-only", *args).stdout
+        match = re.search(r"account (\d+)", out)
+        if match is None:
+            self.fail(f"no account id in {out!r}")
+        return match.group(1)
+
+    @staticmethod
+    def _invite_in(message: dict) -> str:
+        match = re.search(r"ash-invite:\S+", message["body"])
+        if match is None:
+            raise AssertionError(f"no invite in {message['body']!r}")
+        return match.group(0)
+
+    def test_13_an_invite_is_delivered_and_the_admin_never_sees_the_token(self):
+        topic = "e2e-topic-d4f1"
+        account = self._account_with(f"ntfy={topic}")
+        sent = self.s.admin.admin(
+            "token", "--account", account, "--role", "read-only", "--deliver", "ntfy"
+        )
+        self.assertIn("invite sent through ntfy", sent.stdout)
+        self.assertNotIn("ash-invite", sent.stdout + sent.stderr)
+
+        message = self.s.fake_ntfy().wait_for(topic)
+        self.assertIn("Root CA fingerprint", message["body"])
+        invite = self._invite_in(message)
+
+        laptop = self.s.client("delivered")
+        enrolled = laptop.run("enrol", "--invite-file", "-", input=invite).stdout
+        self.assertIn("Enrolled", enrolled)
+        # single use, like any invite
+        other = self.s.client("delivered-again")
+        again = other.run("enrol", "--invite-file", "-", input=invite, check=False)
+        self.assertNotEqual(again.returncode, 0, "a used invite must not work twice")
+
+    def test_14_an_invite_that_could_not_be_delivered_is_revoked(self):
+        topic = "fail-topic-77aa"
+        account = self._account_with(f"ntfy={topic}")
+        failed = self.s.admin.admin(
+            "token", "--account", account, "--role", "read-only",
+            "--deliver", "ntfy", check=False,
+        )
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("did not accept", failed.stderr)
+        self.assertNotIn("ash-invite", failed.stdout + failed.stderr)
+
+        # the server did get the message (and answered 500), it must be dead
+        invite = self._invite_in(self.s.fake_ntfy().wait_for(topic))
+        laptop = self.s.client("undelivered")
+        r = laptop.run("enrol", "--invite-file", "-", input=invite, check=False)
+        self.assertNotEqual(r.returncode, 0, "an undelivered invite must not enrol")
+
+    def test_15_the_unhappy_cases_say_what_is_wrong(self):
+        account = self._account_with("ntfy=e2e-topic-9b2c", "email=e2e@example.com")
+
+        def deliver(kind: str):
+            return self.s.admin.admin(
+                "token", "--account", account, "--role", "read-only",
+                "--deliver", kind, check=False,
+            )
+
+        # the account has none
+        r = deliver("slack")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("has no slack provider", r.stderr)
+        # it has one, but ash-notify has no courier for it (not enabled)
+        r = deliver("email")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not enabled", r.stderr)
+        # not a provider at all: refused by the client
+        r = deliver("sms")
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_16_the_audit_logs_verify_and_detects_tampering(self):
         log = self.s.authd_audit
         self.assertTrue(log.exists(), log)
-        ok = subprocess.run(
-            [find_bin("ash-audit"), "verify", str(log)], text=True, capture_output=True
-        )
-        self.assertEqual(ok.returncode, 0, ok.stderr)
+        ok = verify_audit(log)
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        # the notifier has a chain of its own, and keeps the secrets out of it
+        notify = self.s.notify_audit
+        ok = verify_audit(notify)
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        text = notify.read_text()
+        self.assertIn("notify.send", text)
+        for secret in ("ash-invite", "e2e-topic-d4f1", "fail-topic-77aa", "e2e@example.com"):
+            self.assertNotIn(secret, text)
+            self.assertNotIn(secret, log.read_text())
         events = [
             json.loads(line) for line in log.read_text().splitlines() if line.strip()
         ]
@@ -118,11 +258,7 @@ class CliTests(unittest.TestCase):
             text = copy.read_text()
             self.assertIn("authd.start", text)
             copy.write_text(text.replace("authd.start", "authd.stopp", 1))
-            bad = subprocess.run(
-                [find_bin("ash-audit"), "verify", str(copy)],
-                text=True,
-                capture_output=True,
-            )
+            bad = verify_audit(copy)
         self.assertNotEqual(bad.returncode, 0, "an edited record must be detected")
 
 

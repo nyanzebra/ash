@@ -4,7 +4,6 @@ use std::{
 };
 
 use api::{privileged::Open, term::Size};
-use audit::{Audit, Outcome};
 use log::{error, info, warn};
 use pty_process::OwnedWritePty;
 use tokio::{
@@ -41,11 +40,26 @@ const DRAIN: Duration = Duration::from_secs(1);
 /// How long to wait for the exit status once the terminal has closed.
 const EXIT_WAIT: Duration = Duration::from_secs(2);
 
+/// A session event of `$id`, see `audit_log::audit!`. Evaluates to whether the
+/// audit log is still healthy.
+macro_rules! audit_session {
+    ($id:expr, $kind:ident, $result:ident, $method:literal $(, $key:ident = $value:expr)*) => {
+        audit_log::audit!(
+            $kind,
+            $result,
+            principal = format!("account:{}", $id.account_id),
+            method = $method;
+            role = $id.role.to_string(),
+            session = $id.session_id.to_string()
+            $(, $key = $value)*
+        )
+    };
+}
+
 /// What a session needs from the outside.
 pub(crate) struct Context {
     pub(crate) authd: Authd,
     pub(crate) priv_ash: AshPriv,
-    pub(crate) audit: Audit,
     /// How often authd is asked whether the certificate is still good.
     pub(crate) recheck: Duration,
     /// How long a session survives authd being unreachable.
@@ -104,27 +118,6 @@ async fn serve(stream: TcpStream, acceptor: TlsAcceptor, ctx: &Context) -> Resul
         .ok_or(Error::NoClientCertificate)?;
     let identity = identity::from_chain(chain)?;
     session(stream, identity, ctx).await
-}
-
-fn record(
-    ctx: &Context,
-    event: &str,
-    outcome: Outcome,
-    id: &Identity,
-    extra: &[(&str, String)],
-) -> Result<()> {
-    let mut detail = vec![
-        ("role", id.role.to_string()),
-        ("session", id.session_id.to_string()),
-    ];
-    detail.extend(extra.iter().map(|(k, v)| (*k, v.clone())));
-    ctx.audit.record(
-        event,
-        outcome,
-        &format!("account:{}", id.account_id),
-        audit::detail(detail),
-    )?;
-    Ok(())
 }
 
 /// Why the relay stopped, which decides what the client is told.
@@ -374,16 +367,17 @@ where
         } = self;
         let id = &connection.id;
 
-        // Nothing happens before this is on record.
-        record(connection.ctx, "session.open", Outcome::Attempt, id, &[])?;
+        // Nothing happens before this is on record, and nothing happens if it
+        // can not be.
+        audit_session!(id, ConnectionEstablished, NotApplicable, "session.open")?;
 
         if let Err(denial) = connection.check().await {
-            let _ = record(
-                connection.ctx,
-                "session.open",
-                Outcome::Denied,
+            let _ = audit_session!(
                 id,
-                &[("reason", denial.to_string())],
+                AuthenticationAttempt,
+                Denied,
+                "session.open",
+                reason = denial.to_string()
             );
             return Err(connection.refuse(denial.to_string(), denial.into()).await);
         }
@@ -397,12 +391,12 @@ where
         let (master, lease) = match connection.ctx.priv_ash.open(open).await {
             Ok(opened) => opened,
             Err(err) => {
-                let _ = record(
-                    connection.ctx,
-                    "session.open",
-                    Outcome::Error,
+                let _ = audit_session!(
                     id,
-                    &[("reason", err.to_string())],
+                    ConnectionEstablished,
+                    Failure,
+                    "session.open",
+                    reason = err.to_string()
                 );
                 let shown = match &err {
                     OpenError::Refused(refusal) => refusal.to_string(),
@@ -412,12 +406,13 @@ where
             }
         };
         let pty = pty::adopt(master)?;
-        record(
-            connection.ctx,
-            "session.open",
-            Outcome::Ok,
+
+        audit_session!(
             id,
-            &[("pid", lease.pid().to_string())],
+            ConnectionEstablished,
+            Success,
+            "session.open",
+            pid = lease.pid().to_string()
         )?;
         info!(
             "account '{}' in role '{}': session '{}' open",
@@ -459,7 +454,8 @@ where
             .unwrap_or_default();
 
         // Each direction is its own task so that a full terminal does not hold
-        // up the output, and neither is ever cancelled half way through a frame.
+        // up the output, and neither is ever cancelled half way through a
+        // frame.
         let (pty_out, pty_in) = pty.into_split();
         let (mode, mode_rx) = watch::channel(Mode::Run);
         let mut output = tokio::spawn(output(pty_out, writer, mode_rx));
@@ -477,7 +473,8 @@ where
             _ = sleep(remaining) => Why::Expired,
         };
 
-        // The shell has exited: let its last output through. Anything else, stop.
+        // The shell has exited: let its last output through. Anything else,
+        // stop.
         let _ = mode.send(match why {
             Why::Exited(_) => Mode::Drain,
             _ => Mode::Stop,
@@ -504,10 +501,16 @@ where
             let _ = out.writer.shutdown().await;
         }
 
-        // Dropping the lease at the end of this function makes ash-priv kill and
-        // remove the session.
+        // Dropping the lease at the end of this function makes ash-priv kill
+        // and remove the session.
         warn!("session '{}' ended: {reason}", id.session_id);
-        let _ = record(ctx, "session.end", Outcome::Ok, &id, &[("reason", reason)]);
+        let _ = audit_session!(
+            id,
+            ConnectionClosed,
+            Success,
+            "session.end",
+            reason = reason.to_string()
+        );
         Ok(())
     }
 }
@@ -547,7 +550,17 @@ mod tests {
 
     use super::*;
 
+    /// The audit log is process-wide. A test that breaks it holds this
+    /// exclusively, all the others share it.
+    static HEALTH: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+    enum Hold {
+        Shared(#[allow(dead_code)] std::sync::RwLockReadGuard<'static, ()>),
+        Exclusive(#[allow(dead_code)] std::sync::RwLockWriteGuard<'static, ()>),
+    }
+
     struct Fakes {
+        _hold: Hold,
         _dir: tempfile::TempDir,
         ctx: Context,
         live: Arc<AtomicBool>,
@@ -683,6 +696,12 @@ mod tests {
     }
 
     fn fakes_with(live: bool, exit: Option<i32>) -> Fakes {
+        audit_log::init(&Default::default()).unwrap();
+        let hold = Hold::Shared(HEALTH.read().unwrap_or_else(|e| e.into_inner()));
+        fakes_holding(live, exit, hold)
+    }
+
+    fn fakes_holding(live: bool, exit: Option<i32>, hold: Hold) -> Fakes {
         let dir = tempfile::tempdir().unwrap();
         let live = Arc::new(AtomicBool::new(live));
         let (opens, closed) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -696,11 +715,11 @@ mod tests {
         let ctx = Context {
             authd: Authd::new(dir.path().join("authd.sock")),
             priv_ash: AshPriv::new(dir.path().join("priv.sock")),
-            audit: Audit::open(dir.path().join("audit.jsonl"), "ashd").unwrap(),
             recheck: Duration::from_millis(50),
             grace: Duration::from_millis(200),
         };
         Fakes {
+            _hold: hold,
             _dir: dir,
             ctx,
             live,
@@ -709,10 +728,8 @@ mod tests {
         }
     }
 
-    fn log(f: &Fakes) -> String {
-        let path = f._dir.path().join("audit.jsonl");
-        audit::verify(&path).expect("audit chain verifies");
-        std::fs::read_to_string(path).unwrap()
+    fn log(_: &Fakes) -> String {
+        audit_log::read_for_tests()
     }
 
     use api::term::{Client, Server, read, write};
@@ -800,9 +817,9 @@ mod tests {
             "the lease must be released"
         );
         let log = log(&f);
-        assert!(log.contains(r#""event":"session.open","outcome":"attempt""#));
-        assert!(log.contains(r#""outcome":"ok""#));
-        assert!(log.contains(r#""event":"session.end""#));
+        assert!(log.contains(r#""method":"session.open","result":"not_applicable""#));
+        assert!(log.contains(r#""result":"success""#));
+        assert!(log.contains(r#""method":"session.end""#));
     }
 
     #[tokio::test]
@@ -820,7 +837,33 @@ mod tests {
             Some(Server::Error("certificate revoked".to_owned()))
         );
         assert_eq!(f.opens.load(Ordering::SeqCst), 0);
-        assert!(log(&f).contains(r#""outcome":"denied""#));
+        assert!(log(&f).contains(r#""result":"denied""#));
+    }
+
+    /// Restores the health of the audit log when the test ends.
+    struct Broken;
+
+    impl Drop for Broken {
+        fn drop(&mut self) {
+            audit_log::HEALTHY.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn no_session_opens_when_the_audit_log_is_broken() {
+        audit_log::init(&Default::default()).unwrap();
+        let hold = Hold::Exclusive(HEALTH.write().unwrap_or_else(|e| e.into_inner()));
+        let f = fakes_holding(true, None, hold);
+        let _broken = Broken;
+        audit_log::HEALTHY.store(false, Ordering::SeqCst);
+
+        let (mut client, server) = tokio::io::duplex(1024);
+        hello(&mut client).await;
+        let err = session(server, identity(Duration::from_secs(60)), &f.ctx)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("audit"), "{err}");
+        assert_eq!(f.opens.load(Ordering::SeqCst), 0, "nothing was opened");
     }
 
     #[tokio::test]

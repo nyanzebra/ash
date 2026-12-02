@@ -91,7 +91,7 @@ pub enum Error {
     Survivors(u32),
 
     #[error("audit: {0}")]
-    Audit(#[from] audit::Error),
+    Audit(#[from] audit_log::Error),
 
     #[error("cgroup: {0}")]
     Cgroup(#[from] cgroups::Error),

@@ -83,6 +83,18 @@ pub(crate) enum Error {
     #[error("Invalid role: '{0}'")]
     InvalidRole(api::Role),
 
+    #[error("{0}")]
+    InvalidProvider(#[from] api::provider::InvalidProvider),
+
+    #[error("the account has no {0} provider")]
+    NoProvider(api::provider::Kind),
+
+    #[error("delivering invites is not set up (authd needs --public-authd)")]
+    DeliveryNotConfigured,
+
+    #[error("{0}")]
+    Notify(#[from] crate::notify::NotifyError),
+
     #[error("Invalid certificate request: key must be ECDSA P-256")]
     CsrKey,
 

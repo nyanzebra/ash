@@ -1,4 +1,4 @@
-use std::{os::fd::AsFd as _, path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, os::fd::AsFd as _, path::PathBuf, sync::Arc, time::Duration};
 
 use access_control::{Permission, config::Rule, set_perms};
 use api::{
@@ -7,7 +7,7 @@ use api::{
     session::SessionId,
     term::Size,
 };
-use audit::{Audit, Outcome};
+use audit_log::AuditResult;
 use cgroups::interface::v2::Cgroup;
 use log::{error, info, warn};
 use tokio::{net::UnixListener, sync::Mutex};
@@ -61,7 +61,6 @@ type Channel = ipc::Channel<Response, Request>;
 pub struct Server {
     config: Config,
     filters: Mutex<Filters>,
-    audit: Audit,
 }
 
 /// What stays alive for as long as a session runs, and is undone when it
@@ -150,11 +149,10 @@ pub fn validate(open: Open) -> Result<Validated> {
 }
 
 impl Server {
-    pub fn new(config: Config, filters: Filters, audit: Audit) -> Arc<Self> {
+    pub fn new(config: Config, filters: Filters) -> Arc<Self> {
         Arc::new(Self {
             config,
             filters: Mutex::new(filters),
-            audit,
         })
     }
 
@@ -214,12 +212,6 @@ impl Server {
         }
     }
 
-    fn audit(&self, outcome: Outcome, detail: Vec<(&str, String)>) -> Result<()> {
-        self.audit
-            .record("session.open", outcome, "ashd", audit::detail(detail))?;
-        Ok(())
-    }
-
     async fn open(self: Arc<Self>, open: Open, channel: &mut Channel) -> Result<()> {
         let v = validate(open)?;
         let who = vec![
@@ -228,21 +220,39 @@ impl Server {
             ("session", v.session.to_string()),
         ];
         // Nothing is created before this is on record.
-        self.audit(Outcome::Attempt, who.clone())?;
+        audit(
+            Kind::Open,
+            "session.open",
+            "ashd",
+            AuditResult::NotApplicable,
+            who.clone(),
+        )?;
 
         match self.clone().start(&v).await {
             Ok((spawned, confinement, user)) => {
                 let mut detail = who;
                 detail.push(("user", user));
                 detail.push(("pid", spawned.pid.to_string()));
-                self.audit(Outcome::Ok, detail)?;
+                audit(
+                    Kind::Open,
+                    "session.open",
+                    "ashd",
+                    AuditResult::Success,
+                    detail,
+                )?;
                 self.run(channel, spawned, confinement, &v).await;
                 Ok(())
             }
             Err(err) => {
                 let mut detail = who;
                 detail.push(("reason", err.to_string()));
-                let _ = self.audit(Outcome::Error, detail);
+                let _ = audit(
+                    Kind::Open,
+                    "session.open",
+                    "ashd",
+                    AuditResult::Failure,
+                    detail,
+                );
                 Err(err)
             }
         }
@@ -250,13 +260,16 @@ impl Server {
 
     async fn remove(self: Arc<Self>, channel: &mut Channel, what: Removal) -> Result<()> {
         let (event, detail) = what.validate()?;
-        let record = |outcome, extra: Vec<(&str, String)>| {
-            let detail = detail.iter().cloned().chain(extra);
-            self.audit
-                .record(event, outcome, "authd", audit::detail(detail))?;
-            Ok::<_, Error>(())
+        let record = |result, extra: Vec<(&str, String)>| {
+            audit(
+                Kind::Remove,
+                event,
+                "authd",
+                result,
+                detail.iter().cloned().chain(extra),
+            )
         };
-        record(Outcome::Attempt, vec![])?;
+        record(AuditResult::NotApplicable, vec![])?;
 
         let policy = self.config.policy.clone();
         let done = tokio::task::spawn_blocking(move || -> Result<Vec<UnixUser>> {
@@ -274,12 +287,12 @@ impl Server {
         match done {
             Ok(users) => {
                 let names: Vec<_> = users.iter().map(ToString::to_string).collect();
-                record(Outcome::Ok, vec![("users", names.join(","))])?;
+                record(AuditResult::Success, vec![("users", names.join(","))])?;
                 let _ = channel.send(&Response::Removed { users }, None).await;
                 Ok(())
             }
             Err(err) => {
-                let _ = record(Outcome::Error, vec![("reason", err.to_string())]);
+                let _ = record(AuditResult::Failure, vec![("reason", err.to_string())]);
                 Err(err)
             }
         }
@@ -301,11 +314,12 @@ impl Server {
                 Ok(Ok(users)) => {
                     for user in users {
                         info!("purged {user}");
-                        let _ = self.audit.record(
+                        let _ = audit(
+                            Kind::Admin,
                             "user.purge",
-                            Outcome::Ok,
                             "ash-priv",
-                            audit::detail([("user", user)]),
+                            AuditResult::Success,
+                            [("user", user)],
                         );
                     }
                 }
@@ -394,19 +408,59 @@ impl Server {
         // Kill whatever is left, then undo the confinement.
         let _ = spawned.child.start_kill();
         drop(confinement);
-        let _ = self.audit.record(
+        let _ = audit(
+            Kind::Close,
             "session.close",
-            Outcome::Ok,
             "ashd",
-            audit::detail([
+            AuditResult::Success,
+            [
                 ("session", v.session.to_string()),
                 (
                     "status",
                     status.map_or("lease dropped".to_owned(), |s| s.to_string()),
                 ),
-            ]),
+            ],
         );
     }
+}
+
+/// What an audit record is about.
+#[derive(Clone, Copy)]
+enum Kind {
+    Open,
+    Close,
+    Remove,
+    Admin,
+}
+
+/// Writes one audit record, and fails if the audit log is, or has become,
+/// unhealthy. An action that is about to happen and has no result yet is
+/// [`AuditResult::NotApplicable`]. `detail` holds identifiers, never secrets.
+fn audit<'a>(
+    kind: Kind,
+    method: &str,
+    principal: &str,
+    result: AuditResult,
+    detail: impl IntoIterator<Item = (&'a str, String)>,
+) -> Result<()> {
+    let params = serde_json::json!(detail.into_iter().collect::<BTreeMap<_, _>>());
+    macro_rules! emit {
+        ($event:ident) => {
+            audit_log::audit!(
+                $event,
+                result,
+                principal = principal,
+                method = method,
+                params = params
+            )
+        };
+    }
+    Ok(match kind {
+        Kind::Open => emit!(ConnectionEstablished),
+        Kind::Close => emit!(ConnectionClosed),
+        Kind::Remove => emit!(ConfigurationChange),
+        Kind::Admin => emit!(AdminAction),
+    }?)
 }
 
 /// Applies the role's ACL rules. A rule that is invalid or fails is an

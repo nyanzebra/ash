@@ -60,6 +60,10 @@ flowchart TD
             Spawn["cgroup, eBPF, setuid, exec"]
         end
 
+        subgraph Notify["ash-notify, unprivileged, network, no CA keys"]
+            NotifyApi["deliver an invite through a provider"]
+        end
+
         RoleFiles[("/etc/ash/roles, root-owned")]
         Audit[("audit log, append-only")]
 
@@ -72,6 +76,8 @@ flowchart TD
     end
 
     Client -->|"TLS, token and CSR"| AuthTls
+    Logic -->|"invite, unix socket"| NotifyApi
+    NotifyApi -->|"HTTPS"| ProviderSvc["ntfy, email, Slack, Discord"]
     AdminCli -->|"mTLS with admin cert"| AuthTls
     AdminCli -.->|"local root, SO_PEERCRED"| AuthSock
     Client -->|"mTLS with session cert"| SessionPort
@@ -223,7 +229,7 @@ sequenceDiagram
     participant C as ash client
     participant A as authd TLS listener
 
-    Admin->>A: mTLS with admin cert: Account.Add (handle, email, roles)
+    Admin->>A: mTLS with admin cert: Account.Add (roles, providers)
     A->>A: validate admin cert, create account, create role CA if missing
     A-->>Admin: account id
 
@@ -382,7 +388,7 @@ cert_ttl = "8h"            # optional, capped at 24h
 
 **Unix identity** ✅ (one user per account and role)
 
-- **Account handle** 🔶: supplied by the admin, lowercase `[a-z][a-z0-9_]{0,15}`, unique, **immutable**, reserved names rejected. Email is contact info only.
+- **Account identity** 🔶: the `AccountId` that `authd` generates is the only identity of an account; there is no handle or email key (A-27, dropped). An account has **providers** (email, ntfy, Slack, Discord, at most one per kind) that say how a token reaches the person (T-05).
 - **Username** 🔶: opaque, `ash-<12 hex of account-role id>`, with `handle / role` in the GECOS field. The mapping lives in the database and is never parsed from the name.
 - Each user gets a private primary group plus the role group. Password locked, no SSH access.
 - **UID range** 🔶: a dedicated configurable range (for example 500000–599999) that does not overlap `UID_MIN/UID_MAX` or subuid ranges, checked at install. `ash-priv` **refuses to create or modify any user outside this range** or without its marker.
@@ -448,26 +454,26 @@ A **session** (a live connection in `ashd`) ends when its shell exits, the clien
 | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | authd    | Admin and account created/removed, role added/removed/changed, token generated/redeemed/failed/expired, cert issued/revoked/superseded, admin invited/enrolled/revoked, local-root break-glass use, authz denials |
 | ashd     | Connection accepted/denied (with reason), session started/ended (with reason: exit, disconnect, revoked, expired), revocation kills, authd outages and grace expiry                                               |
-| ash-priv | User/group created/locked/purged, ACLs applied, cgroup and filter attach, spawn requests (and rejections)                                                                                                         |
+| ash-priv | Session open (attempt and result) and close, account/role/account-role removal (attempt and result), user purge. Planned: user/group create, ACLs applied, cgroup and filter attach |
 | eBPF     | Syscall events (log-only, separate high-volume stream) and network policy blocks                                                                                                                                  |
 
 **Never logged**: tokens, private keys, PTY contents. 🔶
 
-**Record format** 🔶: one JSON object per line (JSONL), with:
-`ts`, `seq`, `source`, `event`, `outcome`, `actor` (admin id, account id, or `root`), `role`, `cert_serial`, `session_id`, `peer_addr`, `reason`, `correlation_id`, `prev_hash`.
+**Record format** 🔶: one JSON object per line (JSONL), written by the `ash-log` crate through the `log/` crate (`audit-log`): `timestamp`, `event_type` (`authentication_attempt`, `authorization_check`, `configuration_change`, `admin_action`, `connection_established`, `connection_closed`, `method_invocation`), `principal` (admin id, `account:<id>`, `local` or `anonymous@<ip>`), `method` (the event name), `result` (`success`, `failure`, `denied`, `not_applicable` for an attempt that has no result yet), `params` (identifiers only), `metadata` (`writer`, `chain_index`, `mac`), `provenance`.
 
 **Integrity** 🔶
 
-- Each record includes a hash of the previous record, so deletion or editing is detectable.
-- Files are append-only (`O_APPEND`, `chattr +a`) in a directory the daemons can write but not truncate.
-- Optional forwarding to journald/syslog for off-host copies.
-- Layout: `/var/log/ash/audit/{authd,ashd,priv}.jsonl` and `syscalls.jsonl`.
+- Each record carries `mac = HMAC-SHA256(key, prev_mac || record)` and a `chain_index`, so editing, deleting or reordering is detectable with `ash-log-verify` (the key is per daemon, in `/etc/credstore/`, loaded with `LoadCredential=`). Several threads write one chain, so records can reach the file out of order: verify with `--unordered`.
+- A truncated tail is not detectable from the file alone: keep the last `chain_index` elsewhere (`--expect-count`) or ship the logs off the host.
+- Files are opened append-only (`O_APPEND`) in a directory only the daemon can write. `chattr +a` is not done (L-01).
+- The daemons' stderr (the same events) goes to the journal as a convenience copy; off-host shipping of the files is open (D-11).
+- Layout: one file per daemon, `/var/log/ash-auth/audit.jsonl`, `/var/log/ash/audit.jsonl` and `/var/log/ash-priv/audit.jsonl`; `syscalls.jsonl` is planned (L-04).
 
 ```mermaid
 flowchart LR
-    Authd["authd"] --> AuthLog["authd.jsonl"]
-    Ashd["ashd"] --> AshdLog["ashd.jsonl"]
-    Priv["ash-priv"] --> PrivLog["priv.jsonl"]
+    Authd["authd"] --> AuthLog["ash-auth/audit.jsonl"]
+    Ashd["ashd"] --> AshdLog["ash/audit.jsonl"]
+    Priv["ash-priv"] --> PrivLog["ash-priv/audit.jsonl"]
     Ebpf["eBPF syscall events"] --> SysLog["syscalls.jsonl"]
     AuthLog --> Fwd["optional forwarder: journald or syslog"]
     AshdLog --> Fwd
@@ -485,10 +491,13 @@ flowchart LR
         AshdUnit["ashd.service: unprivileged, no capabilities"]
         PrivUnit["ash-priv.service: root, bounded capabilities"]
         AuthdUnit["ash-authd.service"]
+        NotifyUnit["ash-notify.service: unprivileged, network, no CA keys"]
     end
 
     AshdUnit -->|"authd.sock"| AuthdUnit
     AshdUnit -->|"priv.sock"| PrivUnit
+    AuthdUnit -->|"notify.sock"| NotifyUnit
+    NotifyUnit --> Providers["HTTPS: ntfy (email, Slack, Discord to come)"]
     AuthdUnit --> State["/var/lib/ash-auth: fjall db, CA keys"]
     AuthdUnit --> Certs["/etc/ash-auth: public certs, admin bootstrap"]
     PrivUnit --> Roles["/etc/ash/roles"]
@@ -503,6 +512,7 @@ flowchart LR
 
 - Installed via the `daemon` crate from each `daemon.toml`.
 - authd holds CA private keys. `ashd` never sees them.
+- **`ash-notify`** delivers invites. It has the network access and the provider secrets and **no CA keys**; `authd` has the CA keys and never goes online, it hands an invite to `ash-notify` over a Unix socket (peer uid checked) and revokes the token if it could not be delivered. Only the providers in `/etc/ash-notify/config.toml` are enabled. The invite is a bearer secret: it is held for one request, never logged, and never part of an error; the audit logs hold the provider kind and a hash of the recipient.
 - `ash-priv` capability bounding set: only what is needed (`CAP_SETUID`, `CAP_SETGID`, `CAP_CHOWN`, `CAP_DAC_OVERRIDE`, `CAP_SYS_ADMIN`, `CAP_BPF`, `CAP_PERFMON`, to be minimised during implementation).
 - The current unit file's `IPAddressDeny`, `NoNewPrivileges` and `User=ash` settings must be redesigned per component.
 
@@ -519,11 +529,11 @@ flowchart LR
 | Tokens                                       | `auth/src/tokens.rs`, `ratelimit.rs`        | Done: SHA-256 only, 10 min, single use, burned after issue, rate limit per source IP. Role certs capped at 24 h, admin certs 90 days.                                  |
 | `ashd` as an unprivileged relay              | `server/`                                   | Done: one mTLS listener, claims from the cert, authd check on connect and every 30 s, 5 min outage grace, expiry timer, audit log, async PTY relay.                    |
 | `ash-priv` helper                            | `ash-priv/`, messages in `api::privileged`, frames and fd passing in `ipc/` | Runs as root in the e2e suite. One connection per session, the connection is the lease. Frames are `broto` messages with a `u16` length, the PTY master travels as `SCM_RIGHTS` (`rustix`, no `unsafe`). |
-| Per-account-role Unix users                  | `ash-priv/src/{names,users}.rs`             | Written. `ash-<12 hex>`, uid range enforced, existing users only touched if the GECOS label matches. Removal: authd tells `ash-priv` (own socket, own peer uid) after an account/role/account-role removal; users are locked and killed, the home is kept 30 days and purged by an hourly task (written, untested as root, P-04, P-06).                     |
+| Per-account-role Unix users                  | `ash-priv/src/{names,users}.rs`             | Done. `ash-<12 hex>`, uid range enforced, existing users only touched if the GECOS label matches. Removal: authd tells `ash-priv` (own socket, own peer uid) after an account/role/account-role removal; users are locked and killed, the home is kept 30 days and purged by an hourly task. Run as root in the e2e suite (P-04, P-06).                     |
 | Role-level ACL provisioning                  | `access-control`, `ash-priv`                | Idempotent (replace per user/group). Applied on every open, not once per role (S-08). `Deny` grants an empty set because POSIX ACLs have no deny entries.              |
-| Network policy                               | `ebpf`, `ash-priv/src/filters.rs`           | Blacklist (default) and whitelist modes, deny wins, exact IPs only (no CIDR). Written and compiles, **never loaded into a kernel** (X-14, P-12). Packets with no ports are matched as port 0.                                                                                                                |
+| Network policy                               | `ebpf`, `ash-priv/src/filters.rs`           | Blacklist (default) and whitelist modes, deny wins, exact IPs only (no CIDR). Run in a kernel by the e2e suite (X-14); CIDR is open. Packets with no ports are matched as port 0.                                                                                                                |
 | Syscall logging                              | none                                        | Open (X-10, S-33).                                                                                                                                                     |
-| Audit log                                    | `audit/`                                    | Done for authd, ashd and ash-priv: hash chained, verified at start, fails closed. In-process size rotation keeps one chain, `ash-audit verify` checks it. `chattr +a` is open (L-05, L-06).                                      |
+| Audit log                                    | `log/` (`audit-log`, on `ash-log`)          | Done for authd, ashd and ash-priv: HMAC chained, resumed at start, fails closed (`audit!(..)?`). `log` output of every dependency goes through the same logger. In-process size rotation, `ash-log-verify --unordered` checks it. `chattr +a` is open (L-05, L-06).                                      |
 | Revocation + expiry enforcement              | `server/src/{authd,watch,session}.rs`       | Polling (30 s) instead of a push stream. A revocation ends the session at the next check.                                                                              |
 | Terminal protocol                            | `api/src/term.rs`, `server/src/session.rs`, `client/src/connect.rs` | Done and tested with in-memory streams: Hello/Ready, Data, Resize, Exit/Error, exit status propagated, clean refusals. Not yet run over a real TLS connection with a real `ash-priv`. |
 | Client enrolment and cert storage            | `client/`                                   | Done: `ash enrol`, `ash connect`, `ash admin ...`; profiles under `~/.config/ash/`.                                                                                    |
@@ -536,7 +546,7 @@ flowchart LR
 - Audit logs live **per daemon** so each daemon owns its file: `/var/log/ash-auth/audit.jsonl`, `/var/log/ash/audit.jsonl`, `/var/log/ash-priv/audit.jsonl`, not one shared directory.
 - The role file is `/etc/ash/roles/<role>.toml` and is only trusted when owned by root and not writable by group or others. See `docs/role.example.toml`.
 - `Session.Get` returns an empty list (not an error) for an account without certificates.
-- Mutating requests are written to the audit log **before** they run (outcome `attempt`) and again with the result.
+- Mutating requests are written to the audit log **before** they run (result `not_applicable`) and again with the result.
 - authd to `ash-priv` removals are best effort: certificates are revoked first, so a failed notification leaves an unreachable user, and is audited (`privilege.deprovision`). There is no retry yet.
 - Terminal framing (D-01..D-03) is done, see 5.1. Remote commands without a PTY (`ash host -- cmd`) and port forwarding are still open (D-04, D-05).
 
@@ -548,6 +558,6 @@ Everything else is decided (✅ or 🔶 above). Remaining:
 
 1. **Object to any 🔶 item?** _Silence = accepted._
 2. ✅ `ash-priv` is a separate crate (implemented that way).
-3. **Audit rotation** is not implemented. Recommendation unchanged: in-process, size based, with the last hash carried into the new file.
-4. **First run on a real host.** `ash-priv` (users, cgroups, eBPF, ACLs) has only been tested for its pure parts and the PTY plumbing. It needs a run as root before it is trusted.
+3. **Audit rotation** is done in-process, size based, and the chain continues across files and restarts (L-05).
+4. **First run on a real host.** `ash-priv` (users, cgroups, eBPF, ACLs) runs as root in the e2e suite on one kernel (P-12); a run on a real host is still pending (`docs/FIRST_RUN.md`).
 5. 🔶 Framing protocol: resize and exit status are done (5.1); exec and forwarding are tracked as D-04, D-05.

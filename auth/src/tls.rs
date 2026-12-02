@@ -85,17 +85,17 @@ mod tests {
         .await
         .unwrap();
 
+        audit_log::init(&Default::default()).unwrap();
         let store = Store::new(dir.path().join("db"), dir.path()).await.unwrap();
         let paths = store.ca_paths().clone();
         let acceptor = acceptor(&paths).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let audit = audit::Audit::open(dir.path().join("audit.jsonl"), "authd").unwrap();
         tokio::spawn(service::serve_tls(
             Arc::new(service::Shared {
                 store: Mutex::new(store),
-                audit,
                 priv_ash: None,
+                delivery: None,
             }),
             listener,
             acceptor,
@@ -150,8 +150,8 @@ mod tests {
         api::Request::Account(account::Request::Add(account::Add {
             correlation_id: CorrelationId::from(1),
             account: Account {
-                email: "bob@example.com".into(),
                 roles: vec![Role::from("ro")],
+                providers: vec![],
             },
         }))
     }

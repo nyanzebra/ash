@@ -27,23 +27,33 @@ import socket
 import ssl
 import struct
 import subprocess
-import sys
 import tempfile
 import termios
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 E2E_DIR = Path(__file__).resolve().parent
 REPO = E2E_DIR.parent
 
-STACK: "Stack | None" = None  # set by run_tests.py
+STACK: Stack | None = None  # set by run_tests.py
+
+
+def stack() -> Stack:
+    """The running stack. Tests use this, not `STACK`, which is `None` until
+    `run_tests.py` has started it."""
+    assert STACK is not None, "the stack is started by run_tests.py"
+    return STACK
+
+# The key of the daemons' audit hash chains (they read it from AUDIT_KEY when
+# there is no systemd credential).
+AUDIT_KEY = "e2e-0123456789abcdef0123456789abcdef"
 
 
 def find_bin(name: str) -> str:
-    if d := os.environ.get("ASH_BIN_DIR"):
-        if (Path(d) / name).exists():
-            return str(Path(d) / name)
+    if (d := os.environ.get("ASH_BIN_DIR")) and (Path(d) / name).exists():
+        return str(Path(d) / name)
     if found := shutil.which(name):
         return found
     for profile in ("release", "debug"):
@@ -62,6 +72,62 @@ def wait_for(pred, timeout: float, what: str, step: float = 0.1):
         if time.monotonic() > deadline:
             raise TimeoutError(f"timed out after {timeout}s waiting for {what}")
         time.sleep(step)
+
+
+def verify_audit(path):
+    """Runs `ash-log-verify` on an audit log. Unordered: the daemons are
+    multi-threaded, so entries do not always reach the file in chain order."""
+    with open(path) as log:
+        return subprocess.run(
+            [find_bin("ash-log-verify"), "--key-env", "AUDIT_KEY", "--unordered"],
+            stdin=log,
+            check=False,
+            text=True,
+            capture_output=True,
+            env={**os.environ, "AUDIT_KEY": AUDIT_KEY},
+        )
+
+
+class FakeNtfy:
+    """A ntfy server that keeps what it is sent. A topic that starts with
+    `fail-` gets a 500, so the delivery fails after the message was seen."""
+
+    def __init__(self) -> None:
+        import http.server
+        import threading
+
+        self.messages: list[dict] = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("content-length", 0))
+                body = self.rfile.read(length).decode()
+                topic = self.path.strip("/")
+                outer.messages.append(
+                    {"topic": topic, "headers": dict(self.headers), "body": body}
+                )
+                self.send_response(500 if topic.startswith("fail-") else 200)
+                self.send_header("content-length", "0")
+                self.end_headers()
+
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+        self._httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._httpd.server_address[1]}"
+        threading.Thread(target=self._httpd.serve_forever, daemon=True).start()
+
+    def wait_for(self, topic: str, timeout: float = 15.0) -> dict:
+        return wait_for(
+            lambda: next((m for m in self.messages if m["topic"] == topic), None),
+            timeout,
+            f"a message to {topic}",
+        )
+
+    def stop(self) -> None:
+        self._httpd.shutdown()
+        self._httpd.server_close()
 
 
 def audit_events(path) -> list[dict]:
@@ -87,7 +153,7 @@ def tcp_open(port: int, host: str = "127.0.0.1") -> bool:
 
 
 def sh(*argv: str, check: bool = True, **kw) -> subprocess.CompletedProcess:
-    proc = subprocess.run(list(argv), text=True, capture_output=True, **kw)
+    proc = subprocess.run(list(argv), check=False, text=True, capture_output=True, **kw)
     if check and proc.returncode != 0:
         raise RuntimeError(
             f"{' '.join(argv)} failed ({proc.returncode})\n"
@@ -120,7 +186,7 @@ class Shell:
                     os.setgid(pw.pw_gid)
                     os.setuid(pw.pw_uid)
                 os.execvpe(argv[0], argv, env)
-            except BaseException:
+            except BaseException:  # noqa: BLE001 - a forked child must never return
                 os._exit(127)
         self.pid, self.fd = pid, fd
 
@@ -146,7 +212,7 @@ class Shell:
 
     def read_until(self, pattern: str, timeout: float = 30.0):
         """Returns (match, text before it) and consumes up to the match."""
-        rx = re.compile(pattern, re.S)
+        rx = re.compile(pattern, re.DOTALL)
         deadline = time.monotonic() + timeout
         while True:
             m = rx.search(self.buf, self._pos)
@@ -248,7 +314,7 @@ class _quiet:
 class Client:
     """One machine's ``ash`` profile: its own XDG_CONFIG_HOME."""
 
-    def __init__(self, stack: "Stack", name: str, user: str | None):
+    def __init__(self, stack: Stack, name: str, user: str | None):
         self.stack, self.name, self.user = stack, name, user
         self.config_home = stack.clients_dir / name
         self.config_home.mkdir(parents=True, exist_ok=True)
@@ -267,12 +333,13 @@ class Client:
         return env
 
     def run(self, *args: str, input: str | None = None, check: bool = True, timeout=60):
-        kw = {}
+        kw: dict[str, Any] = {}
         if self.user:
             pw = pwd.getpwnam(self.user)
-            kw = dict(user=pw.pw_uid, group=pw.pw_gid, extra_groups=[])
+            kw = {"user": pw.pw_uid, "group": pw.pw_gid, "extra_groups": []}
         proc = subprocess.run(
             [find_bin("ash"), *args],
+            check=False,
             input=input,
             text=True,
             capture_output=True,
@@ -307,7 +374,6 @@ class Client:
 class Account:
     handle: str
     id: str
-    email: str
 
 
 def tls_probe(host: str, port: int, ca: str, cert=None, key=None, timeout=10.0):
@@ -319,16 +385,18 @@ def tls_probe(host: str, port: int, ca: str, cert=None, key=None, timeout=10.0):
     if cert:
         ctx.load_cert_chain(cert, key)
     try:
-        with socket.create_connection((host, port), timeout) as raw:
-            with ctx.wrap_socket(raw, server_hostname=host) as tls:
-                tls.settimeout(timeout)
-                data = tls.recv(4096)
-                return ("data", data) if data else ("closed", b"")
+        with (
+            socket.create_connection((host, port), timeout) as raw,
+            ctx.wrap_socket(raw, server_hostname=host) as tls,
+        ):
+            tls.settimeout(timeout)
+            data = tls.recv(4096)
+            return ("data", data) if data else ("closed", b"")
     except ssl.SSLError as err:
         return ("tls-error", str(err))
     except (ConnectionError, BrokenPipeError) as err:
         return ("reset", str(err))
-    except (TimeoutError, socket.timeout):
+    except TimeoutError:
         return ("timeout", "")
 
 
@@ -342,6 +410,7 @@ class Stack:
         self.mode = mode
         self.full = mode == "full"
         self.procs: list[tuple[str, subprocess.Popen]] = []
+        self.ntfy: FakeNtfy | None = None
         self.roles: set[str] = set()
         self._seq = 0
         if self.full:
@@ -362,6 +431,11 @@ class Stack:
         self.creds = self.work / "admin-creds"
         self.admin: Client  # set by start()
 
+    def fake_ntfy(self) -> FakeNtfy:
+        """The ntfy that `ash-notify` delivers to (cli mode only)."""
+        assert self.ntfy is not None, "only the cli stack has a fake ntfy"
+        return self.ntfy
+
     # -- paths
     @property
     def authd_addr(self) -> str:
@@ -379,6 +453,10 @@ class Stack:
             else self.base / "log/authd.jsonl"
         )
 
+    @property
+    def notify_audit(self) -> Path:
+        return self.base / "log/notify.jsonl"
+
     ashd_audit = Path("/var/log/ash/audit.jsonl")
     priv_audit = Path("/var/log/ash-priv/audit.jsonl")
     ca_file = Path("/etc/ash/root.crt")
@@ -390,25 +468,29 @@ class Stack:
     # -- processes
     def spawn(self, name, argv, user=None, groups=()):
         self.logs.mkdir(parents=True, exist_ok=True)
-        log = open(self.logs / f"{name}.log", "ab")
-        kw = {}
+        kw: dict[str, Any] = {}
         if user:
             pw = pwd.getpwnam(user)
-            kw = dict(
-                user=pw.pw_uid,
-                group=pw.pw_gid,
-                extra_groups=[grp.getgrnam(g).gr_gid for g in groups],
+            kw = {
+                "user": pw.pw_uid,
+                "group": pw.pw_gid,
+                "extra_groups": [grp.getgrnam(g).gr_gid for g in groups],
+            }
+        env = {
+            **os.environ,
+            "RUST_LOG": os.environ.get("RUST_LOG", "info"),
+            "AUDIT_KEY": AUDIT_KEY,
+        }
+        with open(self.logs / f"{name}.log", "ab") as log:
+            proc = subprocess.Popen(
+                argv,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                env=env,
+                start_new_session=True,
+                **kw,
             )
-        env = {**os.environ, "RUST_LOG": os.environ.get("RUST_LOG", "info")}
-        proc = subprocess.Popen(
-            argv,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            env=env,
-            start_new_session=True,
-            **kw,
-        )
         self.procs.append((name, proc))
         return proc
 
@@ -507,6 +589,24 @@ class Stack:
                 )
         else:
             self.authd_audit.parent.mkdir(parents=True, exist_ok=True)
+            me = pwd.getpwuid(os.getuid()).pw_name
+            # ash-notify with a ntfy that is only a fake server on this host
+            self.ntfy = FakeNtfy()
+            notify_config = self.base / "notify.toml"
+            notify_config.write_text(f'[ntfy]\nserver = "{self.ntfy.url}"\n')
+            notify_socket = self.base / "notify.sock"
+            self.spawn(
+                "ash-notify",
+                [
+                    find_bin("ash-notify"),
+                    "start",
+                    "--socket", str(notify_socket),
+                    "--config", str(notify_config),
+                    "--authd-user", me,
+                    "--audit-log", str(self.notify_audit),
+                ],
+            )
+            wait_for(notify_socket.exists, 30, "ash-notify to listen")
             self.spawn(
                 "authd",
                 self.authd(
@@ -520,15 +620,24 @@ class Stack:
                     "--priv-socket",
                     str(self.base / "no-priv.sock"),
                     "--server-user",
-                    pwd.getpwuid(os.getuid()).pw_name,
+                    me,
+                    "--notify-socket",
+                    str(notify_socket),
+                    "--public-authd",
+                    self.authd_addr,
+                    "--public-ashd",
+                    self.ashd_addr,
                 ),
             )
             wait_for(lambda: tcp_open(self.authd_port), 30, "authd to listen")
-            assert self.alive("authd"), f"authd exited, see {self.logs}/authd.log"
+            for name in ("ash-notify", "authd"):
+                assert self.alive(name), f"{name} exited, see {self.logs}/{name}.log"
 
     def stop(self) -> None:
-        for name in ("ashd", "ash-priv", "authd"):
+        for name in ("ashd", "ash-priv", "authd", "ash-notify"):
             self.stop_daemon(name)
+        if self.ntfy:
+            self.ntfy.stop()
         if not self.full and not os.environ.get("E2E_KEEP"):
             shutil.rmtree(self.base, ignore_errors=True)
 
@@ -687,13 +796,10 @@ level = "info"
     def make_account(self, handle: str, roles: list[str]) -> Account:
         for role in roles:
             self.ensure_role(role)
-        email = f"{handle}@example.com"
-        out = self.admin.admin(
-            "account-add", "--email", email, "--role", ",".join(roles)
-        ).stdout
+        out = self.admin.admin("account-add", "--role", ",".join(roles)).stdout
         m = re.search(r"account (\d+)", out)
         assert m, f"no account id in {out!r}"
-        return Account(handle, m.group(1), email)
+        return Account(handle, m.group(1))
 
     def invite(self, account: Account, role: str, *extra: str) -> str:
         out = self.admin.admin(
@@ -736,7 +842,9 @@ level = "info"
 
         def cmd(title: str, *argv: str) -> None:
             try:
-                r = subprocess.run(argv, text=True, capture_output=True, timeout=20)
+                r = subprocess.run(
+                    argv, check=False, text=True, capture_output=True, timeout=20
+                )
                 text = (r.stdout + r.stderr).strip()
             except Exception as err:  # noqa: BLE001
                 text = f"({err})"

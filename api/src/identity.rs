@@ -21,8 +21,8 @@ pub const MAX_ROLE_LEN: usize = 24;
 
 impl Role {
     /// Role names are used in file paths, certificate URIs and Unix names, so
-    /// they are restricted to `[a-z][a-z0-9_-]{0,23}`. The limit leaves room for
-    /// a prefix within the 32 character limit of Unix group names.
+    /// they are restricted to `[a-z][a-z0-9_-]{0,23}`. The limit leaves room
+    /// for a prefix within the 32 character limit of Unix group names.
     pub fn is_valid(&self) -> bool {
         let name: &str = self.as_ref();
         let mut chars = name.chars();

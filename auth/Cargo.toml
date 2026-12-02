@@ -5,8 +5,8 @@ edition.workspace = true
 repository.workspace = true
 
 [dependencies]
-api = { path = "../api", features = ["x509"] }
-audit = { path = "../audit" }
+api = { path = "../api", features = ["invite", "x509"] }
+audit-log = { path = "../log" }
 ipc = { path = "../ipc" }
 
 daemon = { workspace = true }
@@ -37,6 +37,7 @@ tokio-util = { workspace = true, features = ["io", "compat"] }
 toml = { workspace = true }
 
 [dev-dependencies]
+audit-log = { path = "../log", features = ["tests"] }
 pem = "4"
 x509-parser = { version = "0.18", features = ["verify-aws"] }
 

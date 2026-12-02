@@ -33,10 +33,11 @@ COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/target \
-    cargo build --release -p authd -p ashd -p ash-priv -p ash -p audit \
+    cargo build --release -p authd -p ashd -p ash-priv -p ash-notify -p ash \
+    && cargo build --release -p ash-log --bin ash-log-verify \
     && mkdir /out \
     && cp target/release/authd target/release/ashd target/release/ash-priv \
-    target/release/ash target/release/ash-audit /out/
+    target/release/ash-notify target/release/ash target/release/ash-log-verify /out/
 
 # ---- run (shared base) ------------------------------------------------------
 FROM debian:bookworm-slim AS runtime

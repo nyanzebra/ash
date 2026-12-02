@@ -22,6 +22,11 @@ uuid = { workspace = true, features = ["serde", "v4"] }
 # Reading the claims out of certificates, for `authd` and `ashd`.
 x509-parser = { workspace = true, optional = true }
 
+# The invite: built by `authd`, read by `ash`.
+base64 = { version = "0.22", optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
 [dev-dependencies]
 futures = "0.3"
 rcgen = { workspace = true }
@@ -30,4 +35,5 @@ tokio = { workspace = true, features = ["macros", "rt"] }
 x509-parser = { workspace = true }
 
 [features]
+invite = ["dep:base64", "dep:serde", "dep:serde_json"]
 x509 = ["dep:x509-parser"]

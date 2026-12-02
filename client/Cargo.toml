@@ -5,10 +5,9 @@ edition.workspace = true
 repository.workspace = true
 
 [dependencies]
-api = { path = "../api", features = ["x509"] }
+api = { path = "../api", features = ["invite", "x509"] }
 
 anyhow = { workspace = true }
-base64 = "0.22"
 broto = { workspace = true }
 clap = { workspace = true }
 env_logger = { workspace = true }
@@ -25,6 +24,7 @@ tokio-rustls = { workspace = true }
 tokio-util = { workspace = true, features = ["compat"] }
 
 [dev-dependencies]
+base64 = "0.22"
 tempfile = { workspace = true }
 time = { workspace = true }
 x509-parser = { workspace = true }

@@ -49,7 +49,7 @@ pub(crate) enum Error {
     Denied(#[from] Denial),
 
     #[error("audit: {0}")]
-    Audit(#[from] audit::Error),
+    Audit(#[from] audit_log::Error),
 
     #[error("unable to open the session: {0}")]
     Open(#[from] OpenError),

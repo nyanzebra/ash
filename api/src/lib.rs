@@ -5,7 +5,11 @@ use derive_more::{AsRef, Constructor, From, Into};
 pub mod account;
 pub mod admin;
 pub mod identity;
+#[cfg(feature = "invite")]
+pub mod invite;
+pub mod notify;
 pub mod privileged;
+pub mod provider;
 pub mod role;
 pub mod session;
 pub mod term;
@@ -156,11 +160,37 @@ pub struct PublicKey(#[as_ref(str)] String);
 #[from(String, &str)]
 pub struct Reason(#[as_ref(str)] String);
 
+/// A one-time enrolment token, a bearer secret: `Debug` does not show it.
 #[derive(
-    Clone, Debug, Eq, Hash, PartialEq, AsRef, Constructor, From, Into, broto::Encode, broto::Decode,
+    Clone, Eq, Hash, PartialEq, AsRef, Constructor, From, Into, broto::Encode, broto::Decode,
 )]
 #[from(String, &str)]
 pub struct Token(#[as_ref(str)] String);
+
+impl std::fmt::Debug for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Token(<redacted>)")
+    }
+}
+
+/// Text that must not reach a log, an error or a panic, such as an invite (it
+/// holds a token): `Debug` does not show it and there is no `Display`. Reading
+/// it is explicit, [`Secret::expose`].
+#[derive(Clone, Eq, PartialEq, From, broto::Encode, broto::Decode)]
+#[from(String, &str)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(<redacted>)")
+    }
+}
 
 #[derive(
     Clone, Debug, Eq, PartialEq, AsRef, Constructor, From, Into, broto::Encode, broto::Decode,
@@ -322,5 +352,23 @@ pub mod id {
             Some(generator) => generator(),
             None => uuid::Uuid::new_v4().as_u128(),
         }
+    }
+}
+
+#[cfg(test)]
+mod redaction {
+    use super::*;
+
+    #[test]
+    fn secrets_do_not_show_in_debug_output() {
+        let token = Token::from("tok-canary-1f");
+        assert!(!format!("{token:?}").contains("canary"));
+        assert!(!format!("{:?}", Some(token.clone())).contains("canary"));
+        assert_eq!(token.as_ref() as &str, "tok-canary-1f");
+
+        let secret = Secret::from("invite-canary-2e");
+        assert!(!format!("{secret:?}").contains("canary"));
+        assert!(!format!("{:#?}", vec![secret.clone()]).contains("canary"));
+        assert_eq!(secret.expose(), "invite-canary-2e");
     }
 }

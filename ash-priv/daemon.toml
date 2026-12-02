@@ -51,6 +51,8 @@ After=network.target
 Type=simple
 ExecStart=/usr/local/bin/ash-priv start
 User=root
+# The key of the audit log's hash chain. Created by `ash-priv install`.
+LoadCredential=audit-key:/etc/credstore/ash-priv.audit-key
 
 RuntimeDirectory=ash-priv
 RuntimeDirectoryMode=0755

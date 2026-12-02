@@ -1,7 +1,7 @@
 //! The request/response client for the authd TLS listener.
 //!
-//! Each request is one `api::Request`, encoded as `api::wire::Request`; the answer
-//! is one `api::wire::Response`.
+//! Each request is one `api::Request`, encoded as `api::wire::Request`; the
+//! answer is one `api::wire::Response`.
 
 use std::time::Duration;
 

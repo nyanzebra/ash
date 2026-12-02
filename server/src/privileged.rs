@@ -6,9 +6,6 @@ use api::privileged::{Open, Pid, Request, Response};
 
 use crate::error::OpenError;
 
-/// The caller's end of a connection: it sends requests and receives responses.
-type Calls = ipc::Channel<Request, Response>;
-
 /// Talks to `ash-priv` on its `ashd` socket.
 #[derive(Clone, Debug)]
 pub(crate) struct AshPriv {
@@ -27,7 +24,7 @@ impl AshPriv {
     /// Returns the PTY master and the lease. Keep the lease alive for as long
     /// as the session should run, dropping it ends the session.
     pub(crate) async fn open(&self, open: Open) -> Result<(OwnedFd, Lease), OpenError> {
-        let mut channel = Calls::connect(&self.socket).await?;
+        let mut channel = ipc::Channel::connect(&self.socket).await?;
         channel.send(&Request::Open(open), None).await?;
         match channel.recv().await? {
             (Response::Opened { pid }, Some(master)) => Ok((master, Lease { channel, pid })),
@@ -41,7 +38,7 @@ impl AshPriv {
 /// A running session. Dropping it closes the connection and with it the
 /// session.
 pub(crate) struct Lease {
-    channel: Calls,
+    channel: ipc::Channel<Request, Response>,
     pid: Pid,
 }
 

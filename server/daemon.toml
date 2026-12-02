@@ -80,6 +80,9 @@ Type=simple
 ExecStart=/usr/local/bin/ashd start --config /etc/ash/config.toml
 User=ash
 Group=ash
+# The key of the audit log's hash chain: root owns the file, the daemon only
+# gets a copy for as long as it runs. Created by `ashd install`.
+LoadCredential=audit-key:/etc/credstore/ashd.audit-key
 # Needed to reach the sockets of ash-authd and ash-priv
 SupplementaryGroups=ash-auth
 

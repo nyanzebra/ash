@@ -10,14 +10,13 @@ path = "src/main.rs"
 
 [dependencies]
 api = { path = "../api", features = ["x509"] }
-audit = { path = "../audit" }
+audit-log = { path = "../log" }
 ipc = { path = "../ipc" }
 
 anyhow = { workspace = true }
 broto = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 daemon = { workspace = true }
-env_logger = { workspace = true }
 futures-util = { workspace = true }
 log = { workspace = true }
 nix = { workspace = true, features = ["fs", "term"] }
@@ -31,6 +30,7 @@ tokio-util = { workspace = true, features = ["compat"] }
 toml = { workspace = true }
 
 [dev-dependencies]
+audit-log = { path = "../log", features = ["tests"] }
 rcgen = { workspace = true }
 rustix = { workspace = true }
 tempfile = "3.8"

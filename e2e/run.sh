@@ -4,7 +4,8 @@
 #   e2e/run.sh              build the image and run everything in Docker (default)
 #   e2e/run.sh full -k net  the same, only tests whose id contains "net"
 #   e2e/run.sh cli          no Docker, no root: authd + client only, binaries
-#                           from target/debug (cargo build -p authd -p ash -p audit)
+#                           from target/debug (cargo build -p authd -p ash-notify -p ash, and
+#                           cargo build -p ash-log --bin ash-log-verify)
 #
 # Environment: E2E_SKIP_NETWORK=1 skips the eBPF network tests, RUST_LOG sets
 # the daemons' log level, E2E_KEEP=1 keeps the cli mode's temporary directory.

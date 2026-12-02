@@ -23,6 +23,16 @@
         "check": {
           "command": "clippy",
           "workspace": true,
+          // The eBPF programs are no_std kernel code that only builds for the
+          // BPF target (ebpf/build.rs does that), not for the host.
+          "extraArgs": [
+            "--exclude",
+            "xdp",
+            "--exclude",
+            "cgroup-skb-egress",
+            "--exclude",
+            "cgroup-skb-ingress",
+          ],
         },
         "cargo": {
           "allTargets": false,

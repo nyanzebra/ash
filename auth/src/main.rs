@@ -20,6 +20,7 @@ mod ca;
 mod error;
 use error::{Error, Result};
 
+mod notify;
 mod privileged;
 mod ratelimit;
 mod service;
@@ -119,13 +120,15 @@ enum Args {
         /// Unix socket for the local root and `ashd`.
         #[arg(long, default_value = "/run/ash-auth/authd.sock")]
         socket: PathBuf,
-        /// The tamper-evident audit log, see the `audit` crate.
+        /// The tamper-evident audit log, see the `audit-log` crate.
         #[arg(long, default_value = "/var/log/ash-auth/audit.jsonl")]
         audit_log: PathBuf,
-        /// Start a new audit file after this many bytes (0 = never). Rotated
-        /// files are named `<log>.<last seq>` and stay part of the chain.
+        /// Start a new audit file after this many bytes (0 = never).
         #[arg(long, default_value_t = 64 * 1024 * 1024)]
         audit_max_bytes: u64,
+        /// How many rotated audit files to keep (0 = all).
+        #[arg(long, default_value_t = 50)]
+        audit_keep: usize,
         /// The `ash-priv` socket for authd. When an account or role is
         /// removed, its Unix users are locked through it. Absent socket:
         /// nothing to lock, logged and audited.
@@ -135,16 +138,49 @@ enum Args {
         /// socket (and nothing else).
         #[arg(long, default_value = "ash")]
         server_user: String,
+        /// The `ash-notify` socket. Invites are delivered through it
+        /// (`ash admin token --deliver`).
+        #[arg(long, default_value = "/run/ash-notify/notify.sock")]
+        notify_socket: PathBuf,
+        /// `host:port` the clients reach this authd at. The invites carry it:
+        /// without it nothing can be delivered.
+        #[arg(long, value_parser = parse_address)]
+        public_authd: Option<String>,
+        /// `host:port` of `ashd`, for the invites.
+        #[arg(long, value_parser = parse_address)]
+        public_ashd: Option<String>,
     },
+}
+
+/// `host:port`, checked at start: an invite with a broken address would reach
+/// a person before anyone noticed.
+fn parse_address(address: &str) -> std::result::Result<String, String> {
+    let (host, port) = address.rsplit_once(':').ok_or("expected host:port")?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let host_ok = !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'));
+    match port.parse::<u16>() {
+        Ok(port) if host_ok && port != 0 => Ok(address.to_owned()),
+        _ => Err("expected host:port, like auth.example.com:2223".to_owned()),
+    }
 }
 
 const DB_DIR: &str = "var/lib/ash-auth/.fjall_data";
 const USER: &str = "ash-auth";
+/// The key of the audit log's hash chain, handed to the unit with
+/// `LoadCredential=audit-key:...`.
+const AUDIT_KEY: &str = "/etc/credstore/ash-authd.audit-key";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let Cli { root, command } = Cli::parse();
+    // The daemon logs through `audit_log`, the one-off commands have no audit
+    // log (or key) and log to stderr.
+    if !matches!(command, Args::Start { .. }) {
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    }
     let db_path = root.join(DB_DIR);
     match command {
         Args::Bootstrap {
@@ -162,6 +198,9 @@ async fn main() -> anyhow::Result<()> {
             admin_dir,
         } => {
             daemon()?.install()?;
+            if audit_log::provision_key(AUDIT_KEY.as_ref())? {
+                println!("Audit log key written to {AUDIT_KEY}, back it up.");
+            }
             match bootstrap::run(&root, &db_path, &server_names, &admin_handle, &admin_dir).await {
                 Ok(done) => {
                     // The service runs as its own user and owns its state.
@@ -230,9 +269,20 @@ async fn main() -> anyhow::Result<()> {
             socket,
             audit_log,
             audit_max_bytes,
+            audit_keep,
             priv_socket,
             server_user,
+            notify_socket,
+            public_authd,
+            public_ashd,
         } => {
+            // Refuses to start over audit files that hold no valid chained entry.
+            // From here on everything that uses `log` goes through the same logger.
+            audit_log::init(&audit_log::Config {
+                max_bytes: audit_max_bytes,
+                keep: audit_keep,
+                ..audit_log::Config::new(audit_log, "authd")
+            })?;
             let server_uid = nix::unistd::User::from_name(&server_user)?.map(|u| u.uid.as_raw());
             if server_uid.is_none() {
                 log::warn!("no user '{server_user}', ashd will not be able to query sessions");
@@ -240,24 +290,21 @@ async fn main() -> anyhow::Result<()> {
             let store = Store::new(&db_path, &root).await?;
             warn_if_expiring(store.ca_paths());
             let acceptor = tls::acceptor(store.ca_paths())?;
-            // Refuses to start on a log that does not verify.
-            let audit = audit::Audit::open_with(
-                &audit_log,
-                "authd",
-                audit::Options {
-                    max_bytes: (audit_max_bytes > 0).then_some(audit_max_bytes),
-                },
-            )?;
-            audit.record(
-                "authd.start",
-                audit::Outcome::Ok,
-                "authd",
-                audit::detail([("version", env!("CARGO_PKG_VERSION").to_owned())]),
+            audit_log::audit!(
+                AdminAction,
+                Success,
+                principal = "authd",
+                method = "authd.start";
+                version = env!("CARGO_PKG_VERSION")
             )?;
             let shared = Arc::new(service::Shared {
                 store: Mutex::new(store),
-                audit,
                 priv_ash: Some(privileged::AshPriv::new(priv_socket)),
+                delivery: public_authd.map(|authd| service::Delivery {
+                    notify: notify::Notify::new(notify_socket),
+                    authd,
+                    ashd: public_ashd,
+                }),
             });
 
             let tcp = TcpListener::bind(listen).await?;

@@ -1,4 +1,5 @@
-//! `ash`: the ASH client. Enrol for a certificate, open shells, administer authd.
+//! `ash`: the ASH client. Enrol for a certificate, open shells, administer
+//! authd.
 
 use std::process::ExitCode;
 

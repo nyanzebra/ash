@@ -21,6 +21,10 @@ mod watch;
 
 use crate::{config::ServerConfig, error::Result};
 
+/// The key of the audit log's hash chain, handed to the unit with
+/// `LoadCredential=audit-key:...`.
+const AUDIT_KEY: &str = "/etc/credstore/ashd.audit-key";
+
 #[derive(Debug, clap::Parser)]
 #[command(version, about = "ASH Daemon - Secure containerized shell server", long_about = None)]
 enum Args {
@@ -41,6 +45,9 @@ async fn main() -> anyhow::Result<()> {
     match matches {
         Args::Install => {
             daemon.install()?;
+            if audit_log::provision_key(AUDIT_KEY.as_ref())? {
+                println!("Audit log key written to {AUDIT_KEY}, back it up.");
+            }
             info!("Daemon installed successfully");
             info!("Start with: sudo systemctl start ashd");
         }
@@ -51,10 +58,16 @@ async fn main() -> anyhow::Result<()> {
         Args::Start { config } => {
             let config: ServerConfig =
                 toml::from_str(&std::fs::read_to_string(PathBuf::from(config))?)?;
-            env_logger::Builder::from_env(
-                env_logger::Env::default().default_filter_or(&config.logging.level),
-            )
-            .init();
+
+            // Refuses to start over audit files that hold no valid chained entry.
+            // From here on everything that uses `log` goes through the same logger.
+            let logging = &config.logging;
+            audit_log::init(&audit_log::Config {
+                level: logging.level.parse()?,
+                max_bytes: logging.audit_max_bytes,
+                keep: logging.audit_keep,
+                ..audit_log::Config::new(&logging.audit_log, "ashd")
+            })?;
             info!("Starting ASH daemon...");
 
             let session = &config.session_server;
@@ -64,19 +77,17 @@ async fn main() -> anyhow::Result<()> {
                 &session.ca_cert_path,
             )?;
 
-            // Refuses to start on a log that does not verify.
-            let audit = audit::Audit::open(&config.logging.audit_log, "ashd")?;
-            audit.record(
-                "ashd.start",
-                audit::Outcome::Ok,
-                "ashd",
-                audit::detail([("version", env!("CARGO_PKG_VERSION").to_owned())]),
+            audit_log::audit!(
+                AdminAction,
+                Success,
+                principal = "ashd",
+                method = "ashd.start";
+                version = env!("CARGO_PKG_VERSION")
             )?;
             let backends = &config.backends;
             let ctx = Arc::new(session::Context {
                 authd: authd::Authd::new(&backends.authd_socket),
                 priv_ash: privileged::AshPriv::new(&backends.priv_socket),
-                audit,
                 recheck: std::time::Duration::from_secs(backends.recheck_secs.max(1)),
                 grace: std::time::Duration::from_secs(backends.outage_grace_secs),
             });

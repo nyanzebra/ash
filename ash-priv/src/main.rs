@@ -13,6 +13,10 @@ use daemon::Daemon;
 use nix::unistd::{Gid, User, chown};
 use tokio::net::UnixListener;
 
+/// The key of the audit log's hash chain, handed to the unit with
+/// `LoadCredential=audit-key:...`.
+const AUDIT_KEY: &str = "/etc/credstore/ash-priv.audit-key";
+
 #[derive(Debug, clap::Parser)]
 #[command(version, about = "ASH privileged helper: users, cgroups, filters and shells", long_about = None)]
 enum Args {
@@ -43,10 +47,12 @@ enum Args {
         home_base: PathBuf,
         #[arg(long, default_value = "/var/log/ash-priv/audit.jsonl")]
         audit_log: PathBuf,
-        /// Start a new audit file after this many bytes (0 = never). Rotated
-        /// files are named `<log>.<last seq>` and stay part of the chain.
+        /// Start a new audit file after this many bytes (0 = never).
         #[arg(long, default_value_t = 64 * 1024 * 1024)]
         audit_max_bytes: u64,
+        /// How many rotated audit files to keep (0 = all).
+        #[arg(long, default_value_t = 50)]
+        audit_keep: usize,
     },
 }
 
@@ -56,9 +62,19 @@ fn daemon() -> anyhow::Result<Daemon> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    match Args::parse() {
-        Args::Install => daemon()?.install()?,
+    let args = Args::parse();
+    // The daemon logs through `audit_log`, install and uninstall have no audit
+    // log (or key) and log to stderr.
+    if !matches!(args, Args::Start { .. }) {
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    }
+    match args {
+        Args::Install => {
+            daemon()?.install()?;
+            if audit_log::provision_key(AUDIT_KEY.as_ref())? {
+                println!("Audit log key written to {AUDIT_KEY}, back it up.");
+            }
+        }
         Args::Uninstall => daemon()?.uninstall()?,
         Args::Start {
             socket,
@@ -72,7 +88,15 @@ async fn main() -> anyhow::Result<()> {
             home_base,
             audit_log,
             audit_max_bytes,
+            audit_keep,
         } => {
+            // Refuses to start over audit files that hold no valid chained entry.
+            // From here on everything that uses `log` goes through the same logger.
+            audit_log::init(&audit_log::Config {
+                max_bytes: audit_max_bytes,
+                keep: audit_keep,
+                ..audit_log::Config::new(audit_log, "ash-priv")
+            })?;
             anyhow::ensure!(
                 nix::unistd::geteuid().is_root(),
                 "ash-priv must run as root"
@@ -82,18 +106,12 @@ async fn main() -> anyhow::Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("no user '{ashd_user}'"))?;
 
             ash_priv::cgroup_bootstrap();
-            let audit = audit::Audit::open_with(
-                &audit_log,
-                "ash-priv",
-                audit::Options {
-                    max_bytes: (audit_max_bytes > 0).then_some(audit_max_bytes),
-                },
-            )?;
-            audit.record(
-                "ash-priv.start",
-                audit::Outcome::Ok,
-                "ash-priv",
-                audit::detail([("version", env!("CARGO_PKG_VERSION").to_owned())]),
+            audit_log::audit!(
+                AdminAction,
+                Success,
+                principal = "ash-priv",
+                method = "ash-priv.start";
+                version = env!("CARGO_PKG_VERSION")
             )?;
             let server = Server::new(
                 Config {
@@ -109,7 +127,6 @@ async fn main() -> anyhow::Result<()> {
                     retention: std::time::Duration::from_secs(retention_days * 86_400),
                 },
                 Filters::load()?,
-                audit,
             );
             let listener = bind(&socket, ashd.gid)?;
             log::info!("listening on {}", socket.display());

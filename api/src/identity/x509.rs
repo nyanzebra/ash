@@ -50,11 +50,11 @@ fn parse(der: &[u8]) -> Result<X509Certificate<'_>, Error> {
 /// its issuing intermediate (`chain[1]`).
 ///
 /// - the leaf is not a CA and is allowed to authenticate clients
-/// - it has exactly one of each identity URI SAN of **either** a session
-///   (role, account, session) **or** an admin, never a mix, and no unknown
-///   `urn:ash:` URIs
-/// - a session role is well formed and is the role of the issuing
-///   intermediate, an admin leaf was issued by the Admin CA
+/// - it has exactly one of each identity URI SAN of **either** a session (role,
+///   account, session) **or** an admin, never a mix, and no unknown `urn:ash:`
+///   URIs
+/// - a session role is well formed and is the role of the issuing intermediate,
+///   an admin leaf was issued by the Admin CA
 pub fn claims<C>(chain: &[C]) -> Result<Claims, Error>
 where
     C: AsRef<[u8]>,
@@ -276,7 +276,8 @@ mod tests {
 
     #[test]
     fn admin_claim_needs_the_admin_ca() {
-        // A role intermediate (or anything else) must not be able to mint admins.
+        // A role intermediate (or anything else) must not be able to mint
+        // admins.
         let leaf = || Leaf {
             uris: vec![format!("{URN_ADMIN}42")],
             ..Default::default()

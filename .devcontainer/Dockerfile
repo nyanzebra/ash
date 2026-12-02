@@ -1,43 +1,55 @@
 # syntax=docker/dockerfile:1
 FROM mcr.microsoft.com/devcontainers/rust:1-bookworm
 
-# Install eBPF, Systemd, TLS dependencies and the 'mold' linker
+# System dependencies: eBPF, systemd, TLS, and the 'mold' linker
 USER root
 RUN apt-get update && export DEBIAN_FRONTEND=noninteractive \
     && apt-get -y install --no-install-recommends \
-        # eBPF & Build Tools (Clang/LLVM often included in base, but ensuring dev libs)
-        clang llvm libelf-dev libz-dev zlib1g-dev \
-        libssl-dev openssl ca-certificates \
-        libsystemd-dev systemd bpftool libbpf-dev \
-        iproute2 pkg-config cmake \
-        # CRITICAL FOR SPEED: Modern high-speed linker
-        mold \
+    clang llvm libelf-dev libz-dev zlib1g-dev \
+    libssl-dev openssl ca-certificates \
+    libsystemd-dev systemd bpftool libbpf-dev \
+    iproute2 pkg-config cmake mold \
+    libcap2-bin \
     && apt-get clean -y && rm -rf /var/lib/apt/lists/*
 
 USER vscode
 
-# Configure Rust to use 'mold' as the default linker
-# This drastically reduces link time for every build
+# Use 'mold' as the linker
 ENV RUSTFLAGS="-C link-arg=-fuse-ld=mold"
-# ENV CARGO_HOME="/home/vscode/.cargo"
-# ENV PATH="${CARGO_HOME}/bin:${PATH}"
 
-RUN rustup toolchain install stable && rustup default stable
+# Stable is already in the base image. ebpf/build.rs builds the kernel programs with
+# nightly and -Z build-std, which needs rust-src (rust-analyzer reports the build
+# script failing without it). rustfmt stays: .zed/settings.json formats with +nightly.
+RUN rustup toolchain install nightly --component rust-src
 
-# Install Tombi (TOML support)
+# Tombi (TOML support)
 RUN curl -fsSL https://tombi-toml.github.io/tombi/install.sh | sh || true
 ENV PATH="${PATH}:/home/vscode/.local/bin"
 
-# Install bpf-linker (Required for aya_build to link eBPF programs)
-RUN cargo install bpf-linker --locked
+# Cargo tools that build fine from source
+RUN cargo install bindgen-cli cargo-audit --locked
 
-# Install bindgen-cli (Often required by aya_build or if you generate bindings later)
-RUN cargo install bindgen-cli --locked
+# bpf-linker: use a prebuilt binary via cargo-binstall.
+# Building from source needs a very new, matching LLVM that bookworm doesn't ship.
+RUN curl -L --proto '=https' --tlsv1.2 -sSf \
+    https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash \
+    && cargo binstall --no-confirm --strategies crate-meta-data,quick-install bpf-linker
 
-# Install cargo-audit
-RUN cargo install cargo-audit --locked
+# ---------------------------------------------------------------------------
+# Make the toolchain writable by group 'rustlang' so it works no matter what
+# UID the dev container tooling remaps 'vscode' to (e.g. 501 on macOS).
+# Keep this block LAST so it covers everything installed above.
+# ---------------------------------------------------------------------------
+USER root
+RUN chown -R root:rustlang /usr/local/cargo /usr/local/rustup \
+    && chmod -R g+rwX /usr/local/cargo /usr/local/rustup \
+    && find /usr/local/cargo /usr/local/rustup -type d -exec chmod g+s {} +
 
-# Set working directory
+# Group-writable by default for anything created at runtime (cargo install, etc.)
+RUN echo 'umask 002' | tee -a /home/vscode/.bashrc /home/vscode/.zshrc \
+    && chown vscode: /home/vscode/.bashrc /home/vscode/.zshrc 2>/dev/null || true
+
+USER vscode
+
 WORKDIR /workspaces/ash
-
 CMD ["/bin/bash"]

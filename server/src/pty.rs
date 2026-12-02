@@ -18,8 +18,12 @@ pub(crate) fn adopt(master: OwnedFd) -> Result<pty_process::Pty> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read as _, Write as _};
+    use std::{
+        fs::File,
+        io::{Read as _, Write as _},
+    };
 
+    use nix::sys::termios;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     use super::*;
@@ -28,16 +32,16 @@ mod tests {
     async fn an_adopted_master_resizes_carries_bytes_and_ends_with_the_slave() {
         let pty = nix::pty::openpty(None, None).unwrap();
         let (mut master, mut writer) = adopt(pty.master).unwrap().into_split();
-        let mut slave = std::fs::File::from(pty.slave);
+        let mut slave = File::from(pty.slave);
 
         writer.resize(pty_process::Size::new(40, 132)).unwrap();
         let size = rustix::termios::tcgetwinsize(&slave).unwrap();
         assert_eq!((size.ws_row, size.ws_col), (40, 132));
 
         // raw mode on the slave so the line discipline does not echo or edit
-        let mut attrs = nix::sys::termios::tcgetattr(&slave).unwrap();
-        nix::sys::termios::cfmakeraw(&mut attrs);
-        nix::sys::termios::tcsetattr(&slave, nix::sys::termios::SetArg::TCSANOW, &attrs).unwrap();
+        let mut attrs = termios::tcgetattr(&slave).unwrap();
+        termios::cfmakeraw(&mut attrs);
+        termios::tcsetattr(&slave, termios::SetArg::TCSANOW, &attrs).unwrap();
 
         writer.write_all(b"ping").await.unwrap();
         let mut got = [0u8; 4];

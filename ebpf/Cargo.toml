@@ -10,7 +10,6 @@ common = { path = "programs/common", features = ["user"] }
 anyhow = { workspace = true }
 aya = { workspace = true }
 cgroups = { workspace = true }
-libc = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 

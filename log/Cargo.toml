@@ -1,0 +1,25 @@
+[package]
+name = "audit-log"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+ash-log = { workspace = true, features = ["hmac-chain"] }
+hex = { workspace = true }
+log = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true, optional = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[features]
+# For the dev-dependencies of the daemons: `init` logs to a temporary file
+# instead, and `read_for_tests` reads it.
+tests = ["dep:tempfile"]
+
+[[example]]
+name = "concurrent_chain"
+required-features = ["tests"]

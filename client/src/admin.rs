@@ -10,6 +10,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use api::{
     AccountId, AdminId, CorrelationId, Role, Ttl, account, admin,
     identity::x509::{self, Subject},
+    provider::{self, Kind, Provider},
     role, session, token,
 };
 use clap::{Args as ClapArgs, Subcommand};
@@ -47,11 +48,13 @@ enum Command {
     },
     /// Create an account.
     AccountAdd {
-        #[arg(long)]
-        email: String,
         /// Role of the account, repeat or separate with commas.
         #[arg(long = "role", required = true, value_delimiter = ',')]
         roles: Vec<String>,
+        /// How a token reaches the person, `<kind>=<value>` (`email=`, `ntfy=`,
+        /// `slack=`, `discord=`), at most one per kind.
+        #[arg(long = "provider")]
+        providers: Vec<Provider>,
     },
     /// Remove an account and revoke its sessions.
     AccountRemove {
@@ -71,6 +74,22 @@ enum Command {
         id: String,
         #[arg(long = "role", required = true, value_delimiter = ',')]
         roles: Vec<String>,
+    },
+    /// Set providers of an account, one of the same kind is replaced.
+    AccountProvidersAdd {
+        #[arg(long)]
+        id: String,
+        /// `<kind>=<value>`, for example `email=bob@example.com`.
+        #[arg(long = "provider", required = true)]
+        providers: Vec<Provider>,
+    },
+    /// Take providers away from an account.
+    AccountProvidersRemove {
+        #[arg(long)]
+        id: String,
+        /// `email`, `ntfy`, `slack` or `discord`, repeat or separate with commas.
+        #[arg(long = "kind", required = true, value_delimiter = ',')]
+        kinds: Vec<Kind>,
     },
     /// Create a role.
     RoleAdd {
@@ -95,8 +114,14 @@ enum Command {
         #[arg(long)]
         additional_device: bool,
         /// ashd address to put in the invite (default: the profile's).
-        #[arg(long)]
+        #[arg(long, conflicts_with = "deliver")]
         ashd: Option<String>,
+        /// Send the invite to the person through one of the account's
+        /// providers (`email`, `ntfy`, `slack`, `discord`) instead of printing
+        /// it. You never see the token, and if it cannot be delivered it is
+        /// revoked. The invite carries the addresses `authd` is set up with.
+        #[arg(long)]
+        deliver: Option<Kind>,
     },
     /// Make an invite for a new administrator.
     Invite {
@@ -105,6 +130,9 @@ enum Command {
         #[arg(long)]
         ashd: Option<String>,
     },
+    /// List the accounts: id, roles, and which providers each has (not where
+    /// they lead).
+    Accounts,
     /// List the administrators.
     Admins,
     /// Revoke an administrator.
@@ -202,13 +230,15 @@ async fn execute(
     let correlation_id = CorrelationId::generate();
     match command {
         Command::Import { .. } => unreachable!("handled before connecting"),
-        Command::AccountAdd { email, roles } => {
+        Command::AccountAdd { roles, providers } => {
+            let account = account::Account {
+                roles: parse_roles(roles)?,
+                providers,
+            };
+            account.validate()?;
             let request = api::Request::Account(account::Request::Add(account::Add {
                 correlation_id,
-                account: account::Account {
-                    email,
-                    roles: parse_roles(roles)?,
-                },
+                account,
             }));
             let api::Response::Account(account::Response::AddAck(ack)) =
                 authd.call(request).await?
@@ -245,6 +275,38 @@ async fn execute(
             };
             accepted(ack.result)?;
             println!("roles added");
+        }
+        Command::AccountProvidersAdd { id, providers } => {
+            provider::check(&providers)?;
+            let request =
+                api::Request::Account(account::Request::AddProviders(account::AddProviders {
+                    correlation_id,
+                    account_id: AccountId::from(parse_id(&id)?),
+                    providers,
+                }));
+            let api::Response::Account(account::Response::AddProvidersAck(ack)) =
+                authd.call(request).await?
+            else {
+                return Err(authd::unexpected());
+            };
+            accepted(ack.result)?;
+            println!("providers set");
+        }
+        Command::AccountProvidersRemove { id, kinds } => {
+            let request = api::Request::Account(account::Request::RemoveProviders(
+                account::RemoveProviders {
+                    correlation_id,
+                    account_id: AccountId::from(parse_id(&id)?),
+                    kinds,
+                },
+            ));
+            let api::Response::Account(account::Response::RemoveProvidersAck(ack)) =
+                authd.call(request).await?
+            else {
+                return Err(authd::unexpected());
+            };
+            accepted(ack.result)?;
+            println!("providers removed");
         }
         Command::AccountRolesRemove { id, roles } => {
             let request =
@@ -295,6 +357,35 @@ async fn execute(
             role,
             ttl,
             additional_device,
+            deliver: Some(kind),
+            ashd: _,
+        } => {
+            let request = api::Request::Token(token::Request::Deliver(token::Deliver {
+                correlation_id,
+                account_id: AccountId::from(parse_id(&account)?),
+                role: parse_role(role)?,
+                ttl: Ttl::from(ttl),
+                additional_device,
+                kind,
+            }));
+            let api::Response::Token(token::Response::DeliverAck(ack)) =
+                authd.call(request).await?
+            else {
+                return Err(authd::unexpected());
+            };
+            accepted(ack.result)?;
+            // On stdout like the invite would be, the secret is not in it.
+            println!(
+                "invite sent through {kind}, it works once and for {} minutes",
+                INVITE_TTL_SECS / 60
+            );
+        }
+        Command::Token {
+            account,
+            role,
+            ttl,
+            additional_device,
+            deliver: None,
             ashd,
         } => {
             let request = api::Request::Token(token::Request::Generate(token::Generate {
@@ -321,6 +412,28 @@ async fn execute(
                 return Err(authd::unexpected());
             };
             print_invite(profile, info, ashd, accepted(ack.result)?)?;
+        }
+        Command::Accounts => {
+            let mut accounts = vec![];
+            let mut after = None;
+            loop {
+                let request = api::Request::Account(account::Request::List(account::List {
+                    correlation_id: CorrelationId::generate(),
+                    after,
+                }));
+                let api::Response::Account(account::Response::ListAck(ack)) =
+                    authd.call(request).await?
+                else {
+                    return Err(authd::unexpected());
+                };
+                let page = accepted(ack.result)?;
+                accounts.extend(page.accounts);
+                match page.next {
+                    Some(next) => after = Some(next),
+                    None => break,
+                }
+            }
+            print!("{}", accounts_table(&accounts));
         }
         Command::Admins => {
             let request = api::Request::Admin(admin::Request::List(admin::List { correlation_id }));
@@ -373,6 +486,26 @@ async fn execute(
         }
     }
     Ok(())
+}
+
+fn accounts_table(accounts: &[account::Summary]) -> String {
+    fn list<T: ToString>(items: &[T]) -> String {
+        match items {
+            [] => "-".to_owned(),
+            items => items.iter().map(T::to_string).collect::<Vec<_>>().join(","),
+        }
+    }
+
+    let mut out = format!("{:<40} {:<32} {}\n", "ID", "ROLES", "PROVIDERS");
+    for a in accounts {
+        out.push_str(&format!(
+            "{:<40} {:<32} {}\n",
+            a.id,
+            list(&a.roles),
+            list(&a.providers)
+        ));
+    }
+    out
 }
 
 fn admins_table(admins: &[admin::AdminInfo]) -> String {
@@ -509,24 +642,74 @@ mod tests {
     }
 
     #[test]
+    fn the_accounts_table_has_roles_and_kinds_and_dashes_for_nothing() {
+        let accounts = [
+            account::Summary {
+                id: AccountId::from(7u128),
+                roles: vec![Role::from("ro"), Role::from("dev")],
+                providers: vec![Kind::Email, Kind::Slack],
+            },
+            account::Summary {
+                id: AccountId::from(8u128),
+                roles: vec![],
+                providers: vec![],
+            },
+        ];
+        let table = accounts_table(&accounts);
+        let lines: Vec<_> = table.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("ID") && lines[0].ends_with("PROVIDERS"));
+        assert!(lines[1].starts_with('7') && lines[1].contains("ro,dev"));
+        assert!(lines[1].ends_with("email,slack"));
+        assert!(lines[2].starts_with('8') && lines[2].ends_with(" -"));
+        assert_eq!(accounts_table(&[]).lines().count(), 1, "just the header");
+    }
+
+    #[test]
     fn command_line_shapes() {
-        let Command::AccountAdd { roles, .. } = parse(&[
+        let Command::AccountAdd { roles, providers } = parse(&[
             "account-add",
-            "--email",
-            "a@b",
             "--role",
             "ro",
             "--role",
             "dev,ops",
+            "--provider",
+            "email=bob@example.com",
+            "--provider",
+            "ntfy=bob-topic-1",
         ])
         .unwrap() else {
             panic!()
         };
         assert_eq!(roles, ["ro", "dev", "ops"]);
+        assert_eq!(
+            providers.iter().map(Provider::kind).collect::<Vec<_>>(),
+            [Kind::Email, Kind::Ntfy]
+        );
         assert!(
-            parse(&["account-add", "--email", "a@b"]).is_err(),
+            parse(&["account-add", "--provider", "email=a@b.c"]).is_err(),
             "role is required"
         );
+        assert!(
+            parse(&["account-add", "--email", "a@b", "--role", "ro"]).is_err(),
+            "the email is a provider now"
+        );
+        assert!(
+            parse(&["account-add", "--role", "ro", "--provider", "sms=555"]).is_err(),
+            "unknown kinds are refused before anything is sent"
+        );
+        assert!(matches!(parse(&["accounts"]).unwrap(), Command::Accounts));
+        let Command::AccountProvidersRemove { kinds, .. } = parse(&[
+            "account-providers-remove",
+            "--id",
+            "7",
+            "--kind",
+            "email,ntfy",
+        ])
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(kinds, [Kind::Email, Kind::Ntfy]);
         let Command::Token {
             ttl,
             additional_device,
@@ -536,6 +719,48 @@ mod tests {
             panic!()
         };
         assert_eq!((ttl, additional_device), (28800, false));
+
+        let Command::Token { deliver, .. } = parse(&[
+            "token",
+            "--account",
+            "7",
+            "--role",
+            "ro",
+            "--deliver",
+            "ntfy",
+        ])
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(deliver, Some(Kind::Ntfy));
+        assert!(
+            parse(&[
+                "token",
+                "--account",
+                "7",
+                "--role",
+                "ro",
+                "--deliver",
+                "sms"
+            ])
+            .is_err(),
+            "an unknown provider is refused before anything is sent"
+        );
+        assert!(
+            parse(&[
+                "token",
+                "--account",
+                "7",
+                "--role",
+                "ro",
+                "--deliver",
+                "ntfy",
+                "--ashd",
+                "h:1"
+            ])
+            .is_err(),
+            "the invite's addresses are authd's when it delivers"
+        );
         // there is no way to pass a token or invite on the command line
         assert!(parse(&["token", "--account", "7", "--role", "ro", "--token", "x"]).is_err());
     }
@@ -566,7 +791,10 @@ mod tests {
         assert_eq!(invite.expires_at, 1600);
         assert_eq!(invite.root_ca, pem);
         // it round-trips through the string form the client reads
-        assert_eq!(Invite::parse(&invite.format(), 1000).unwrap(), invite);
+        assert_eq!(
+            crate::invite::parse(&invite.format(), 1000).unwrap(),
+            invite
+        );
 
         let other = make_invite(
             &profile,

@@ -1,0 +1,36 @@
+[package]
+name = "ash-notify"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "ash-notify"
+path = "src/main.rs"
+
+[lib]
+name = "ash_notify"
+path = "src/lib.rs"
+
+[dependencies]
+api = { path = "../api" }
+audit-log = { path = "../log" }
+ipc = { path = "../ipc" }
+
+anyhow = { workspace = true }
+aws-lc-rs = { workspace = true }
+clap = { workspace = true }
+daemon = { workspace = true }
+log = { workspace = true }
+nix = { workspace = true, features = ["fs", "user"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+serde = { workspace = true }
+thiserror = { workspace = true }
+time = { workspace = true, features = ["formatting", "macros"] }
+tokio = { workspace = true }
+toml = { workspace = true }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+
+[dev-dependencies]
+audit-log = { path = "../log", features = ["tests"] }
+tempfile = { workspace = true }

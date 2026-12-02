@@ -15,7 +15,7 @@ path = "src/lib.rs"
 [dependencies]
 access-control = { path = "../access-control" }
 api = { path = "../api" }
-audit = { path = "../audit" }
+audit-log = { path = "../log" }
 ebpf = { path = "../ebpf" }
 ipc = { path = "../ipc" }
 
@@ -29,6 +29,7 @@ libc = { workspace = true }
 log = { workspace = true }
 nix = { workspace = true, features = ["fs", "signal", "term", "user"] }
 serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 toml = { workspace = true }

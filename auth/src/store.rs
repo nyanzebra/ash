@@ -2,8 +2,9 @@ use std::{net::IpAddr, path::Path};
 
 use api::{
     AccountId, AdminId, Cert, PublicKey, Role, Token, Ttl,
-    account::Account,
+    account::{Account, PAGE_SIZE, Page},
     admin::AdminInfo,
+    provider::{self, Kind, Provider},
     session::{Session, SessionId},
 };
 
@@ -26,12 +27,23 @@ const ADMIN_CERT_TTL_SECS: u64 = 90 * 24 * 60 * 60;
 /// The label in `Session.role` of an administrator enrolment.
 pub(crate) const ADMIN_ROLE_LABEL: &str = "admin";
 
-/// `[a-z][a-z0-9_]{0,15}`, the handle ends up in logs and Unix names.
+/// `[a-z][a-z0-9_]{0,15}`, the handle of an administrator ends up in logs and
+/// certificates.
 fn valid_handle(handle: &str) -> bool {
     let mut chars = handle.chars();
     handle.len() <= 16
         && chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// An invite that is ready to be sent.
+pub(crate) struct Delivery {
+    pub(crate) token: Token,
+    /// Unix seconds.
+    pub(crate) expires_at: u64,
+    pub(crate) provider: Provider,
+    /// The PEM of the root CA, which the invite pins.
+    pub(crate) root_pem: String,
 }
 
 pub(crate) struct Store {
@@ -87,12 +99,13 @@ impl Store {
 }
 
 impl Store {
-    pub(crate) async fn upsert_account(&mut self, account: Account) -> crate::Result<AccountId> {
+    pub(crate) async fn add_account(&mut self, account: Account) -> crate::Result<AccountId> {
+        account.validate()?;
         let roles = account.roles.clone();
         for role in &roles {
             ca::validate_role(role)?;
         }
-        let account_id = self.accounts.upsert(account)?;
+        let account_id = self.accounts.add(account)?;
 
         for role in roles {
             if self.cas.get(&role).is_none() {
@@ -101,6 +114,28 @@ impl Store {
         }
 
         Ok(account_id)
+    }
+
+    pub(crate) fn add_account_providers(
+        &mut self,
+        id: AccountId,
+        providers: &[Provider],
+    ) -> crate::Result<()> {
+        provider::check(providers)?;
+        self.accounts.add_providers(id, providers)
+    }
+
+    pub(crate) fn remove_account_providers(
+        &mut self,
+        id: AccountId,
+        kinds: &[Kind],
+    ) -> crate::Result<()> {
+        self.accounts.remove_providers(id, kinds)
+    }
+
+    pub(crate) fn list_accounts(&self, after: Option<AccountId>) -> crate::Result<Page> {
+        let (accounts, next) = self.accounts.list(after, PAGE_SIZE)?;
+        Ok(Page { accounts, next })
     }
 
     pub(crate) fn get_account(&self, id: AccountId) -> crate::Result<Account> {
@@ -170,6 +205,42 @@ impl Store {
         Ok(self
             .tokens
             .generate(Grant::session(account_id, role, ttl, additional_device)))
+    }
+
+    /// What it takes to send an invite to an account: the provider of `kind` it
+    /// has, and a new token. The provider is found first, so a token is only
+    /// made when there is somewhere to send it.
+    pub(crate) fn prepare_delivery(
+        &mut self,
+        account_id: AccountId,
+        role: Role,
+        ttl: Ttl,
+        additional_device: bool,
+        kind: Kind,
+    ) -> crate::Result<Delivery> {
+        let provider = self
+            .accounts
+            .get(account_id)?
+            .providers
+            .into_iter()
+            .find(|provider| provider.kind() == kind)
+            .ok_or(Error::NoProvider(kind))?;
+        let token = self.generate_token_for_account(account_id, role, ttl, additional_device)?;
+        let expires_at = self
+            .tokens
+            .expires_at(&token)
+            .expect("a token that was just made is there");
+        Ok(Delivery {
+            token,
+            expires_at,
+            provider,
+            root_pem: self.root_pem().to_owned(),
+        })
+    }
+
+    /// Makes `token` useless, for an invite that could not be delivered.
+    pub(crate) fn revoke_token(&mut self, token: &Token) {
+        self.tokens.consume(token);
     }
 
     /// A token that enrols a new administrator.
@@ -411,11 +482,11 @@ mod tests {
         PublicKey::from(csr.pem().unwrap())
     }
 
-    async fn account(store: &mut Store, email: &str, roles: &[&str]) -> AccountId {
+    async fn account(store: &mut Store, roles: &[&str]) -> AccountId {
         store
-            .upsert_account(Account {
-                email: email.to_owned(),
+            .add_account(Account {
                 roles: roles.iter().map(|r| Role::from(*r)).collect(),
+                providers: vec![],
             })
             .await
             .unwrap()
@@ -424,7 +495,7 @@ mod tests {
     #[tokio::test]
     async fn failed_issue_does_not_burn_token() {
         let (_dir, mut store) = store().await;
-        let id = account(&mut store, "a@x.com", &["ro"]).await;
+        let id = account(&mut store, &["ro"]).await;
         let token = store
             .generate_token_for_account(id, Role::from("ro"), Ttl::from(60), false)
             .unwrap();
@@ -445,7 +516,7 @@ mod tests {
     #[tokio::test]
     async fn token_requires_role_on_account() {
         let (_dir, mut store) = store().await;
-        let id = account(&mut store, "a@x.com", &["ro"]).await;
+        let id = account(&mut store, &["ro"]).await;
         assert!(matches!(
             store.generate_token_for_account(id, Role::from("rw"), Ttl::from(60), false),
             Err(Error::AccountNoRole(..))
@@ -457,9 +528,9 @@ mod tests {
         let (_dir, mut store) = store().await;
         assert!(matches!(
             store
-                .upsert_account(Account {
-                    email: "a@x.com".into(),
+                .add_account(Account {
                     roles: vec![Role::from("../../etc/passwd")],
+                    providers: vec![],
                 })
                 .await,
             Err(Error::InvalidRole(_))
@@ -469,7 +540,7 @@ mod tests {
     #[tokio::test]
     async fn new_session_replaces_same_role() {
         let (_dir, mut store) = store().await;
-        let id = account(&mut store, "a@x.com", &["ro"]).await;
+        let id = account(&mut store, &["ro"]).await;
         let mut ids = vec![];
         for _ in 0..2 {
             let token = store
@@ -591,7 +662,7 @@ mod tests {
     #[tokio::test]
     async fn expired_sessions_and_tokens_are_purged() {
         let (_dir, mut store) = store().await;
-        let id = account(&mut store, "a@x.com", &["ro", "rw"]).await;
+        let id = account(&mut store, &["ro", "rw"]).await;
         let token = |store: &mut Store, role: &str| {
             store
                 .generate_token_for_account(id, Role::from(role), Ttl::from(60), false)
@@ -615,7 +686,7 @@ mod tests {
     #[tokio::test]
     async fn removing_role_or_account_revokes_tokens_and_sessions() {
         let (_dir, mut store) = store().await;
-        let id = account(&mut store, "a@x.com", &["ro", "rw"]).await;
+        let id = account(&mut store, &["ro", "rw"]).await;
 
         let t_ro = store
             .generate_token_for_account(id, Role::from("ro"), Ttl::from(60), false)
@@ -687,9 +758,9 @@ mod persistence_tests {
         let (account, session) = {
             let mut store = Store::new(dir.path().join("db"), dir.path()).await.unwrap();
             let account = store
-                .upsert_account(Account {
-                    email: "a@x.com".into(),
+                .add_account(Account {
                     roles: vec![Role::from("ro")],
+                    providers: vec![],
                 })
                 .await
                 .unwrap();

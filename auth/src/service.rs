@@ -1,15 +1,18 @@
 use std::{
+    collections::BTreeMap,
     net::{IpAddr, SocketAddr},
     sync::Arc,
     time::{Duration, SystemTime},
 };
 
 use api::{
-    AdminId, Reason, Request, Response, account, admin,
+    AdminId, Reason, Request, Response, Secret, account, admin,
     identity::x509::{self, Subject},
+    invite::Invite,
+    provider::{Kind as ProviderKind, Provider},
     role, session, token,
 };
-use audit::{Audit, Outcome};
+use audit_log::AuditResult;
 use broto::{Decode as _, Encode as _};
 use futures_util::io::AsyncReadExt as _;
 use log::{error, info, warn};
@@ -26,6 +29,7 @@ use tokio_util::compat::TokioAsyncWriteCompatExt as _;
 
 use crate::{
     Error,
+    notify::Notify,
     privileged::{AshPriv, Removal},
     store::Store,
 };
@@ -33,9 +37,20 @@ use crate::{
 /// Everything a connection needs, shared by all of them.
 pub(crate) struct Shared {
     pub(crate) store: Mutex<Store>,
-    pub(crate) audit: Audit,
     /// The `ash-priv` socket for removals, if there is an `ash-priv`.
     pub(crate) priv_ash: Option<AshPriv>,
+    /// Sending invites through `ash-notify`, if it is set up.
+    pub(crate) delivery: Option<Delivery>,
+}
+
+/// What it takes to send an invite: `ash-notify`, and where the person is to
+/// enrol (the invite carries it).
+pub(crate) struct Delivery {
+    pub(crate) notify: Notify,
+    /// `host:port` the clients reach this authd at.
+    pub(crate) authd: String,
+    /// `host:port` of `ashd`, when it is known.
+    pub(crate) ashd: Option<String>,
 }
 
 /// Who is on the other end of a connection.
@@ -118,6 +133,27 @@ fn fail(request: &Request, reason: Reason) -> Response {
                     result,
                 })
             }
+            account::Request::AddProviders(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                account::Response::AddProvidersAck(account::AddProvidersAck {
+                    correlation_id,
+                    result,
+                })
+            }
+            account::Request::RemoveProviders(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                account::Response::RemoveProvidersAck(account::RemoveProvidersAck {
+                    correlation_id,
+                    result,
+                })
+            }
+            account::Request::List(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                account::Response::ListAck(account::ListAck {
+                    correlation_id,
+                    result,
+                })
+            }
         }),
         Request::Role(request) => Response::Role(match request {
             role::Request::Add(r) => {
@@ -158,13 +194,22 @@ fn fail(request: &Request, reason: Reason) -> Response {
                 })
             }
         }),
-        Request::Token(token::Request::Generate(r)) => {
-            let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
-            Response::Token(token::Response::GenerateAck(token::GenerateAck {
-                correlation_id,
-                result,
-            }))
-        }
+        Request::Token(request) => Response::Token(match request {
+            token::Request::Generate(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                token::Response::GenerateAck(token::GenerateAck {
+                    correlation_id,
+                    result,
+                })
+            }
+            token::Request::Deliver(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                token::Response::DeliverAck(token::DeliverAck {
+                    correlation_id,
+                    result,
+                })
+            }
+        }),
         Request::Admin(request) => Response::Admin(match request {
             admin::Request::Invite(r) => {
                 let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
@@ -203,12 +248,16 @@ fn name(request: &Request) -> &'static str {
         Request::Account(account::Request::Get(_)) => "Account.Get",
         Request::Account(account::Request::Remove(_)) => "Account.Remove",
         Request::Account(account::Request::RemoveRoles(_)) => "Account.RemoveRoles",
+        Request::Account(account::Request::AddProviders(_)) => "Account.AddProviders",
+        Request::Account(account::Request::RemoveProviders(_)) => "Account.RemoveProviders",
+        Request::Account(account::Request::List(_)) => "Account.List",
         Request::Role(role::Request::Add(_)) => "Role.Add",
         Request::Role(role::Request::Remove(_)) => "Role.Remove",
         Request::Session(session::Request::Auth(_)) => "Session.Auth",
         Request::Session(session::Request::Get(_)) => "Session.Get",
         Request::Session(session::Request::Revoke(_)) => "Session.Revoke",
         Request::Token(token::Request::Generate(_)) => "Token.Generate",
+        Request::Token(token::Request::Deliver(_)) => "Token.Deliver",
         Request::Admin(admin::Request::Invite(_)) => "Admin.Invite",
         Request::Admin(admin::Request::List(_)) => "Admin.List",
         Request::Admin(admin::Request::Revoke(_)) => "Admin.Revoke",
@@ -218,19 +267,32 @@ fn name(request: &Request) -> &'static str {
 fn is_read_only(request: &Request) -> bool {
     matches!(
         request,
-        Request::Account(account::Request::Get(_))
+        Request::Account(account::Request::Get(_) | account::Request::List(_))
             | Request::Session(session::Request::Get(_))
             | Request::Admin(admin::Request::List(_))
     )
 }
 
 /// Identifiers of what the request is about. Never the token or the CSR.
-fn detail_of(request: &Request, caller: &Caller) -> std::collections::BTreeMap<String, String> {
-    let mut pairs: Vec<(&str, String)> = vec![];
+fn detail_of(request: &Request, caller: &Caller) -> Vec<(&'static str, String)> {
+    let mut pairs: Vec<(&'static str, String)> = vec![];
     match request {
+        // Which providers, never where they lead: an address is a person's
+        // data and the audit log is not the place for it.
         Request::Account(account::Request::Add(r)) => {
-            pairs.push(("email", r.account.email.clone()));
             pairs.push(("roles", join(&r.account.roles)));
+            pairs.push((
+                "providers",
+                kinds(r.account.providers.iter().map(Provider::kind)),
+            ));
+        }
+        Request::Account(account::Request::AddProviders(r)) => {
+            pairs.push(("account", r.account_id.to_string()));
+            pairs.push(("providers", kinds(r.providers.iter().map(Provider::kind))));
+        }
+        Request::Account(account::Request::RemoveProviders(r)) => {
+            pairs.push(("account", r.account_id.to_string()));
+            pairs.push(("providers", kinds(r.kinds.iter().copied())));
         }
         Request::Account(account::Request::AddRoles(r)) => {
             pairs.push(("account", r.account_id.to_string()));
@@ -241,6 +303,7 @@ fn detail_of(request: &Request, caller: &Caller) -> std::collections::BTreeMap<S
             pairs.push(("roles", join(&r.roles)));
         }
         Request::Account(account::Request::Get(r)) => pairs.push(("account", r.id.to_string())),
+        Request::Account(account::Request::List(_)) => {}
         Request::Account(account::Request::Remove(r)) => pairs.push(("account", r.id.to_string())),
         Request::Role(role::Request::Add(r)) => pairs.push(("role", r.role.to_string())),
         Request::Role(role::Request::Remove(r)) => pairs.push(("role", r.role.to_string())),
@@ -256,6 +319,13 @@ fn detail_of(request: &Request, caller: &Caller) -> std::collections::BTreeMap<S
             pairs.push(("role", r.role.to_string()));
             pairs.push(("additional_device", r.additional_device.to_string()));
         }
+        // Which provider, never where it leads, and never the token.
+        Request::Token(token::Request::Deliver(r)) => {
+            pairs.push(("account", r.account_id.to_string()));
+            pairs.push(("role", r.role.to_string()));
+            pairs.push(("additional_device", r.additional_device.to_string()));
+            pairs.push(("provider", r.kind.to_string()));
+        }
         Request::Admin(admin::Request::Invite(r)) => pairs.push(("handle", r.handle.clone())),
         Request::Admin(admin::Request::Revoke(r)) => pairs.push(("admin", r.id.to_string())),
         Request::Admin(admin::Request::List(_)) => {}
@@ -263,7 +333,14 @@ fn detail_of(request: &Request, caller: &Caller) -> std::collections::BTreeMap<S
     if let Caller::Anonymous { source: Some(ip) } = caller {
         pairs.push(("source", ip.to_string()));
     }
-    audit::detail(pairs)
+    pairs
+}
+
+fn kinds(kinds: impl Iterator<Item = ProviderKind>) -> String {
+    kinds
+        .map(|kind| kind.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn join(roles: &[api::Role]) -> String {
@@ -275,14 +352,17 @@ fn join(roles: &[api::Role]) -> String {
 }
 
 /// Whether the response is a success, with the identifiers it produced.
-fn outcome_of(response: &Response) -> (Outcome, Vec<(&'static str, String)>) {
+fn outcome_of(response: &Response) -> (AuditResult, Vec<(&'static str, String)>) {
     fn out<T>(
         result: &Result<T, api::Reason>,
         ok: impl FnOnce(&T) -> Vec<(&'static str, String)>,
-    ) -> (Outcome, Vec<(&'static str, String)>) {
+    ) -> (AuditResult, Vec<(&'static str, String)>) {
         match result {
-            Ok(value) => (Outcome::Ok, ok(value)),
-            Err(reason) => (Outcome::Error, vec![("reason", reason.as_ref().to_owned())]),
+            Ok(value) => (AuditResult::Success, ok(value)),
+            Err(reason) => (
+                AuditResult::Failure,
+                vec![("reason", reason.as_ref().to_owned())],
+            ),
         }
     }
     fn none<T>(_: &T) -> Vec<(&'static str, String)> {
@@ -299,6 +379,11 @@ fn outcome_of(response: &Response) -> (Outcome, Vec<(&'static str, String)>) {
             account::Response::RemoveRolesAck(r) => out(&r.result, |s| {
                 vec![("revoked_sessions", s.len().to_string())]
             }),
+            account::Response::ListAck(r) => out(&r.result, |page| {
+                vec![("accounts", page.accounts.len().to_string())]
+            }),
+            account::Response::AddProvidersAck(r) => out(&r.result, none),
+            account::Response::RemoveProvidersAck(r) => out(&r.result, none),
         },
         Response::Role(response) => match response {
             role::Response::AddAck(r) => out(&r.result, none),
@@ -314,11 +399,73 @@ fn outcome_of(response: &Response) -> (Outcome, Vec<(&'static str, String)>) {
             session::Response::RevokeAck(r) => out(&r.result, none),
         },
         Response::Token(token::Response::GenerateAck(r)) => out(&r.result, none),
+        Response::Token(token::Response::DeliverAck(r)) => out(&r.result, none),
         Response::Admin(response) => match response {
             admin::Response::InviteAck(r) => out(&r.result, none),
             admin::Response::ListAck(r) => out(&r.result, none),
             admin::Response::RevokeAck(r) => out(&r.result, none),
         },
+    }
+}
+
+/// What a request is, for the audit log.
+#[derive(Clone, Copy)]
+enum Kind {
+    Authentication,
+    Change,
+    Admin,
+    Call,
+}
+
+fn kind_of(request: &Request) -> Kind {
+    match request {
+        Request::Session(session::Request::Auth(_)) => Kind::Authentication,
+        Request::Account(
+            account::Request::Add(_)
+            | account::Request::AddRoles(_)
+            | account::Request::Remove(_)
+            | account::Request::RemoveRoles(_)
+            | account::Request::AddProviders(_)
+            | account::Request::RemoveProviders(_),
+        )
+        | Request::Role(role::Request::Add(_) | role::Request::Remove(_)) => Kind::Change,
+        Request::Session(session::Request::Revoke(_))
+        | Request::Token(token::Request::Generate(_) | token::Request::Deliver(_))
+        | Request::Admin(admin::Request::Invite(_) | admin::Request::Revoke(_)) => Kind::Admin,
+        Request::Account(account::Request::Get(_) | account::Request::List(_))
+        | Request::Session(session::Request::Get(_))
+        | Request::Admin(admin::Request::List(_)) => Kind::Call,
+    }
+}
+
+/// Writes one audit record, and fails if the audit log is, or has become,
+/// unhealthy. A request that is about to run and has no result yet is
+/// [`AuditResult::NotApplicable`]. `detail` holds identifiers, never secrets.
+fn record(
+    kind: Kind,
+    method: &str,
+    principal: &str,
+    result: AuditResult,
+    detail: Vec<(&'static str, String)>,
+) -> audit_log::Result<()> {
+    let params = serde_json::json!(detail.into_iter().collect::<BTreeMap<_, _>>());
+    macro_rules! emit {
+        ($event:ident) => {
+            audit_log::audit!(
+                $event,
+                result,
+                principal = principal,
+                method = method,
+                params = params
+            )
+        };
+    }
+    match (result, kind) {
+        (AuditResult::Denied, _) => emit!(AuthorizationCheck),
+        (_, Kind::Authentication) => emit!(AuthenticationAttempt),
+        (_, Kind::Change) => emit!(ConfigurationChange),
+        (_, Kind::Admin) => emit!(AdminAction),
+        (_, Kind::Call) => emit!(MethodInvocation),
     }
 }
 
@@ -329,11 +476,9 @@ fn outcome_of(response: &Response) -> (Outcome, Vec<(&'static str, String)>) {
 pub(crate) async fn dispatch(shared: &Shared, caller: &Caller, request: Request) -> Response {
     let (event, actor) = (name(&request), caller.label());
     let detail = detail_of(&request, caller);
-    let audit = |outcome, detail| {
-        shared
-            .audit
-            .record(event, outcome, &actor, detail)
-            .inspect_err(|err| error!("audit: {err}"))
+    let kind = kind_of(&request);
+    let audit = |result, detail: Vec<(&'static str, String)>| {
+        record(kind, event, &actor, result, detail).inspect_err(|err| error!("audit: {err}"))
     };
 
     // The credentials are checked on every request, not only at connect: an
@@ -347,26 +492,26 @@ pub(crate) async fn dispatch(shared: &Shared, caller: &Caller, request: Request)
     if !admin_valid || !allowed(caller, &request) {
         warn!("{actor}: {event} refused");
         let mut detail = detail;
-        detail.insert("reason".to_owned(), "permission denied".to_owned());
-        _ = audit(Outcome::Denied, detail);
+        detail.push(("reason", "permission denied".to_owned()));
+        _ = audit(AuditResult::Denied, detail);
         return fail(&request, reason(Error::PermissionDenied));
     }
 
     let mutating = !is_read_only(&request);
-    if mutating && audit(Outcome::Attempt, detail.clone()).is_err() {
+    if mutating && audit(AuditResult::NotApplicable, detail.clone()).is_err() {
         return fail(&request, Reason::new("audit log unavailable".to_owned()));
     }
 
     info!("{actor}: {event}");
     let removal = removal_of(&request);
-    let response = execute(&shared.store, caller, request).await;
+    let response = execute(shared, caller, request).await;
 
     let (outcome, extra) = outcome_of(&response);
     let mut detail = detail;
-    detail.extend(extra.into_iter().map(|(k, v)| (k.to_owned(), v)));
+    detail.extend(extra);
     _ = audit(outcome, detail);
 
-    if let (Outcome::Ok, Some(removal)) = (outcome, removal) {
+    if let (AuditResult::Success, Some(removal)) = (outcome, removal) {
         deprovision(shared, &actor, removal).await;
     }
     response
@@ -408,26 +553,78 @@ async fn deprovision(shared: &Shared, actor: &str, removal: Removal) {
     let (outcome, detail) = match timeout(PRIV_TIMEOUT, work).await {
         Ok(Ok(users)) => {
             let users: Vec<_> = users.iter().map(ToString::to_string).collect();
-            (Outcome::Ok, ("users", users.join(",")))
+            (AuditResult::Success, ("users", users.join(",")))
         }
-        Ok(Err(err)) => (Outcome::Error, ("reason", err.to_string())),
-        Err(_) => (Outcome::Error, ("reason", "timed out".to_owned())),
+        Ok(Err(err)) => (AuditResult::Failure, ("reason", err.to_string())),
+        Err(_) => (AuditResult::Failure, ("reason", "timed out".to_owned())),
     };
-    if outcome == Outcome::Error {
+    if outcome == AuditResult::Failure {
         error!("ash-priv could not remove the users: {}", detail.1);
     }
-    _ = shared.audit.record(
+    _ = record(
+        Kind::Admin,
         "privilege.deprovision",
-        outcome,
         actor,
-        audit::detail([detail]),
+        outcome,
+        vec![detail],
     );
 }
 
 const PRIV_TIMEOUT: Duration = Duration::from_secs(30);
 
-async fn execute(store: &Mutex<Store>, caller: &Caller, request: Request) -> Response {
-    let mut store = store.lock().await;
+/// Makes a token, sends it to the person as an invite and answers whether that
+/// worked. The admin never sees the token, and if it could not be delivered it
+/// is revoked: nothing is left over.
+async fn deliver_invite(shared: &Shared, deliver: token::Deliver) -> token::DeliverAck {
+    let correlation_id = deliver.correlation_id;
+    let result = send_invite(shared, deliver).await.map_err(reason);
+    token::DeliverAck {
+        correlation_id,
+        result,
+    }
+}
+
+async fn send_invite(shared: &Shared, deliver: token::Deliver) -> crate::Result<()> {
+    let delivery = shared
+        .delivery
+        .as_ref()
+        .ok_or(Error::DeliveryNotConfigured)?;
+    let prepared = shared.store.lock().await.prepare_delivery(
+        deliver.account_id,
+        deliver.role,
+        deliver.ttl,
+        deliver.additional_device,
+        deliver.kind,
+    )?;
+
+    let invite = Invite {
+        authd: delivery.authd.clone(),
+        ashd: delivery.ashd.clone(),
+        token: prepared.token.as_ref().to_owned(),
+        expires_at: prepared.expires_at,
+        root_ca: prepared.root_pem.clone(),
+    };
+    let sent = match crate::bootstrap::fingerprint(&prepared.root_pem) {
+        Ok(fingerprint) => delivery
+            .notify
+            .deliver(
+                prepared.provider,
+                Secret::from(invite.format()),
+                prepared.expires_at,
+                fingerprint,
+            )
+            .await
+            .map_err(Error::from),
+        Err(err) => Err(err),
+    };
+    if sent.is_err() {
+        shared.store.lock().await.revoke_token(&prepared.token);
+    }
+    sent
+}
+
+async fn execute(shared: &Shared, caller: &Caller, request: Request) -> Response {
+    let mut store = shared.store.lock().await;
     match request {
         Request::Account(request) => Response::Account(match request {
             account::Request::Add(account::Add {
@@ -435,7 +632,7 @@ async fn execute(store: &Mutex<Store>, caller: &Caller, request: Request) -> Res
                 account,
             }) => account::Response::AddAck(account::AddAck {
                 correlation_id,
-                result: store.upsert_account(account).await.map_err(reason),
+                result: store.add_account(account).await.map_err(reason),
             }),
             account::Request::AddRoles(account::AddRoles {
                 correlation_id,
@@ -454,6 +651,13 @@ async fn execute(store: &Mutex<Store>, caller: &Caller, request: Request) -> Res
                     result: store.get_account(id).map_err(reason),
                 })
             }
+            account::Request::List(account::List {
+                correlation_id,
+                after,
+            }) => account::Response::ListAck(account::ListAck {
+                correlation_id,
+                result: store.list_accounts(after).map_err(reason),
+            }),
             account::Request::Remove(account::Remove { correlation_id, id }) => {
                 account::Response::RemoveAck(account::RemoveAck {
                     correlation_id,
@@ -468,6 +672,26 @@ async fn execute(store: &Mutex<Store>, caller: &Caller, request: Request) -> Res
                 correlation_id,
                 result: store
                     .remove_account_roles(account_id, &roles)
+                    .map_err(reason),
+            }),
+            account::Request::AddProviders(account::AddProviders {
+                correlation_id,
+                account_id,
+                providers,
+            }) => account::Response::AddProvidersAck(account::AddProvidersAck {
+                correlation_id,
+                result: store
+                    .add_account_providers(account_id, &providers)
+                    .map_err(reason),
+            }),
+            account::Request::RemoveProviders(account::RemoveProviders {
+                correlation_id,
+                account_id,
+                kinds,
+            }) => account::Response::RemoveProvidersAck(account::RemoveProvidersAck {
+                correlation_id,
+                result: store
+                    .remove_account_providers(account_id, &kinds)
                     .map_err(reason),
             }),
         }),
@@ -533,6 +757,13 @@ async fn execute(store: &Mutex<Store>, caller: &Caller, request: Request) -> Res
                 .generate_token_for_account(account_id, role, ttl, additional_device)
                 .map_err(reason),
         })),
+        Request::Token(token::Request::Deliver(deliver)) => {
+            // Talking to a provider takes seconds, the store is not held for it.
+            drop(store);
+            Response::Token(token::Response::DeliverAck(
+                deliver_invite(shared, deliver).await,
+            ))
+        }
         Request::Admin(request) => Response::Admin(match request {
             admin::Request::Invite(admin::Invite {
                 correlation_id,
@@ -711,7 +942,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Once;
 
     use api::{
         AccountId, CorrelationId, PublicKey, Role,
@@ -723,8 +953,6 @@ mod tests {
     use super::*;
     use crate::test_util::init_ids;
 
-    static LOG_INIT: Once = Once::new();
-
     fn csr() -> PublicKey {
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
         let csr = CertificateParams::new(vec![])
@@ -734,20 +962,55 @@ mod tests {
         PublicKey::from(csr.pem().unwrap())
     }
 
-    async fn store() -> (tempfile::TempDir, Arc<Shared>) {
-        LOG_INIT.call_once(|| {
-            env_logger::init();
-        });
+    /// The audit log is process-wide. A test that breaks it holds this
+    /// exclusively, all the others share it.
+    static HEALTH: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+    enum Hold {
+        Shared(#[allow(dead_code)] std::sync::RwLockReadGuard<'static, ()>),
+        Exclusive(#[allow(dead_code)] std::sync::RwLockWriteGuard<'static, ()>),
+    }
+
+    /// The directory of a test, and its claim on the audit log's health.
+    struct Dir {
+        dir: tempfile::TempDir,
+        hold: Hold,
+    }
+
+    impl Dir {
+        fn path(&self) -> &std::path::Path {
+            self.dir.path()
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            if matches!(self.hold, Hold::Exclusive(_)) {
+                audit_log::HEALTHY.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
+    async fn store() -> (Dir, Arc<Shared>) {
+        fixture(false).await
+    }
+
+    async fn fixture(exclusive: bool) -> (Dir, Arc<Shared>) {
         init_ids();
+        audit_log::init(&Default::default()).unwrap();
+        let hold = if exclusive {
+            Hold::Exclusive(HEALTH.write().unwrap_or_else(|e| e.into_inner()))
+        } else {
+            Hold::Shared(HEALTH.read().unwrap_or_else(|e| e.into_inner()))
+        };
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().join("db"), dir.path()).await.unwrap();
-        let audit = Audit::open(dir.path().join("audit.jsonl"), "authd").unwrap();
         (
-            dir,
+            Dir { dir, hold },
             Arc::new(Shared {
                 store: Mutex::new(store),
-                audit,
                 priv_ash: None,
+                delivery: None,
             }),
         )
     }
@@ -756,8 +1019,8 @@ mod tests {
         Request::Account(account::Request::Add(account::Add {
             correlation_id: CorrelationId::from(n),
             account: Account {
-                email: "cats@gmail.com".to_string(),
                 roles: vec![Role::from("admin")],
+                providers: vec![],
             },
         }))
     }
@@ -786,7 +1049,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn accounts_add_and_update_over_the_wire() -> anyhow::Result<()> {
+    async fn accounts_are_added_over_the_wire() -> anyhow::Result<()> {
         let (_dir, store) = store().await;
 
         let (request_reader, request_writer) = tokio::io::duplex(1024);
@@ -814,8 +1077,8 @@ mod tests {
 
         assert_eq!(responses.len(), 2);
         let first = add_ack(&responses[0], 1).expect("account must be added");
-        let second = add_ack(&responses[1], 2).expect("account must be updated");
-        assert_eq!(first, second, "upsert must keep the account id");
+        let second = add_ack(&responses[1], 2).expect("account must be added");
+        assert_ne!(first, second, "every add is a new account");
         Ok(())
     }
 
@@ -873,8 +1136,12 @@ mod tests {
         );
         // and it is on the record
         drop(seen);
-        let log = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
-        assert_eq!(log.matches("privilege.deprovision").count(), 2);
+        let log = audit_log::read_for_tests();
+        let recorded = log
+            .lines()
+            .filter(|l| l.contains("privilege.deprovision") && l.contains("ash-test"))
+            .count();
+        assert_eq!(recorded, 2);
     }
 
     #[tokio::test]
@@ -893,12 +1160,12 @@ mod tests {
         )
         .await;
         assert!(!format!("{response:?}").contains("Err"), "{response:?}");
-        let log = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
+        let log = audit_log::read_for_tests();
         let line = log
             .lines()
-            .find(|l| l.contains("privilege.deprovision"))
+            .find(|l| l.contains("privilege.deprovision") && l.contains("failure"))
             .unwrap();
-        assert!(line.contains("\"outcome\":\"error\""), "{line}");
+        assert!(line.contains("\"result\":\"failure\""), "{line}");
     }
 
     #[tokio::test]
@@ -1095,7 +1362,7 @@ mod tests {
 
     #[tokio::test]
     async fn everything_is_audited_and_nothing_secret_is_logged() {
-        let (dir, store) = store().await;
+        let (_dir, store) = store().await;
         store
             .store
             .lock()
@@ -1133,21 +1400,15 @@ mod tests {
         )
         .await;
 
-        let path = dir.path().join("audit.jsonl");
-        let (count, _) = audit::verify(&path).unwrap();
-        assert_eq!(
-            count, 5,
-            "invite attempt+result, one denied, redeem attempt+result"
-        );
-        let log = std::fs::read_to_string(&path).unwrap();
+        let log = audit_log::read_for_tests();
 
         // who did what, with what result
-        assert!(log.contains(r#""event":"Admin.Invite""#));
-        assert!(log.contains(r#""actor":"local""#));
-        assert!(log.contains(r#""outcome":"attempt""#));
-        assert!(log.contains(r#""outcome":"denied""#));
-        assert!(log.contains(r#""actor":"anonymous@192.0.2.7""#));
-        assert!(log.contains(r#""event":"Session.Auth""#));
+        assert!(log.contains(r#""method":"Admin.Invite""#));
+        assert!(log.contains(r#""principal":"local""#));
+        assert!(log.contains(r#""result":"not_applicable""#));
+        assert!(log.contains(r#""result":"denied""#));
+        assert!(log.contains(r#""principal":"anonymous@192.0.2.7""#));
+        assert!(log.contains(r#""method":"Session.Auth""#));
 
         // secrets stay out
         let token: String = token.into();
@@ -1157,8 +1418,8 @@ mod tests {
 
     #[tokio::test]
     async fn changes_are_refused_when_the_audit_log_is_broken() {
-        let (_dir, store) = store().await;
-        store.audit.poison();
+        let (_dir, store) = fixture(true).await;
+        audit_log::HEALTHY.store(false, std::sync::atomic::Ordering::SeqCst);
 
         // a change is refused and does not happen
         let response = dispatch(&store, &Caller::Local, add_account(1)).await;
@@ -1238,5 +1499,586 @@ mod tests {
             not_after: SystemTime::now() - Duration::from_secs(1),
         };
         assert!(denied(&dispatch(&store, &caller, add_account(1)).await));
+    }
+    mod list {
+        use api::provider::{Kind, Provider};
+
+        use super::*;
+
+        async fn page(
+            shared: &Shared,
+            caller: &Caller,
+            after: Option<AccountId>,
+        ) -> Result<account::Page, Reason> {
+            let request = Request::Account(account::Request::List(account::List {
+                correlation_id: CorrelationId::from(9),
+                after,
+            }));
+            match dispatch(shared, caller, request).await {
+                Response::Account(account::Response::ListAck(ack)) => ack.result,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        async fn add(shared: &Shared, role: &str, providers: Vec<Provider>) -> AccountId {
+            let request = Request::Account(account::Request::Add(account::Add {
+                correlation_id: CorrelationId::from(1),
+                account: Account {
+                    roles: vec![Role::from(role)],
+                    providers,
+                },
+            }));
+            let response = dispatch(shared, &Caller::Local, request).await;
+            add_ack(&response, 1).expect("the account must be added")
+        }
+
+        #[tokio::test]
+        async fn an_admin_pages_through_every_account() {
+            let (_dir, shared) = store().await;
+            let mut added = vec![];
+            for n in 0..(account::PAGE_SIZE + 5) {
+                added.push(add(&shared, &format!("r{}", n % 3), vec![]).await);
+            }
+
+            let (mut seen, mut after, mut pages) = (vec![], None, 0);
+            loop {
+                let page = page(&shared, &Caller::Local, after).await.unwrap();
+                assert!(page.accounts.len() <= account::PAGE_SIZE);
+                seen.extend(page.accounts.iter().map(|a| a.id));
+                pages += 1;
+                match page.next {
+                    Some(next) => after = Some(next),
+                    None => break,
+                }
+            }
+            assert_eq!(pages, 2);
+            seen.sort();
+            added.sort();
+            assert_eq!(seen, added);
+        }
+
+        #[tokio::test]
+        async fn it_shows_roles_and_kinds_but_never_addresses() {
+            let (_dir, shared) = store().await;
+            let id = add(
+                &shared,
+                "listed",
+                vec![
+                    Provider::new(Kind::Email, "list-canary-5e1d@example.com").unwrap(),
+                    Provider::new(Kind::Ntfy, "list-canary-topic-5e1d").unwrap(),
+                ],
+            )
+            .await;
+
+            let page = page(&shared, &Caller::Local, None).await.unwrap();
+            let mine = page.accounts.iter().find(|a| a.id == id).unwrap();
+            assert_eq!(mine.roles, [Role::from("listed")]);
+            assert_eq!(mine.providers, [Kind::Email, Kind::Ntfy]);
+            assert!(!format!("{page:?}").contains("canary"));
+
+            let log = audit_log::read_for_tests();
+            assert!(log.contains(r#""method":"Account.List""#));
+            assert!(
+                !log.contains("list-canary"),
+                "an address reached the audit log"
+            );
+        }
+
+        #[tokio::test]
+        async fn only_administration_may_list() {
+            let (_dir, shared) = store().await;
+            add(&shared, "ro", vec![]).await;
+            let anonymous = Caller::Anonymous { source: None };
+            for caller in [&anonymous, &Caller::Server] {
+                let reason = page(&shared, caller, None).await.unwrap_err();
+                assert_eq!(reason.as_ref(), "Permission denied");
+            }
+        }
+
+        #[tokio::test]
+        async fn listing_does_not_need_the_audit_log_to_be_writable() {
+            // a read, like `Account.Get`: refusing it would only lock the
+            // admin out of looking at what is there
+            assert!(super::is_read_only(&Request::Account(
+                account::Request::List(account::List {
+                    correlation_id: CorrelationId::from(1),
+                    after: None,
+                })
+            )));
+        }
+    }
+
+    mod deliver {
+        use std::sync::Mutex as StdMutex;
+
+        use api::{
+            notify::{Refusal, Request as NotifyRequest, Response as NotifyResponse},
+            provider::{Kind, Provider},
+        };
+        use tokio::net::UnixListener;
+
+        use super::*;
+
+        const AUTHD: &str = "auth.example.com:2223";
+        const ASHD: &str = "shell.example.com:2222";
+
+        /// A fake `ash-notify` that remembers every request and answers with
+        /// `answer`.
+        struct FakeNotify {
+            socket: std::path::PathBuf,
+            seen: Arc<StdMutex<Vec<api::notify::Deliver>>>,
+        }
+
+        fn fake_notify(dir: &Dir, answer: Option<Refusal>) -> FakeNotify {
+            let socket = dir.path().join("notify.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let seen = Arc::new(StdMutex::new(vec![]));
+            let record = seen.clone();
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let mut channel = ipc::Channel::<NotifyResponse, NotifyRequest>::new(stream);
+                    let Ok((NotifyRequest::Deliver(deliver), _)) = channel.recv().await else {
+                        continue;
+                    };
+                    let correlation_id = deliver.correlation_id;
+                    record.lock().unwrap().push(deliver);
+                    let response = match answer {
+                        None => NotifyResponse::Delivered { correlation_id },
+                        Some(refusal) => NotifyResponse::Refused {
+                            correlation_id,
+                            refusal,
+                        },
+                    };
+                    _ = channel.send(&response, None).await;
+                }
+            });
+            FakeNotify { socket, seen }
+        }
+
+        /// A store whose `authd` can deliver through `notify`.
+        async fn delivering(answer: Option<Refusal>) -> (Dir, Arc<Shared>, FakeNotify) {
+            let (dir, mut shared) = store().await;
+            let notify = fake_notify(&dir, answer);
+            Arc::get_mut(&mut shared).unwrap().delivery = Some(Delivery {
+                notify: Notify::new(&notify.socket),
+                authd: AUTHD.to_owned(),
+                ashd: Some(ASHD.to_owned()),
+            });
+            (dir, shared, notify)
+        }
+
+        async fn account(shared: &Shared, providers: Vec<Provider>) -> AccountId {
+            let request = Request::Account(account::Request::Add(account::Add {
+                correlation_id: CorrelationId::from(1),
+                account: Account {
+                    roles: vec![Role::from("ro")],
+                    providers,
+                },
+            }));
+            add_ack(&dispatch(shared, &Caller::Local, request).await, 1).unwrap()
+        }
+
+        fn ntfy(topic: &str) -> Provider {
+            Provider::new(Kind::Ntfy, topic).unwrap()
+        }
+
+        async fn deliver(
+            shared: &Shared,
+            caller: &Caller,
+            id: AccountId,
+            kind: Kind,
+        ) -> Result<(), Reason> {
+            let request = Request::Token(token::Request::Deliver(token::Deliver {
+                correlation_id: CorrelationId::from(2),
+                account_id: id,
+                role: Role::from("ro"),
+                ttl: api::Ttl::from(3600),
+                additional_device: false,
+                kind,
+            }));
+            match dispatch(shared, caller, request).await {
+                Response::Token(token::Response::DeliverAck(ack)) => ack.result,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        /// The invite that was handed over, and whether its token still works.
+        async fn redeemable(shared: &Shared, delivered: &api::notify::Deliver) -> (Invite, bool) {
+            let invite = Invite::decode(delivered.invite.expose()).unwrap();
+            let request = Request::Session(session::Request::Auth(session::Auth {
+                correlation_id: CorrelationId::from(3),
+                token: api::Token::from(invite.token.clone()),
+                public_key: csr(),
+            }));
+            let anonymous = Caller::Anonymous { source: None };
+            let ok = matches!(
+                dispatch(shared, &anonymous, request).await,
+                Response::Session(session::Response::AuthAck(session::AuthAck {
+                    result: Ok(_),
+                    ..
+                }))
+            );
+            (invite, ok)
+        }
+
+        mod delivers {
+            use super::*;
+
+            #[tokio::test]
+            async fn an_invite_that_pins_this_authd_and_works_once() {
+                let (_dir, shared, notify) = delivering(None).await;
+                let id = account(&shared, vec![ntfy("bob-topic-1")]).await;
+
+                deliver(&shared, &Caller::Local, id, Kind::Ntfy)
+                    .await
+                    .unwrap();
+
+                let delivered = notify.seen.lock().unwrap().remove(0);
+                assert_eq!(delivered.provider, ntfy("bob-topic-1"));
+                let root = shared.store.lock().await.root_pem().to_owned();
+                assert_eq!(
+                    delivered.fingerprint,
+                    crate::bootstrap::fingerprint(&root).unwrap()
+                );
+
+                let (invite, works) = redeemable(&shared, &delivered).await;
+                assert!(works, "the token in the invite must enrol");
+                assert_eq!(
+                    (invite.authd.as_str(), invite.ashd.as_deref()),
+                    (AUTHD, Some(ASHD))
+                );
+                assert_eq!(invite.root_ca, root, "the invite pins this authd's root CA");
+                assert_eq!(delivered.expires_at, invite.expires_at);
+                assert!(invite.expires_at > crate::unix_now());
+            }
+
+            #[tokio::test]
+            async fn the_ack_carries_nothing_but_success() {
+                let (_dir, shared, _notify) = delivering(None).await;
+                let id = account(&shared, vec![ntfy("bob-topic-1")]).await;
+                let request = Request::Token(token::Request::Deliver(token::Deliver {
+                    correlation_id: CorrelationId::from(2),
+                    account_id: id,
+                    role: Role::from("ro"),
+                    ttl: api::Ttl::from(3600),
+                    additional_device: false,
+                    kind: Kind::Ntfy,
+                }));
+                let response = dispatch(&shared, &Caller::Local, request).await;
+                let Response::Token(token::Response::DeliverAck(ack)) = &response else {
+                    panic!("{response:?}");
+                };
+                assert_eq!(ack.result, Ok(()));
+                assert!(!format!("{response:?}").contains("ash-invite"));
+            }
+        }
+
+        mod revokes_the_token {
+            use super::*;
+
+            #[tokio::test]
+            async fn when_ash_notify_could_not_deliver() {
+                for refusal in [Refusal::Failed, Refusal::NotEnabled, Refusal::TooLong] {
+                    let (_dir, shared, notify) = delivering(Some(refusal)).await;
+                    let id = account(&shared, vec![ntfy("bob-topic-1")]).await;
+
+                    let reason = deliver(&shared, &Caller::Local, id, Kind::Ntfy)
+                        .await
+                        .unwrap_err();
+                    assert_eq!(reason.as_ref(), refusal.to_string());
+
+                    let delivered = notify.seen.lock().unwrap().remove(0);
+                    let (_, works) = redeemable(&shared, &delivered).await;
+                    assert!(!works, "{refusal}: an undelivered token must not enrol");
+                }
+            }
+
+            #[tokio::test]
+            async fn when_ash_notify_is_not_there() {
+                let (dir, mut shared) = store().await;
+                Arc::get_mut(&mut shared).unwrap().delivery = Some(Delivery {
+                    notify: Notify::new(dir.path().join("nobody.sock")),
+                    authd: AUTHD.to_owned(),
+                    ashd: None,
+                });
+                let id = account(&shared, vec![ntfy("bob-topic-1")]).await;
+                let reason = deliver(&shared, &Caller::Local, id, Kind::Ntfy)
+                    .await
+                    .unwrap_err();
+                assert_eq!(reason.as_ref(), "ash-notify is not reachable");
+            }
+        }
+
+        mod refuses {
+            use super::*;
+
+            #[tokio::test]
+            async fn a_kind_the_account_does_not_have_and_makes_no_token() {
+                let (_dir, shared, notify) = delivering(None).await;
+                let id = account(&shared, vec![ntfy("bob-topic-1")]).await;
+                let reason = deliver(&shared, &Caller::Local, id, Kind::Email)
+                    .await
+                    .unwrap_err();
+                assert_eq!(reason.as_ref(), "the account has no email provider");
+                assert!(notify.seen.lock().unwrap().is_empty());
+            }
+
+            #[tokio::test]
+            async fn when_delivery_is_not_set_up() {
+                let (_dir, shared) = store().await;
+                let id = account(&shared, vec![ntfy("bob-topic-1")]).await;
+                let reason = deliver(&shared, &Caller::Local, id, Kind::Ntfy)
+                    .await
+                    .unwrap_err();
+                assert!(reason.as_ref().contains("not set up"), "{reason:?}");
+            }
+
+            #[tokio::test]
+            async fn a_role_the_account_does_not_have() {
+                let (_dir, shared, notify) = delivering(None).await;
+                let id = account(&shared, vec![ntfy("bob-topic-1")]).await;
+                let request = Request::Token(token::Request::Deliver(token::Deliver {
+                    correlation_id: CorrelationId::from(2),
+                    account_id: id,
+                    role: Role::from("admin"),
+                    ttl: api::Ttl::from(3600),
+                    additional_device: false,
+                    kind: Kind::Ntfy,
+                }));
+                let response = dispatch(&shared, &Caller::Local, request).await;
+                assert!(format!("{response:?}").contains("Err"), "{response:?}");
+                assert!(notify.seen.lock().unwrap().is_empty());
+            }
+
+            #[tokio::test]
+            async fn anyone_but_administration() {
+                let (_dir, shared, notify) = delivering(None).await;
+                let id = account(&shared, vec![ntfy("bob-topic-1")]).await;
+                let anonymous = Caller::Anonymous { source: None };
+                for caller in [&anonymous, &Caller::Server] {
+                    let reason = deliver(&shared, caller, id, Kind::Ntfy).await.unwrap_err();
+                    assert_eq!(reason.as_ref(), "Permission denied");
+                }
+                assert!(notify.seen.lock().unwrap().is_empty());
+            }
+        }
+
+        mod audit {
+            use super::*;
+
+            #[tokio::test]
+            async fn names_the_provider_and_never_the_token_the_invite_or_the_address() {
+                let (_dir, shared, notify) = delivering(None).await;
+                let id = account(&shared, vec![ntfy("deliver-canary-topic-8c4e")]).await;
+                deliver(&shared, &Caller::Local, id, Kind::Ntfy)
+                    .await
+                    .unwrap();
+
+                let delivered = notify.seen.lock().unwrap().remove(0);
+                let token = Invite::decode(delivered.invite.expose()).unwrap().token;
+
+                let log = audit_log::read_for_tests();
+                assert!(log.contains(r#""method":"Token.Deliver""#));
+                assert!(log.contains(r#""provider":"ntfy""#));
+                assert!(
+                    !log.contains("deliver-canary"),
+                    "the address reached the audit log"
+                );
+                assert!(!log.contains(&token), "the token reached the audit log");
+                assert!(
+                    !log.contains("ash-invite"),
+                    "the invite reached the audit log"
+                );
+            }
+        }
+    }
+
+    mod providers {
+        use api::provider::{Kind, Provider};
+
+        use super::*;
+
+        fn provider(kind: Kind, value: &str) -> Provider {
+            Provider::new(kind, value).unwrap()
+        }
+
+        fn account_with(providers: Vec<Provider>) -> Request {
+            Request::Account(account::Request::Add(account::Add {
+                correlation_id: CorrelationId::from(1),
+                account: Account {
+                    roles: vec![Role::from("ro")],
+                    providers,
+                },
+            }))
+        }
+
+        async fn add(shared: &Shared, providers: Vec<Provider>) -> AccountId {
+            let response = dispatch(shared, &Caller::Local, account_with(providers)).await;
+            add_ack(&response, 1).expect("the account must be added")
+        }
+
+        async fn set(
+            shared: &Shared,
+            caller: &Caller,
+            id: AccountId,
+            providers: Vec<Provider>,
+        ) -> Result<(), Reason> {
+            let request = Request::Account(account::Request::AddProviders(account::AddProviders {
+                correlation_id: CorrelationId::from(2),
+                account_id: id,
+                providers,
+            }));
+            match dispatch(shared, caller, request).await {
+                Response::Account(account::Response::AddProvidersAck(ack)) => ack.result,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        async fn unset(shared: &Shared, id: AccountId, kinds: Vec<Kind>) -> Result<(), Reason> {
+            let request = Request::Account(account::Request::RemoveProviders(
+                account::RemoveProviders {
+                    correlation_id: CorrelationId::from(3),
+                    account_id: id,
+                    kinds,
+                },
+            ));
+            match dispatch(shared, &Caller::Local, request).await {
+                Response::Account(account::Response::RemoveProvidersAck(ack)) => ack.result,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        async fn providers_of(shared: &Shared, id: AccountId) -> Vec<Provider> {
+            let request = Request::Account(account::Request::Get(account::Get {
+                correlation_id: CorrelationId::from(4),
+                id,
+            }));
+            match dispatch(shared, &Caller::Local, request).await {
+                Response::Account(account::Response::GetAck(ack)) => ack.result.unwrap().providers,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        #[tokio::test]
+        async fn are_set_replaced_and_removed_over_the_wire() {
+            let (_dir, shared) = store().await;
+            let id = add(&shared, vec![provider(Kind::Email, "old@example.com")]).await;
+
+            set(
+                &shared,
+                &Caller::Local,
+                id,
+                vec![
+                    provider(Kind::Email, "new@example.com"),
+                    provider(Kind::Ntfy, "bob-topic-1"),
+                ],
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                providers_of(&shared, id).await,
+                [
+                    provider(Kind::Email, "new@example.com"),
+                    provider(Kind::Ntfy, "bob-topic-1"),
+                ]
+            );
+
+            unset(&shared, id, vec![Kind::Email]).await.unwrap();
+            assert_eq!(
+                providers_of(&shared, id).await,
+                [provider(Kind::Ntfy, "bob-topic-1")]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_bad_one_is_refused_and_its_value_is_not_echoed() {
+            let (_dir, shared) = store().await;
+            let id = add(&shared, vec![]).await;
+
+            // built by hand, not through `Provider::new`, as a hostile peer would
+            let sneaky = Provider::Ntfy {
+                topic: "../secret-topic-x".into(),
+            };
+            let reason = set(&shared, &Caller::Local, id, vec![sneaky])
+                .await
+                .unwrap_err();
+            assert!(!reason.as_ref().contains("secret-topic-x"), "{reason:?}");
+            assert!(providers_of(&shared, id).await.is_empty());
+
+            let twice = vec![
+                provider(Kind::Email, "a@example.com"),
+                provider(Kind::Email, "b@example.com"),
+            ];
+            let reason = set(&shared, &Caller::Local, id, twice).await.unwrap_err();
+            assert!(
+                reason.as_ref().contains("more than one email"),
+                "{reason:?}"
+            );
+            assert!(providers_of(&shared, id).await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_new_account_is_checked_too() {
+            let (_dir, shared) = store().await;
+            let bad = Provider::Slack {
+                user_id: "nope".into(),
+            };
+            let response = dispatch(&shared, &Caller::Local, account_with(vec![bad])).await;
+            assert!(format!("{response:?}").contains("invalid slack provider"));
+
+            let twice = vec![
+                provider(Kind::Email, "a@example.com"),
+                provider(Kind::Email, "b@example.com"),
+            ];
+            let response = dispatch(&shared, &Caller::Local, account_with(twice)).await;
+            assert!(format!("{response:?}").contains("more than one email"));
+        }
+
+        #[tokio::test]
+        async fn an_unknown_account_is_refused() {
+            let (_dir, shared) = store().await;
+            let nobody = AccountId::generate();
+            let email = vec![provider(Kind::Email, "a@example.com")];
+            assert!(set(&shared, &Caller::Local, nobody, email).await.is_err());
+            assert!(unset(&shared, nobody, vec![Kind::Email]).await.is_err());
+        }
+
+        #[tokio::test]
+        async fn only_administration_may_change_them() {
+            let (_dir, shared) = store().await;
+            let id = add(&shared, vec![]).await;
+            let email = vec![provider(Kind::Email, "a@example.com")];
+            let anonymous = Caller::Anonymous { source: None };
+            for caller in [&anonymous, &Caller::Server] {
+                let reason = set(&shared, caller, id, email.clone()).await.unwrap_err();
+                assert_eq!(reason.as_ref(), "Permission denied");
+            }
+            assert!(providers_of(&shared, id).await.is_empty());
+        }
+
+        #[tokio::test]
+        async fn the_audit_log_names_the_kinds_and_never_the_addresses() {
+            let (_dir, shared) = store().await;
+            let address = "audit-canary-7f3a9c@example.com";
+            let topic = "audit-canary-topic-7f3a9c";
+            let id = add(&shared, vec![provider(Kind::Email, address)]).await;
+            set(
+                &shared,
+                &Caller::Local,
+                id,
+                vec![provider(Kind::Ntfy, topic)],
+            )
+            .await
+            .unwrap();
+
+            let log = audit_log::read_for_tests();
+            assert!(log.contains(r#""method":"Account.AddProviders""#));
+            assert!(log.contains(r#""providers":"ntfy""#));
+            assert!(log.contains(r#""providers":"email""#));
+            assert!(
+                !log.contains("audit-canary"),
+                "an address reached the audit log"
+            );
+        }
     }
 }

@@ -66,6 +66,10 @@ pub(crate) struct LoggingSettings {
     pub level: String,
     /// The tamper-evident audit log.
     pub audit_log: PathBuf,
+    /// Start a new audit file after this many bytes (0 = never).
+    pub audit_max_bytes: u64,
+    /// How many rotated audit files to keep (0 = all).
+    pub audit_keep: usize,
 }
 
 impl Default for LoggingSettings {
@@ -73,6 +77,8 @@ impl Default for LoggingSettings {
         Self {
             level: "info".to_owned(),
             audit_log: "/var/log/ash/audit.jsonl".into(),
+            audit_max_bytes: 64 * 1024 * 1024,
+            audit_keep: 50,
         }
     }
 }

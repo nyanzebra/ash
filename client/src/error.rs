@@ -1,4 +1,4 @@
-use crate::invite::{PREFIX, VERSION};
+use api::invite::{PREFIX, VERSION};
 
 #[derive(Debug, thiserror::Error)]
 pub enum InviteError {
@@ -9,7 +9,7 @@ pub enum InviteError {
     #[error("invite is not valid base64")]
     Base64,
     #[error("invite content is malformed: {0}")]
-    Json(#[from] serde_json::Error),
+    Json(serde_json::Error),
     #[error("invite is invalid: authd is not a host:port address")]
     InvalidAuthd,
     #[error("invite is invalid: ashd is not a host:port address")]
@@ -39,4 +39,16 @@ pub enum Disconnect {
     ClosedByServer,
     #[error("internal error")]
     Internal,
+}
+
+impl From<api::invite::DecodeError> for InviteError {
+    fn from(error: api::invite::DecodeError) -> Self {
+        use api::invite::DecodeError;
+        match error {
+            DecodeError::Prefix => InviteError::Prefix,
+            DecodeError::Version(version) => InviteError::Version(version),
+            DecodeError::Base64 => InviteError::Base64,
+            DecodeError::Json(error) => InviteError::Json(error),
+        }
+    }
 }

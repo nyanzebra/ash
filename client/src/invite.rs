@@ -1,95 +1,46 @@
-//! The invite: how an admin hands a new user (or admin) everything needed to
-//! enrol, as one opaque string.
-//!
-//! `ash-invite:v1:<base64url-no-padding(json)>`. It carries the one-time token,
-//! which is a bearer secret, so it is only ever read from a file, stdin or a
-//! prompt, never from the command line.
+//! The invite as `ash` sees it: the format is `api::invite`, this is what makes
+//! one acceptable to enrol with.
 
-use std::fmt;
-
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use serde::{Deserialize, Serialize};
+pub use api::invite::Invite;
 
 use crate::{error::InviteError, tls};
 
-pub(crate) const PREFIX: &str = "ash-invite:";
-pub(crate) const VERSION: &str = "v1";
-
-#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
-pub struct Invite {
-    /// `host:port` of the authd TLS listener.
-    pub authd: String,
-    /// `host:port` of ashd, when the issuer knows it.
-    pub ashd: Option<String>,
-    pub token: String,
-    /// Unix seconds, the token is useless afterwards.
-    pub expires_at: u64,
-    /// PEM text of the root CA, the only trust anchor for enrolment.
-    pub root_ca: String,
+/// Reads `text` and checks it as of `now` (Unix seconds): `authd` and `ashd`
+/// are addresses, there is a token, the root CA holds a certificate, and it has
+/// not expired.
+pub fn parse(text: &str, now: u64) -> Result<Invite, InviteError> {
+    let invite = Invite::decode(text)?;
+    validate(&invite, now)?;
+    Ok(invite)
 }
 
-// The token is a secret, keep it out of logs and panics.
-impl fmt::Debug for Invite {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Invite")
-            .field("authd", &self.authd)
-            .field("ashd", &self.ashd)
-            .field("token", &"<redacted>")
-            .field("expires_at", &self.expires_at)
-            .finish_non_exhaustive()
+fn validate(invite: &Invite, now: u64) -> Result<(), InviteError> {
+    if tls::split_host_port(&invite.authd).is_err() {
+        return Err(InviteError::InvalidAuthd);
     }
-}
-
-impl Invite {
-    /// Parses and validates `text` as of `now` (Unix seconds). Whitespace
-    /// anywhere in the text (line wrapping from mail or chat) is ignored.
-    pub fn parse(text: &str, now: u64) -> Result<Self, InviteError> {
-        let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-        let rest = text.strip_prefix(PREFIX).ok_or(InviteError::Prefix)?;
-        let (version, payload) = rest.split_once(':').unwrap_or((rest, ""));
-        if version != VERSION {
-            return Err(InviteError::Version(version.chars().take(16).collect()));
-        }
-        let json = URL_SAFE_NO_PAD
-            .decode(payload)
-            .map_err(|_| InviteError::Base64)?;
-        let invite: Self = serde_json::from_slice(&json)?;
-        invite.validate(now)?;
-        Ok(invite)
+    if invite
+        .ashd
+        .as_deref()
+        .is_some_and(|a| tls::split_host_port(a).is_err())
+    {
+        return Err(InviteError::InvalidAshd);
     }
-
-    fn validate(&self, now: u64) -> Result<(), InviteError> {
-        if tls::split_host_port(&self.authd).is_err() {
-            return Err(InviteError::InvalidAuthd);
-        }
-        if self
-            .ashd
-            .as_deref()
-            .is_some_and(|a| tls::split_host_port(a).is_err())
-        {
-            return Err(InviteError::InvalidAshd);
-        }
-        if self.token.is_empty() {
-            return Err(InviteError::EmptyToken);
-        }
-        if tls::certs_from_pem(self.root_ca.as_bytes()).is_err() {
-            return Err(InviteError::NoRootCa);
-        }
-        if self.expires_at <= now {
-            return Err(InviteError::Expired);
-        }
-        Ok(())
+    if invite.token.is_empty() {
+        return Err(InviteError::EmptyToken);
     }
-
-    /// The single-string form that `parse` reads.
-    pub fn format(&self) -> String {
-        let json = serde_json::to_vec(self).expect("an invite always serialises");
-        format!("{PREFIX}{VERSION}:{}", URL_SAFE_NO_PAD.encode(json))
+    if tls::certs_from_pem(invite.root_ca.as_bytes()).is_err() {
+        return Err(InviteError::NoRootCa);
     }
+    if invite.expires_at <= now {
+        return Err(InviteError::Expired);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use api::invite::{PREFIX, VERSION};
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use rcgen::{CertificateParams, KeyPair};
 
     use super::*;
@@ -123,10 +74,10 @@ pub(crate) mod tests {
         let text = invite.format();
         assert!(text.starts_with("ash-invite:v1:"));
         assert!(!text.contains('='), "no padding");
-        assert_eq!(Invite::parse(&text, 1000).unwrap(), invite);
+        assert_eq!(parse(&text, 1000).unwrap(), invite);
         // wrapped lines and surrounding whitespace are fine
         let wrapped = format!("  {}\n{}\n", &text[..40], &text[40..]);
-        assert_eq!(Invite::parse(&wrapped, 1000).unwrap(), invite);
+        assert_eq!(parse(&wrapped, 1000).unwrap(), invite);
     }
 
     #[test]
@@ -134,24 +85,19 @@ pub(crate) mod tests {
         let mut with_null = invite(1000);
         with_null.ashd = None;
         assert!(with_null.format().len() > 20);
-        assert_eq!(Invite::parse(&with_null.format(), 1000).unwrap().ashd, None);
+        assert_eq!(parse(&with_null.format(), 1000).unwrap().ashd, None);
         let json = serde_json::json!({
             "authd": "a:1", "token": "t", "expires_at": 2000, "root_ca": root_pem(),
         });
-        assert_eq!(
-            Invite::parse(&encode(&json.to_string()), 1000)
-                .unwrap()
-                .ashd,
-            None
-        );
+        assert_eq!(parse(&encode(&json.to_string()), 1000).unwrap().ashd, None);
     }
 
     #[test]
     fn rejects_bad_prefix() {
         let text = invite(1000).format();
-        assert!(matches!(Invite::parse("", 1), Err(InviteError::Prefix)));
+        assert!(matches!(parse("", 1), Err(InviteError::Prefix)));
         assert!(matches!(
-            Invite::parse(&text.replace("ash-invite", "ssh-invite"), 1000),
+            parse(&text.replace("ash-invite", "ssh-invite"), 1000),
             Err(InviteError::Prefix)
         ));
     }
@@ -159,13 +105,13 @@ pub(crate) mod tests {
     #[test]
     fn rejects_unknown_version() {
         let text = invite(1000).format().replace(":v1:", ":v2:");
-        assert!(matches!(Invite::parse(&text, 1000), Err(InviteError::Version(v)) if v == "v2"));
+        assert!(matches!(parse(&text, 1000), Err(InviteError::Version(v)) if v == "v2"));
         assert!(matches!(
-            Invite::parse("ash-invite:v1", 1000),
+            parse("ash-invite:v1", 1000),
             Err(InviteError::Base64 | InviteError::Json(_))
         ));
         assert!(matches!(
-            Invite::parse("ash-invite:", 1000),
+            parse("ash-invite:", 1000),
             Err(InviteError::Version(_))
         ));
     }
@@ -173,22 +119,22 @@ pub(crate) mod tests {
     #[test]
     fn rejects_bad_base64() {
         assert!(matches!(
-            Invite::parse("ash-invite:v1:***not*base64***", 1000),
+            parse("ash-invite:v1:***not*base64***", 1000),
             Err(InviteError::Base64)
         ));
         // padded or standard-alphabet input is not the documented encoding
         let padded = format!("{}=", invite(1000).format());
-        assert!(Invite::parse(&padded, 1000).is_err());
+        assert!(parse(&padded, 1000).is_err());
     }
 
     #[test]
     fn rejects_bad_json() {
         assert!(matches!(
-            Invite::parse(&encode("not json"), 1000),
+            parse(&encode("not json"), 1000),
             Err(InviteError::Json(_))
         ));
         assert!(matches!(
-            Invite::parse(&encode(r#"{"authd":"a:1"}"#), 1000),
+            parse(&encode(r#"{"authd":"a:1"}"#), 1000),
             Err(InviteError::Json(_))
         ));
     }
@@ -196,15 +142,9 @@ pub(crate) mod tests {
     #[test]
     fn rejects_expired() {
         let text = invite(1000).format();
-        assert!(matches!(
-            Invite::parse(&text, 1600),
-            Err(InviteError::Expired)
-        ));
-        assert!(matches!(
-            Invite::parse(&text, 5000),
-            Err(InviteError::Expired)
-        ));
-        assert!(Invite::parse(&text, 1599).is_ok());
+        assert!(matches!(parse(&text, 1600), Err(InviteError::Expired)));
+        assert!(matches!(parse(&text, 5000), Err(InviteError::Expired)));
+        assert!(parse(&text, 1599).is_ok());
     }
 
     #[test]
@@ -214,7 +154,7 @@ pub(crate) mod tests {
             edit(&mut invite);
             assert!(
                 matches!(
-                    Invite::parse(&invite.format(), 1000),
+                    parse(&invite.format(), 1000),
                     Err(InviteError::InvalidAuthd
                         | InviteError::InvalidAshd
                         | InviteError::EmptyToken
