@@ -2,8 +2,15 @@ use std::collections::{BTreeMap, HashMap};
 
 use api::{
     AccountId, Role,
-    session::{Session, SessionId},
+    session::{Entry, Session, SessionId},
 };
+
+/// What a listing is narrowed to.
+#[derive(Default)]
+pub(crate) struct Filter {
+    pub(crate) account_id: Option<AccountId>,
+    pub(crate) role: Option<Role>,
+}
 
 #[derive(Default)]
 pub(crate) struct Sessions {
@@ -131,6 +138,49 @@ impl Sessions {
             .map(|sessions| sessions.values().cloned().collect::<Vec<_>>())
     }
 
+    /// Up to `limit` sessions that match `filter`, in the order of their ids,
+    /// starting after `after`. The second value is where the next
+    /// page starts, `None` on the last one.
+    pub(crate) fn list(
+        &self,
+        filter: &Filter,
+        after: Option<SessionId>,
+        limit: usize,
+    ) -> (Vec<Entry>, Option<SessionId>) {
+        let mut ids: Vec<_> = self
+            .inverse
+            .keys()
+            .copied()
+            .filter(|id| after.is_none_or(|after| *id > after))
+            .collect();
+        ids.sort_unstable();
+
+        let mut entries: Vec<Entry> = vec![];
+        for id in ids {
+            let Some(account_id) = self.inverse.get(&id).copied() else {
+                continue;
+            };
+            let Some(session) = self.sessions.get(&account_id).and_then(|s| s.get(&id)) else {
+                continue;
+            };
+            if filter.account_id.is_some_and(|a| a != account_id)
+                || filter.role.as_ref().is_some_and(|r| *r != session.role)
+            {
+                continue;
+            }
+            if entries.len() == limit {
+                return (entries.clone(), entries.last().map(|e| e.id));
+            }
+            entries.push(Entry {
+                id,
+                account_id,
+                role: session.role.clone(),
+                expires_at: self.expiry.get(&id).copied().unwrap_or_default(),
+            });
+        }
+        (entries, None)
+    }
+
     /// Removes all expired sessions from the store. Returns a list of session
     /// IDs that were removed.
     pub(crate) fn cleanup(&mut self, now: u64) -> Vec<SessionId> {
@@ -254,5 +304,113 @@ mod tests {
         assert!(sessions.remove(session(1, "a", 10).id));
         assert!(!sessions.remove(session(1, "a", 10).id));
         assert!(sessions.session_cleanup.is_empty());
+    }
+
+    mod listing {
+        use super::*;
+
+        /// Sessions 1..=n: account 1 holds the odd ones, account 2 the even
+        /// ones, role "a" the first half and "b" the rest.
+        fn filled(n: u128) -> Sessions {
+            let mut sessions = Sessions::default();
+            for id in 1..=n {
+                let role = if id <= n / 2 { "a" } else { "b" };
+                sessions.add(
+                    account(1 + (id + 1) % 2),
+                    session(id, role, 100),
+                    1000,
+                    true,
+                );
+            }
+            sessions
+        }
+
+        fn ids(entries: &[Entry]) -> Vec<u128> {
+            entries
+                .iter()
+                .map(|e| u128::from_be_bytes(<[u8; 16]>::from(e.id)))
+                .collect()
+        }
+
+        #[test]
+        fn everything_in_the_order_of_the_ids() {
+            let (entries, next) = filled(5).list(&Filter::default(), None, 10);
+            assert_eq!(ids(&entries), [1, 2, 3, 4, 5]);
+            assert_eq!(next, None);
+            assert_eq!(entries[0].expires_at, 1100);
+        }
+
+        #[test]
+        fn pages_follow_each_other_without_gaps_or_repeats() {
+            let sessions = filled(7);
+            let mut seen = vec![];
+            let mut after = None;
+            let mut pages = 0;
+            loop {
+                let (entries, next) = sessions.list(&Filter::default(), after, 3);
+                assert!(entries.len() <= 3);
+                seen.extend(ids(&entries));
+                pages += 1;
+                match next {
+                    Some(next) => after = Some(next),
+                    None => break,
+                }
+            }
+            assert_eq!(seen, [1, 2, 3, 4, 5, 6, 7]);
+            assert_eq!(pages, 3);
+        }
+
+        #[test]
+        fn a_last_page_that_is_exactly_full_has_no_next() {
+            let (entries, next) = filled(6).list(&Filter::default(), None, 6);
+            assert_eq!(entries.len(), 6);
+            assert_eq!(next, None);
+        }
+
+        #[test]
+        fn filters_narrow_by_role_and_by_account() {
+            let sessions = filled(6);
+            let by_role = Filter {
+                role: Some(Role::from("a")),
+                ..Filter::default()
+            };
+            assert_eq!(ids(&sessions.list(&by_role, None, 10).0), [1, 2, 3]);
+
+            let by_account = Filter {
+                account_id: Some(account(1)),
+                ..Filter::default()
+            };
+            let (entries, _) = sessions.list(&by_account, None, 10);
+            assert!(entries.iter().all(|e| e.account_id == account(1)));
+            assert_eq!(entries.len(), 3);
+
+            let both = Filter {
+                account_id: Some(account(1)),
+                role: Some(Role::from("b")),
+            };
+            let (entries, _) = sessions.list(&both, None, 10);
+            assert_eq!(ids(&entries), [5]);
+        }
+
+        #[test]
+        fn paging_through_a_filter_skips_what_does_not_match() {
+            let sessions = filled(8);
+            let by_role = Filter {
+                role: Some(Role::from("b")),
+                ..Filter::default()
+            };
+            let (first, next) = sessions.list(&by_role, None, 2);
+            assert_eq!(ids(&first), [5, 6]);
+            let (second, next) = sessions.list(&by_role, next, 2);
+            assert_eq!(ids(&second), [7, 8]);
+            assert_eq!(next, None);
+        }
+
+        #[test]
+        fn removed_sessions_are_not_listed() {
+            let mut sessions = filled(3);
+            sessions.remove(session(2, "a", 100).id);
+            assert_eq!(ids(&sessions.list(&Filter::default(), None, 10).0), [1, 3]);
+        }
     }
 }

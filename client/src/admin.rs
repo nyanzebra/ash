@@ -106,6 +106,16 @@ enum Command {
         #[arg(long)]
         role: String,
     },
+    /// List the roles that exist.
+    Roles,
+    /// List the invites that have not been used or expired. Their ids name
+    /// them, the secrets are never shown.
+    Tokens,
+    /// Cancel an invite that has not been used (see `tokens` for the id).
+    TokenRevoke {
+        #[arg(long)]
+        id: String,
+    },
     /// Make an invite for an account to enrol a role certificate.
     Token {
         #[arg(long)]
@@ -145,10 +155,13 @@ enum Command {
         #[arg(long)]
         id: String,
     },
-    /// List the sessions of an account.
+    /// List the sessions (issued certificates) of every account, or of one
+    /// account or role.
     Sessions {
         #[arg(long)]
-        account: String,
+        account: Option<String>,
+        #[arg(long)]
+        role: Option<String>,
     },
     /// Revoke a session.
     SessionRevoke {
@@ -434,6 +447,65 @@ async fn execute(
             };
             print_invite(profile, info, ashd, accepted(ack.result)?)?;
         }
+        Command::Tokens => {
+            let mut tokens = vec![];
+            let mut after = None;
+            loop {
+                let request = api::Request::Token(token::Request::List(token::List {
+                    correlation_id: CorrelationId::generate(),
+                    after,
+                }));
+                let api::Response::Token(token::Response::ListAck(ack)) =
+                    authd.call(request).await?
+                else {
+                    return Err(authd::unexpected());
+                };
+                let page = accepted(ack.result)?;
+                tokens.extend(page.tokens);
+                match page.next {
+                    Some(next) => after = Some(next),
+                    None => break,
+                }
+            }
+            println!("{:<16} {:<80} {:<24} EXPIRES", "ID", "FOR", "");
+            for t in &tokens {
+                let (target, extra) = match &t.target {
+                    token::Target::Account { account_id, role } => {
+                        (format!("{account_id} as {role}"), t.additional_device)
+                    }
+                    token::Target::Admin { handle } => (format!("admin {handle}"), false),
+                };
+                let note = if extra { "additional device" } else { "" };
+                println!(
+                    "{:<16} {:<80} {:<24} {}",
+                    t.id,
+                    target,
+                    note,
+                    timefmt::utc(t.expires_at)
+                );
+            }
+        }
+        Command::TokenRevoke { id } => {
+            let id = id.parse::<token::TokenId>()?;
+            let request =
+                api::Request::Token(token::Request::Revoke(token::Revoke { correlation_id, id }));
+            let api::Response::Token(token::Response::RevokeAck(ack)) = authd.call(request).await?
+            else {
+                return Err(authd::unexpected());
+            };
+            accepted(ack.result)?;
+            println!("token {id} revoked");
+        }
+        Command::Roles => {
+            let request = api::Request::Role(role::Request::List(role::List { correlation_id }));
+            let api::Response::Role(role::Response::ListAck(ack)) = authd.call(request).await?
+            else {
+                return Err(authd::unexpected());
+            };
+            for role in accepted(ack.result)?.roles {
+                println!("{role}");
+            }
+        }
         Command::Accounts => {
             let mut accounts = vec![];
             let mut after = None;
@@ -476,20 +548,41 @@ async fn execute(
             accepted(ack.result)?;
             println!("admin revoked");
         }
-        Command::Sessions { account } => {
-            let request = api::Request::Session(session::Request::Get(session::Get {
-                correlation_id,
-                account_id: AccountId::from(parse_id(&account)?),
-            }));
-            let api::Response::Session(session::Response::GetAck(ack)) =
-                authd.call(request).await?
-            else {
-                return Err(authd::unexpected());
-            };
-            let sessions = accepted(ack.result)?;
-            println!("{:<40} {:<32} TTL", "SESSION", "ROLE");
+        Command::Sessions { account, role } => {
+            let account_id = account
+                .map(|a| Ok::<_, anyhow::Error>(AccountId::from(parse_id(&a)?)))
+                .transpose()?;
+            let role = role.map(parse_role).transpose()?;
+            let mut sessions = vec![];
+            let mut after = None;
+            loop {
+                let request = api::Request::Session(session::Request::List(session::List {
+                    correlation_id: CorrelationId::generate(),
+                    account_id,
+                    role: role.clone(),
+                    after,
+                }));
+                let api::Response::Session(session::Response::ListAck(ack)) =
+                    authd.call(request).await?
+                else {
+                    return Err(authd::unexpected());
+                };
+                let page = accepted(ack.result)?;
+                sessions.extend(page.sessions);
+                match page.next {
+                    Some(next) => after = Some(next),
+                    None => break,
+                }
+            }
+            println!("{:<40} {:<40} {:<24} EXPIRES", "SESSION", "ACCOUNT", "ROLE");
             for s in &sessions {
-                println!("{:<40} {:<32} {}s", s.id, s.role, u64::from(s.ttl));
+                println!(
+                    "{:<40} {:<40} {:<24} {}",
+                    s.id,
+                    s.account_id,
+                    s.role,
+                    timefmt::utc(s.expires_at)
+                );
             }
         }
         Command::SessionRevoke { id } => {
@@ -770,6 +863,31 @@ mod tests {
             "unknown kinds are refused before anything is sent"
         );
         assert!(matches!(parse(&["accounts"]).unwrap(), Command::Accounts));
+        assert!(matches!(parse(&["roles"]).unwrap(), Command::Roles));
+        assert!(matches!(parse(&["tokens"]).unwrap(), Command::Tokens));
+        let Command::TokenRevoke { id } =
+            parse(&["token-revoke", "--id", "000000000000abcd"]).unwrap()
+        else {
+            panic!("not token-revoke")
+        };
+        assert_eq!(id, "000000000000abcd");
+        let Command::Sessions { account, role } =
+            parse(&["sessions", "--account", "7", "--role", "ops"]).unwrap()
+        else {
+            panic!("not sessions")
+        };
+        assert_eq!(
+            (account.as_deref(), role.as_deref()),
+            (Some("7"), Some("ops"))
+        );
+        // every filter is optional
+        assert!(matches!(
+            parse(&["sessions"]).unwrap(),
+            Command::Sessions {
+                account: None,
+                role: None
+            }
+        ));
         let Command::AccountProvidersRemove { kinds, .. } = parse(&[
             "account-providers-remove",
             "--id",

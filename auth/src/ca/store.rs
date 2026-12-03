@@ -74,6 +74,13 @@ impl Store {
         Ok(())
     }
 
+    /// The names of the roles, in alphabetical order.
+    pub(crate) fn names(&self) -> Vec<Role> {
+        let mut names: Vec<_> = self.roles.keys().cloned().collect();
+        names.sort_by(|a, b| a.as_ref().cmp(b.as_ref()));
+        names
+    }
+
     #[cfg(test)]
     pub(crate) fn has(&self, role: &Role) -> bool {
         self.roles.contains_key(role)

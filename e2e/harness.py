@@ -831,9 +831,9 @@ level = "info"
         out = self.admin.admin("sessions", "--account", account.id).stdout
         rows = []
         for line in out.splitlines()[1:]:
-            parts = line.split()
-            if len(parts) >= 2:
-                rows.append((parts[0], parts[1]))
+            parts = line.split()  # SESSION ACCOUNT ROLE EXPIRES...
+            if len(parts) >= 3:
+                rows.append((parts[0], parts[2]))
         return rows
 
     # -- diagnostics

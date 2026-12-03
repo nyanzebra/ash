@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 
-use api::{AccountId, Role, Token, Ttl};
+use api::{
+    AccountId, Role, Token, Ttl,
+    token::{Entry as Listed, Target, TokenId},
+};
 use aws_lc_rs::digest::{SHA256, digest};
 
 use crate::unix_now;
@@ -13,6 +16,13 @@ type TokenHash = [u8; 32];
 fn hash(token: &Token) -> TokenHash {
     let d = digest(&SHA256, token.as_ref().as_bytes());
     d.as_ref().try_into().expect("sha256 is 32 bytes")
+}
+
+/// The public name of the token with this hash: its first 8 bytes.
+fn id_of(hash: &TokenHash) -> TokenId {
+    TokenId::from(u64::from_be_bytes(
+        hash[..8].try_into().expect("8 of 32 bytes"),
+    ))
 }
 
 /// What a token can be redeemed for.
@@ -113,6 +123,62 @@ impl Tokens {
                 self.expire_map.remove(&entry.expires_at);
             }
         }
+    }
+
+    /// Up to `limit` tokens that can still be redeemed, in the order of their
+    /// ids, starting after `after`. The second value is where the next page
+    /// starts, `None` on the last one.
+    pub(crate) fn list(
+        &self,
+        after: Option<TokenId>,
+        limit: usize,
+    ) -> (Vec<Listed>, Option<TokenId>) {
+        self.list_at(after, limit, unix_now())
+    }
+
+    fn list_at(
+        &self,
+        after: Option<TokenId>,
+        limit: usize,
+        now: u64,
+    ) -> (Vec<Listed>, Option<TokenId>) {
+        let mut live: Vec<_> = self
+            .tokens
+            .iter()
+            .filter(|(_, entry)| now <= entry.expires_at)
+            .map(|(hash, entry)| (id_of(hash), entry))
+            .filter(|(id, _)| after.is_none_or(|after| *id > after))
+            .collect();
+        live.sort_unstable_by_key(|(id, _)| *id);
+
+        let next = (live.len() > limit).then(|| live[limit - 1].0);
+        let listed = live
+            .into_iter()
+            .take(limit)
+            .map(|(id, entry)| Listed {
+                id,
+                target: match &entry.grant.purpose {
+                    Purpose::Session { account_id, role } => Target::Account {
+                        account_id: *account_id,
+                        role: role.clone(),
+                    },
+                    Purpose::Admin { handle } => Target::Admin {
+                        handle: handle.clone(),
+                    },
+                },
+                expires_at: entry.expires_at,
+                additional_device: entry.grant.additional_device,
+            })
+            .collect();
+        (listed, next)
+    }
+
+    /// Burns the token with this id. Returns whether there was one.
+    pub(crate) fn revoke(&mut self, id: TokenId) -> bool {
+        let before = self.tokens.len();
+        self.tokens.retain(|hash, _| id_of(hash) != id);
+        self.prune_expire_map();
+        self.tokens.len() != before
     }
 
     /// Revokes all outstanding tokens for the account.
@@ -264,5 +330,112 @@ mod tests {
         assert!(tokens.peek_at(&b, 100).is_err());
         assert!(tokens.tokens.is_empty());
         assert!(tokens.expire_map.is_empty());
+    }
+
+    mod listing {
+        use super::*;
+
+        fn ids(listed: &[Listed]) -> Vec<TokenId> {
+            listed.iter().map(|l| l.id).collect()
+        }
+
+        #[test]
+        fn what_is_listed_says_what_the_token_is_for_and_is_not_the_token() {
+            let mut tokens = Tokens::default();
+            let token = tokens.generate_at(grant(1, "ops"), 100);
+            tokens.generate_at(Grant::admin("alice".into(), Ttl::from(60)), 100);
+
+            let (listed, next) = tokens.list_at(None, 10, 100);
+            assert_eq!(next, None);
+            assert_eq!(listed.len(), 2);
+            assert!(listed.iter().any(|l| l.target
+                == Target::Account {
+                    account_id: account(1),
+                    role: Role::from("ops")
+                }
+                && l.expires_at == 100 + TOKEN_LIFETIME_SECS
+                && !l.additional_device));
+            assert!(listed.iter().any(|l| l.target
+                == Target::Admin {
+                    handle: "alice".into()
+                }));
+            let shown = format!("{listed:?}");
+            assert!(!shown.contains(token.as_ref()), "the token is in the list");
+        }
+
+        #[test]
+        fn the_order_is_by_id_and_pages_neither_skip_nor_repeat() {
+            let mut tokens = Tokens::default();
+            for n in 0..7 {
+                tokens.generate_at(grant(n, "a"), 100);
+            }
+            let (all, _) = tokens.list_at(None, 100, 100);
+            assert_eq!(all.len(), 7);
+            assert!(ids(&all).windows(2).all(|w| w[0] < w[1]));
+
+            let mut seen = vec![];
+            let mut after = None;
+            loop {
+                let (page, next) = tokens.list_at(after, 3, 100);
+                assert!(page.len() <= 3);
+                seen.extend(ids(&page));
+                match next {
+                    Some(next) => after = Some(next),
+                    None => break,
+                }
+            }
+            assert_eq!(seen, ids(&all));
+        }
+
+        #[test]
+        fn a_full_last_page_has_no_next() {
+            let mut tokens = Tokens::default();
+            for n in 0..4 {
+                tokens.generate_at(grant(n, "a"), 100);
+            }
+            let (page, next) = tokens.list_at(None, 4, 100);
+            assert_eq!((page.len(), next), (4, None));
+        }
+
+        #[test]
+        fn expired_and_redeemed_tokens_are_not_listed() {
+            let mut tokens = Tokens::default();
+            let old = tokens.generate_at(grant(1, "a"), 100);
+            let used = tokens.generate_at(grant(2, "a"), 1000);
+            tokens.generate_at(grant(3, "a"), 1000);
+            tokens.consume(&used);
+            // the first has run out, the second is gone, the third is left
+            let (listed, _) = tokens.list_at(None, 10, 100 + TOKEN_LIFETIME_SECS + 1);
+            assert_eq!(listed.len(), 1);
+            assert_eq!(
+                listed[0].target,
+                Target::Account {
+                    account_id: account(3),
+                    role: Role::from("a")
+                }
+            );
+            let _ = old;
+        }
+
+        #[test]
+        fn a_token_is_revoked_by_its_id_and_cannot_be_redeemed_after() {
+            let mut tokens = Tokens::default();
+            let doomed = tokens.generate_at(grant(1, "a"), 100);
+            let kept = tokens.generate_at(grant(2, "a"), 100);
+            let id = id_of(&hash(&doomed));
+
+            assert!(tokens.revoke(id));
+            assert!(tokens.peek_at(&doomed, 100).is_err());
+            assert!(tokens.peek_at(&kept, 100).is_ok());
+            assert!(
+                tokens
+                    .expire_map
+                    .values()
+                    .flatten()
+                    .all(|h| tokens.tokens.contains_key(h))
+            );
+            // there is nothing left to revoke
+            assert!(!tokens.revoke(id));
+        }
     }
 }

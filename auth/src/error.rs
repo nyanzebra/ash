@@ -92,6 +92,9 @@ pub(crate) enum Error {
     #[error("delivering invites is not set up (authd needs --public-authd)")]
     DeliveryNotConfigured,
 
+    #[error("no such token (it may have been used or expired)")]
+    NoSuchToken,
+
     #[error("a role definition needs ash-priv, and authd has none")]
     DefinitionNeedsPriv,
 

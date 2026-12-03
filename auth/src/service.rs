@@ -31,6 +31,7 @@ use crate::{
     Error,
     notify::Notify,
     privileged::{AshPriv, Removal},
+    sessions::Filter,
     store::Store,
 };
 
@@ -170,6 +171,13 @@ fn fail(request: &Request, reason: Reason) -> Response {
                     result,
                 })
             }
+            role::Request::List(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                role::Response::ListAck(role::ListAck {
+                    correlation_id,
+                    result,
+                })
+            }
         }),
         Request::Session(request) => Response::Session(match request {
             session::Request::Auth(r) => {
@@ -193,6 +201,13 @@ fn fail(request: &Request, reason: Reason) -> Response {
                     result,
                 })
             }
+            session::Request::List(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                session::Response::ListAck(session::ListAck {
+                    correlation_id,
+                    result,
+                })
+            }
         }),
         Request::Token(request) => Response::Token(match request {
             token::Request::Generate(r) => {
@@ -205,6 +220,20 @@ fn fail(request: &Request, reason: Reason) -> Response {
             token::Request::Deliver(r) => {
                 let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
                 token::Response::DeliverAck(token::DeliverAck {
+                    correlation_id,
+                    result,
+                })
+            }
+            token::Request::List(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                token::Response::ListAck(token::ListAck {
+                    correlation_id,
+                    result,
+                })
+            }
+            token::Request::Revoke(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                token::Response::RevokeAck(token::RevokeAck {
                     correlation_id,
                     result,
                 })
@@ -253,11 +282,15 @@ fn name(request: &Request) -> &'static str {
         Request::Account(account::Request::List(_)) => "Account.List",
         Request::Role(role::Request::Add(_)) => "Role.Add",
         Request::Role(role::Request::Remove(_)) => "Role.Remove",
+        Request::Role(role::Request::List(_)) => "Role.List",
         Request::Session(session::Request::Auth(_)) => "Session.Auth",
         Request::Session(session::Request::Get(_)) => "Session.Get",
         Request::Session(session::Request::Revoke(_)) => "Session.Revoke",
+        Request::Session(session::Request::List(_)) => "Session.List",
         Request::Token(token::Request::Generate(_)) => "Token.Generate",
         Request::Token(token::Request::Deliver(_)) => "Token.Deliver",
+        Request::Token(token::Request::List(_)) => "Token.List",
+        Request::Token(token::Request::Revoke(_)) => "Token.Revoke",
         Request::Admin(admin::Request::Invite(_)) => "Admin.Invite",
         Request::Admin(admin::Request::List(_)) => "Admin.List",
         Request::Admin(admin::Request::Revoke(_)) => "Admin.Revoke",
@@ -268,7 +301,9 @@ fn is_read_only(request: &Request) -> bool {
     matches!(
         request,
         Request::Account(account::Request::Get(_) | account::Request::List(_))
-            | Request::Session(session::Request::Get(_))
+            | Request::Role(role::Request::List(_))
+            | Request::Session(session::Request::Get(_) | session::Request::List(_))
+            | Request::Token(token::Request::List(_))
             | Request::Admin(admin::Request::List(_))
     )
 }
@@ -307,6 +342,7 @@ fn detail_of(request: &Request, caller: &Caller) -> Vec<(&'static str, String)> 
         Request::Account(account::Request::Remove(r)) => pairs.push(("account", r.id.to_string())),
         Request::Role(role::Request::Add(r)) => pairs.push(("role", r.role.to_string())),
         Request::Role(role::Request::Remove(r)) => pairs.push(("role", r.role.to_string())),
+        Request::Role(role::Request::List(_)) => {}
         Request::Session(session::Request::Get(r)) => {
             pairs.push(("account", r.account_id.to_string()))
         }
@@ -314,6 +350,14 @@ fn detail_of(request: &Request, caller: &Caller) -> Vec<(&'static str, String)> 
             pairs.push(("session", r.session_id.to_string()))
         }
         Request::Session(session::Request::Auth(_)) => {}
+        Request::Session(session::Request::List(r)) => {
+            if let Some(account) = &r.account_id {
+                pairs.push(("account", account.to_string()));
+            }
+            if let Some(role) = &r.role {
+                pairs.push(("role", role.to_string()));
+            }
+        }
         Request::Token(token::Request::Generate(r)) => {
             pairs.push(("account", r.account_id.to_string()));
             pairs.push(("role", r.role.to_string()));
@@ -326,6 +370,9 @@ fn detail_of(request: &Request, caller: &Caller) -> Vec<(&'static str, String)> 
             pairs.push(("additional_device", r.additional_device.to_string()));
             pairs.push(("provider", r.kind.to_string()));
         }
+        Request::Token(token::Request::List(_)) => {}
+        // The id names the invite, it is not the token (and a key with "token" in it would be redacted).
+        Request::Token(token::Request::Revoke(r)) => pairs.push(("invite", r.id.to_string())),
         Request::Admin(admin::Request::Invite(r)) => pairs.push(("handle", r.handle.clone())),
         Request::Admin(admin::Request::Revoke(r)) => pairs.push(("admin", r.id.to_string())),
         Request::Admin(admin::Request::List(_)) => {}
@@ -390,6 +437,9 @@ fn outcome_of(response: &Response) -> (AuditResult, Vec<(&'static str, String)>)
             role::Response::RemoveAck(r) => out(&r.result, |s| {
                 vec![("revoked_sessions", s.len().to_string())]
             }),
+            role::Response::ListAck(r) => {
+                out(&r.result, |l| vec![("roles", l.roles.len().to_string())])
+            }
         },
         Response::Session(response) => match response {
             session::Response::AuthAck(r) => out(&r.result, |s| {
@@ -397,9 +447,16 @@ fn outcome_of(response: &Response) -> (AuditResult, Vec<(&'static str, String)>)
             }),
             session::Response::GetAck(r) => out(&r.result, none),
             session::Response::RevokeAck(r) => out(&r.result, none),
+            session::Response::ListAck(r) => out(&r.result, |page| {
+                vec![("sessions", page.sessions.len().to_string())]
+            }),
         },
         Response::Token(token::Response::GenerateAck(r)) => out(&r.result, none),
         Response::Token(token::Response::DeliverAck(r)) => out(&r.result, none),
+        Response::Token(token::Response::ListAck(r)) => out(&r.result, |page| {
+            vec![("tokens", page.tokens.len().to_string())]
+        }),
+        Response::Token(token::Response::RevokeAck(r)) => out(&r.result, none),
         Response::Admin(response) => match response {
             admin::Response::InviteAck(r) => out(&r.result, none),
             admin::Response::ListAck(r) => out(&r.result, none),
@@ -430,10 +487,14 @@ fn kind_of(request: &Request) -> Kind {
         )
         | Request::Role(role::Request::Add(_) | role::Request::Remove(_)) => Kind::Change,
         Request::Session(session::Request::Revoke(_))
-        | Request::Token(token::Request::Generate(_) | token::Request::Deliver(_))
+        | Request::Token(
+            token::Request::Generate(_) | token::Request::Deliver(_) | token::Request::Revoke(_),
+        )
         | Request::Admin(admin::Request::Invite(_) | admin::Request::Revoke(_)) => Kind::Admin,
         Request::Account(account::Request::Get(_) | account::Request::List(_))
-        | Request::Session(session::Request::Get(_))
+        | Request::Role(role::Request::List(_))
+        | Request::Session(session::Request::Get(_) | session::Request::List(_))
+        | Request::Token(token::Request::List(_))
         | Request::Admin(admin::Request::List(_)) => Kind::Call,
     }
 }
@@ -732,6 +793,12 @@ async fn execute(shared: &Shared, caller: &Caller, request: Request) -> Response
                 correlation_id,
                 result: store.remove_role(&role).await.map_err(reason),
             }),
+            role::Request::List(role::List { correlation_id }) => {
+                role::Response::ListAck(role::ListAck {
+                    correlation_id,
+                    result: Ok(store.list_roles()),
+                })
+            }
         }),
         Request::Session(request) => Response::Session(match request {
             session::Request::Auth(session::Auth {
@@ -765,6 +832,15 @@ async fn execute(shared: &Shared, caller: &Caller, request: Request) -> Response
                 correlation_id,
                 result: store.revoke_session(session_id).map_err(reason),
             }),
+            session::Request::List(session::List {
+                correlation_id,
+                account_id,
+                role,
+                after,
+            }) => session::Response::ListAck(session::ListAck {
+                correlation_id,
+                result: Ok(store.list_sessions(&Filter { account_id, role }, after)),
+            }),
         }),
         Request::Token(token::Request::Generate(token::Generate {
             correlation_id,
@@ -778,6 +854,19 @@ async fn execute(shared: &Shared, caller: &Caller, request: Request) -> Response
                 .generate_token_for_account(account_id, role, ttl, additional_device)
                 .map_err(reason),
         })),
+        Request::Token(token::Request::List(token::List {
+            correlation_id,
+            after,
+        })) => Response::Token(token::Response::ListAck(token::ListAck {
+            correlation_id,
+            result: Ok(store.list_tokens(after)),
+        })),
+        Request::Token(token::Request::Revoke(token::Revoke { correlation_id, id })) => {
+            Response::Token(token::Response::RevokeAck(token::RevokeAck {
+                correlation_id,
+                result: store.revoke_token_by_id(id).map_err(reason),
+            }))
+        }
         Request::Token(token::Request::Deliver(deliver)) => {
             // Talking to a provider takes seconds, the store is not held for it.
             drop(store);
@@ -1703,6 +1792,252 @@ mod tests {
                     after: None,
                 })
             )));
+        }
+    }
+
+    mod listing_roles {
+        use super::*;
+
+        async fn roles(shared: &Shared, caller: &Caller) -> Result<Vec<String>, String> {
+            let request = Request::Role(role::Request::List(role::List {
+                correlation_id: CorrelationId::from(1),
+            }));
+            match dispatch(shared, caller, request).await {
+                Response::Role(role::Response::ListAck(ack)) => ack
+                    .result
+                    .map(|l| l.roles.iter().map(|r| r.to_string()).collect())
+                    .map_err(|r| r.as_ref().to_owned()),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        #[tokio::test]
+        async fn the_roles_come_back_in_alphabetical_order() {
+            let (_dir, shared) = store().await;
+            assert_eq!(roles(&shared, &Caller::Local).await, Ok(vec![]));
+            for name in ["ops", "dev", "read-only"] {
+                let request = Request::Role(role::Request::Add(role::Add {
+                    correlation_id: CorrelationId::from(2),
+                    role: Role::from(name),
+                    template: vec![],
+                }));
+                dispatch(&shared, &Caller::Local, request).await;
+            }
+            assert_eq!(
+                roles(&shared, &Caller::Local).await.unwrap(),
+                ["dev", "ops", "read-only"]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_removed_role_is_gone_from_the_list() {
+            let (_dir, shared) = store().await;
+            for name in ["dev", "ops"] {
+                let request = Request::Role(role::Request::Add(role::Add {
+                    correlation_id: CorrelationId::from(2),
+                    role: Role::from(name),
+                    template: vec![],
+                }));
+                dispatch(&shared, &Caller::Local, request).await;
+            }
+            let remove = Request::Role(role::Request::Remove(role::Remove {
+                correlation_id: CorrelationId::from(3),
+                role: Role::from("dev"),
+            }));
+            dispatch(&shared, &Caller::Local, remove).await;
+            assert_eq!(roles(&shared, &Caller::Local).await.unwrap(), ["ops"]);
+        }
+
+        #[tokio::test]
+        async fn only_administration_may_list_roles() {
+            let (_dir, shared) = store().await;
+            let anonymous = Caller::Anonymous { source: None };
+            for caller in [&anonymous, &Caller::Server] {
+                assert_eq!(
+                    roles(&shared, caller).await.unwrap_err(),
+                    "Permission denied"
+                );
+            }
+        }
+
+        #[test]
+        fn a_read_does_not_need_the_audit_log_to_be_writable() {
+            assert!(super::super::is_read_only(&Request::Role(
+                role::Request::List(role::List {
+                    correlation_id: CorrelationId::from(1),
+                })
+            )));
+        }
+    }
+
+    mod tokens_listed_and_revoked {
+        use api::token::{Target, TokenId};
+
+        use super::*;
+
+        fn list() -> Request {
+            Request::Token(token::Request::List(token::List {
+                correlation_id: CorrelationId::from(1),
+                after: None,
+            }))
+        }
+
+        fn revoke(id: TokenId) -> Request {
+            Request::Token(token::Request::Revoke(token::Revoke {
+                correlation_id: CorrelationId::from(2),
+                id,
+            }))
+        }
+
+        async fn page(shared: &Shared, caller: &Caller) -> Result<token::Page, String> {
+            match dispatch(shared, caller, list()).await {
+                Response::Token(token::Response::ListAck(ack)) => {
+                    ack.result.map_err(|r| r.as_ref().to_owned())
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+
+        async fn revoked(shared: &Shared, caller: &Caller, id: TokenId) -> Result<(), String> {
+            match dispatch(shared, caller, revoke(id)).await {
+                Response::Token(token::Response::RevokeAck(ack)) => {
+                    ack.result.map_err(|r| r.as_ref().to_owned())
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+
+        async fn invite(shared: &Shared) -> api::Token {
+            let mut store = shared.store.lock().await;
+            store.add_role(Role::from("ops")).await.unwrap();
+            store
+                .invite_admin("alice")
+                .expect("a token for a new administrator")
+        }
+
+        #[tokio::test]
+        async fn an_admin_sees_the_invites_but_not_their_secrets() {
+            let (_dir, shared) = store().await;
+            let token = invite(&shared).await;
+            let page = page(&shared, &Caller::Local).await.unwrap();
+            assert_eq!(page.tokens.len(), 1);
+            assert_eq!(
+                page.tokens[0].target,
+                Target::Admin {
+                    handle: "alice".into()
+                }
+            );
+            assert!(!format!("{page:?}").contains(token.as_ref()));
+        }
+
+        #[tokio::test]
+        async fn a_revoked_invite_is_gone_and_cannot_be_revoked_twice() {
+            let (_dir, shared) = store().await;
+            invite(&shared).await;
+            let id = page(&shared, &Caller::Local).await.unwrap().tokens[0].id;
+
+            assert_eq!(revoked(&shared, &Caller::Local, id).await, Ok(()));
+            assert!(
+                page(&shared, &Caller::Local)
+                    .await
+                    .unwrap()
+                    .tokens
+                    .is_empty()
+            );
+            assert!(
+                revoked(&shared, &Caller::Local, id)
+                    .await
+                    .unwrap_err()
+                    .contains("no such token")
+            );
+        }
+
+        #[tokio::test]
+        async fn only_administration_may_list_or_revoke() {
+            let (_dir, shared) = store().await;
+            invite(&shared).await;
+            let id = page(&shared, &Caller::Local).await.unwrap().tokens[0].id;
+            let anonymous = Caller::Anonymous { source: None };
+            for caller in [&anonymous, &Caller::Server] {
+                assert_eq!(
+                    page(&shared, caller).await.unwrap_err(),
+                    "Permission denied"
+                );
+                assert_eq!(
+                    revoked(&shared, caller, id).await.unwrap_err(),
+                    "Permission denied"
+                );
+            }
+            assert_eq!(page(&shared, &Caller::Local).await.unwrap().tokens.len(), 1);
+        }
+
+        #[test]
+        fn listing_is_a_read_and_revoking_is_a_change() {
+            assert!(super::super::is_read_only(&list()));
+            assert!(!super::super::is_read_only(&revoke(TokenId::from(1))));
+        }
+
+        #[tokio::test]
+        async fn the_audit_log_names_the_token_by_id_only() {
+            let (_dir, shared) = store().await;
+            let token = invite(&shared).await;
+            let id = page(&shared, &Caller::Local).await.unwrap().tokens[0].id;
+            revoked(&shared, &Caller::Local, id).await.unwrap();
+            let log = audit_log::read_for_tests();
+            assert!(
+                log.contains(&id.to_string()),
+                "the id is on the record: {}",
+                log.lines()
+                    .filter(|l| l.contains("Token.Revoke"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+            assert!(!log.contains(token.as_ref()), "the token reached the log");
+        }
+    }
+
+    mod listing_sessions {
+        use super::*;
+
+        fn list() -> Request {
+            Request::Session(session::Request::List(session::List {
+                correlation_id: CorrelationId::from(1),
+                account_id: None,
+                role: None,
+                after: None,
+            }))
+        }
+
+        #[tokio::test]
+        async fn an_admin_gets_a_page_even_when_there_is_nothing() {
+            let (_dir, shared) = store().await;
+            match dispatch(&shared, &Caller::Local, list()).await {
+                Response::Session(session::Response::ListAck(ack)) => {
+                    let page = ack.result.unwrap();
+                    assert!(page.sessions.is_empty() && page.next.is_none());
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+
+        #[tokio::test]
+        async fn only_administration_may_list_sessions() {
+            let (_dir, shared) = store().await;
+            let anonymous = Caller::Anonymous { source: None };
+            // ashd may ask about one account (`Session.Get`), not list them all
+            for caller in [&anonymous, &Caller::Server] {
+                match dispatch(&shared, caller, list()).await {
+                    Response::Session(session::Response::ListAck(ack)) => {
+                        assert_eq!(ack.result.unwrap_err().as_ref(), "Permission denied");
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+        }
+
+        #[test]
+        fn a_read_does_not_need_the_audit_log_to_be_writable() {
+            assert!(super::super::is_read_only(&list()));
         }
     }
 

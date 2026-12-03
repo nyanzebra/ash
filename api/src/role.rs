@@ -33,16 +33,38 @@ pub struct RemoveAck {
     pub result: Result<Vec<SessionId>, crate::Reason>,
 }
 
+/// Lists the roles that exist, by name.
+#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
+pub struct List {
+    pub correlation_id: CorrelationId,
+}
+
+/// The roles that exist.
+#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
+pub struct Roles {
+    /// In alphabetical order. A host has a handful of roles, not thousands.
+    #[bound(1024)]
+    pub roles: Vec<Role>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
+pub struct ListAck {
+    pub correlation_id: CorrelationId,
+    pub result: Result<Roles, crate::Reason>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
 pub enum Request {
     Add(Add),
     Remove(Remove),
+    List(List),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
 pub enum Response {
     AddAck(AddAck),
     RemoveAck(RemoveAck),
+    ListAck(ListAck),
 }
 
 impl Request {
@@ -50,6 +72,7 @@ impl Request {
         match self {
             Request::Add(req) => req.correlation_id,
             Request::Remove(req) => req.correlation_id,
+            Request::List(req) => req.correlation_id,
         }
     }
 }
@@ -59,6 +82,7 @@ impl Response {
         match self {
             Response::AddAck(resp) => resp.correlation_id,
             Response::RemoveAck(resp) => resp.correlation_id,
+            Response::ListAck(resp) => resp.correlation_id,
         }
     }
 }

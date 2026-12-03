@@ -6,6 +6,7 @@ use api::{
     admin::AdminInfo,
     provider::{self, Kind, Provider},
     session::{Session, SessionId},
+    token::TokenId,
 };
 
 use crate::{
@@ -243,6 +244,20 @@ impl Store {
         self.tokens.consume(token);
     }
 
+    pub(crate) fn list_tokens(&self, after: Option<TokenId>) -> api::token::Page {
+        let (tokens, next) = self.tokens.list(after, api::token::PAGE_SIZE);
+        api::token::Page { tokens, next }
+    }
+
+    /// Cancels an unredeemed token by its id.
+    pub(crate) fn revoke_token_by_id(&mut self, id: TokenId) -> crate::Result<()> {
+        if self.tokens.revoke(id) {
+            Ok(())
+        } else {
+            Err(Error::NoSuchToken)
+        }
+    }
+
     /// A token that enrols a new administrator.
     pub(crate) fn invite_admin(&mut self, handle: &str) -> crate::Result<Token> {
         if !valid_handle(handle) {
@@ -406,6 +421,15 @@ impl Store {
         self.sessions.get_sessions(account_id)
     }
 
+    pub(crate) fn list_sessions(
+        &self,
+        filter: &crate::sessions::Filter,
+        after: Option<SessionId>,
+    ) -> api::session::Page {
+        let (sessions, next) = self.sessions.list(filter, after, api::session::PAGE_SIZE);
+        api::session::Page { sessions, next }
+    }
+
     pub(crate) fn revoke_session(&mut self, session_id: SessionId) -> crate::Result<()> {
         self.sessions.remove(session_id);
         self.session_log.remove(&[session_id])
@@ -441,6 +465,12 @@ impl Store {
     pub(crate) async fn add_role(&mut self, role: Role) -> crate::Result<()> {
         ca::validate_role(&role)?;
         self.cas.add(role).await
+    }
+
+    pub(crate) fn list_roles(&self) -> api::role::Roles {
+        api::role::Roles {
+            roles: self.cas.names(),
+        }
     }
 
     #[cfg(test)]

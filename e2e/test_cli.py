@@ -233,7 +233,50 @@ class CliTests(unittest.TestCase):
         r = deliver("sms")
         self.assertNotEqual(r.returncode, 0)
 
-    def test_16_the_audit_logs_verify_and_detects_tampering(self):
+    def test_16_roles_invites_and_sessions_can_be_listed_and_invites_cancelled(self):
+        admin = self.s.admin.admin
+        self.s.ensure_role("read-only")
+        roles = admin("roles").stdout.split()
+        self.assertEqual(roles, sorted(roles))
+        self.assertIn("read-only", roles)
+
+        acct = self.s.make_account("nora", ["read-only"])
+        invite = self.s.invite(acct, "read-only")
+        secret = invite.split(":")[-1]
+
+        # an unredeemed invite is listed by an id, never by what it holds
+        out = admin("tokens").stdout
+        self.assertIn(f"{acct.id} as read-only", out)
+        self.assertNotIn(secret, out)
+        self.assertNotIn("ash-invite", out)
+        line = next(l for l in out.splitlines() if f"{acct.id} as read-only" in l)
+        token_id = line.split()[0]
+        self.assertRegex(token_id, r"^[0-9a-f]{16}$")
+
+        # cancelled, it is gone from the list and can not be redeemed
+        admin("token-revoke", "--id", token_id)
+        self.assertNotIn(f"{acct.id} as", admin("tokens").stdout)
+        late = self.s.client("nora-late")
+        r = late.run("enrol", "--invite-file", "-", input=invite, check=False)
+        self.assertNotEqual(r.returncode, 0, "a cancelled invite must not enrol")
+        again = admin("token-revoke", "--id", token_id, check=False)
+        self.assertNotEqual(again.returncode, 0)
+        bad = admin("token-revoke", "--id", "not-an-id", check=False)
+        self.assertNotEqual(bad.returncode, 0)
+
+        # a redeemed one becomes a session, listed with whose it is and until when
+        self.s.enrol(acct, "read-only")
+        everything = admin("sessions").stdout
+        mine = admin("sessions", "--account", acct.id).stdout
+        by_role = admin("sessions", "--role", "read-only").stdout
+        for out in (everything, mine, by_role):
+            self.assertIn(acct.id, out)
+        self.assertEqual(len(mine.splitlines()), 2)  # the header and one session
+        self.assertEqual(admin("sessions", "--role", "no-such-role").stdout.count("\n"), 1)
+        self.assertNotIn("BEGIN CERTIFICATE", everything)
+        self.assertEqual(self.s.sessions(acct)[0][1], "read-only")
+
+    def test_17_the_audit_logs_verify_and_detects_tampering(self):
         log = self.s.authd_audit
         self.assertTrue(log.exists(), log)
         ok = verify_audit(log)

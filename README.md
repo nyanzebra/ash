@@ -40,6 +40,10 @@ ash admin import --authd auth.example.com:2223 --dir ./admin
 ash admin role-add --role read-only --file read-only.toml   # see docs/role.example.toml
 ash admin account-add --role read-only
 ash admin accounts   # id, roles and provider kinds of every account
+ash admin roles      # the roles that exist
+ash admin tokens     # invites that were not used yet (by id, never the secret)
+ash admin token-revoke --id <id>   # cancel one, e.g. it went to the wrong place
+ash admin sessions [--account <id>] [--role <role>]   # issued certificates
 ash admin token --account <id> --role read-only --ashd shell.example.com:2222 > invite.txt
 # ...or have it delivered, so the token never passes through you (see below):
 ash admin token --account <id> --role read-only --deliver ntfy

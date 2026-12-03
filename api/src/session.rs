@@ -90,11 +90,55 @@ pub struct RevokeAck {
     pub result: Result<(), crate::Reason>,
 }
 
+/// The most sessions one [`List`] answers with.
+pub const PAGE_SIZE: usize = 100;
+
+/// What a list shows of a session: which one, whose, and until when. Never the
+/// certificate.
+#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
+pub struct Entry {
+    pub id: SessionId,
+    pub account_id: AccountId,
+    pub role: Role,
+    /// Unix seconds.
+    pub expires_at: u64,
+}
+
+/// One page of sessions, in the order of their ids.
+#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
+pub struct Page {
+    /// At most [`PAGE_SIZE`], the bound leaves room for it to grow.
+    #[bound(128)]
+    pub sessions: Vec<Entry>,
+    /// Where the next page starts (pass it as [`List::after`]), `None` on the
+    /// last page.
+    pub next: Option<SessionId>,
+}
+
+/// Lists sessions, of every account unless one is given, one page at a time.
+#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
+pub struct List {
+    pub correlation_id: CorrelationId,
+    /// Only the sessions of this account.
+    pub account_id: Option<AccountId>,
+    /// Only the sessions of this role.
+    pub role: Option<Role>,
+    /// `None` for the first page, then the `next` of the last one.
+    pub after: Option<SessionId>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
+pub struct ListAck {
+    pub correlation_id: CorrelationId,
+    pub result: Result<Page, crate::Reason>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
 pub enum Request {
     Auth(Auth),
     Get(Get),
     Revoke(Revoke),
+    List(List),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
@@ -102,6 +146,7 @@ pub enum Response {
     AuthAck(AuthAck),
     GetAck(GetAck),
     RevokeAck(RevokeAck),
+    ListAck(ListAck),
 }
 
 impl Request {
@@ -110,6 +155,7 @@ impl Request {
             Request::Auth(req) => req.correlation_id,
             Request::Get(req) => req.correlation_id,
             Request::Revoke(req) => req.correlation_id,
+            Request::List(req) => req.correlation_id,
         }
     }
 }
@@ -120,6 +166,7 @@ impl Response {
             Response::AuthAck(resp) => resp.correlation_id,
             Response::GetAck(resp) => resp.correlation_id,
             Response::RevokeAck(resp) => resp.correlation_id,
+            Response::ListAck(resp) => resp.correlation_id,
         }
     }
 }
