@@ -1,10 +1,16 @@
 use crate::{CorrelationId, Role, session::SessionId};
 
+/// The most a role definition can be, in bytes. The `bound`s below must say
+/// the same: attributes cannot name a constant.
+pub const MAX_TEMPLATE_LEN: usize = 32768;
+
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
 pub struct Add {
     pub correlation_id: CorrelationId,
     pub role: Role,
-    /// At most 32 KiB, checked before anything is allocated.
+    /// The role's definition (TOML), at most [`MAX_TEMPLATE_LEN`] bytes,
+    /// checked before anything is allocated. Empty: the role's file is
+    /// already on the server.
     #[bound(32768)]
     pub template: Vec<u8>,
 }

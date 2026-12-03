@@ -36,6 +36,9 @@ pub enum Error {
     #[error("{} defines role '{found}'", path.display())]
     RoleMismatch { path: PathBuf, found: String },
 
+    #[error("the role definition is not UTF-8 text")]
+    RoleNotUtf8,
+
     #[error("shell must be an absolute path")]
     ShellNotAbsolute,
 
@@ -123,6 +126,7 @@ impl Error {
             Error::NotAFile(_) | Error::UntrustedRoleFile { .. } => Refusal::UntrustedRoleFile,
             Error::RoleToml { .. }
             | Error::RoleMismatch { .. }
+            | Error::RoleNotUtf8
             | Error::ShellNotAbsolute
             | Error::NetworkPolicy(_)
             | Error::InvalidAddress(_) => Refusal::InvalidRoleFile,

@@ -37,7 +37,7 @@ ash-authd issue-server-cert --server-name shell.example.com
 
 # On the admin machine:
 ash admin import --authd auth.example.com:2223 --dir ./admin
-ash admin role-add --role read-only
+ash admin role-add --role read-only --file read-only.toml   # see docs/role.example.toml
 ash admin account-add --role read-only
 ash admin accounts   # id, roles and provider kinds of every account
 ash admin token --account <id> --role read-only --ashd shell.example.com:2222 > invite.txt

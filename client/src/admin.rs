@@ -6,7 +6,7 @@ use std::{
     time::SystemTime,
 };
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use api::{
     AccountId, AdminId, CorrelationId, Role, Ttl, account, admin,
     identity::x509::{self, Subject},
@@ -91,10 +91,15 @@ enum Command {
         #[arg(long = "kind", required = true, value_delimiter = ',')]
         kinds: Vec<Kind>,
     },
-    /// Create a role.
+    /// Create a role, or replace what a role may do.
     RoleAdd {
         #[arg(long)]
         role: String,
+        /// The role's definition (ACLs, limits, network policy: see
+        /// docs/role.example.toml), checked by ash-priv before anything
+        /// changes. Without it, the server must already have the role's file.
+        #[arg(long)]
+        file: Option<PathBuf>,
     },
     /// Remove a role and revoke its sessions.
     RoleRemove {
@@ -197,6 +202,21 @@ fn parse_id(text: &str) -> Result<api::Id> {
 
 fn parse_roles(roles: Vec<String>) -> Result<Vec<Role>> {
     roles.into_iter().map(parse_role).collect()
+}
+
+/// Reads a role definition. It has to fit what authd accepts, and an empty
+/// one would be taken for "no definition".
+fn read_template(path: &Path) -> Result<Vec<u8>> {
+    let template = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    ensure!(!template.is_empty(), "{} is empty", path.display());
+    ensure!(
+        template.len() <= role::MAX_TEMPLATE_LEN,
+        "{} is {} bytes, a role definition is at most {} bytes",
+        path.display(),
+        template.len(),
+        role::MAX_TEMPLATE_LEN
+    );
+    Ok(template)
 }
 
 fn parse_role(role: String) -> Result<Role> {
@@ -325,11 +345,12 @@ async fn execute(
                 sessions_list(&accepted(ack.result)?)
             );
         }
-        Command::RoleAdd { role } => {
+        Command::RoleAdd { role, file } => {
+            let template = file.as_deref().map(read_template).transpose()?;
             let request = api::Request::Role(role::Request::Add(role::Add {
                 correlation_id,
                 role: parse_role(role)?,
-                template: Vec::new(),
+                template: template.unwrap_or_default(),
             }));
             let api::Response::Role(role::Response::AddAck(ack)) = authd.call(request).await?
             else {
@@ -619,6 +640,56 @@ mod tests {
 
     use super::*;
     use crate::invite::tests::root_pem;
+
+    mod role_definitions {
+        use super::*;
+
+        fn file(content: &[u8]) -> (tempfile::TempDir, PathBuf) {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("ro.toml");
+            fs::write(&path, content).unwrap();
+            (dir, path)
+        }
+
+        #[test]
+        fn a_definition_is_sent_as_it_is() {
+            let (_dir, path) = file(b"role = \"ro\"\n");
+            assert_eq!(read_template(&path).unwrap(), b"role = \"ro\"\n");
+        }
+
+        #[test]
+        fn empty_and_oversized_definitions_are_refused_here() {
+            let (_dir, path) = file(b"");
+            assert!(
+                read_template(&path)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("empty")
+            );
+            let (_dir, path) = file(&vec![b'#'; role::MAX_TEMPLATE_LEN + 1]);
+            assert!(
+                read_template(&path)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("at most")
+            );
+            let (_dir, path) = file(&vec![b'#'; role::MAX_TEMPLATE_LEN]);
+            assert!(read_template(&path).is_ok());
+        }
+
+        #[test]
+        fn a_missing_file_says_which() {
+            let err = read_template(Path::new("/nonexistent/ro.toml")).unwrap_err();
+            assert!(err.to_string().contains("/nonexistent/ro.toml"), "{err}");
+        }
+
+        #[test]
+        fn the_file_is_optional_on_the_command_line() {
+            let with = Cli::try_parse_from(["x", "role-add", "--role", "ro", "--file", "ro.toml"]);
+            let without = Cli::try_parse_from(["x", "role-add", "--role", "ro"]);
+            assert!(with.is_ok() && without.is_ok());
+        }
+    }
 
     #[derive(clap::Parser)]
     struct Cli {

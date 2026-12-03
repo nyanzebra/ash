@@ -4,7 +4,8 @@
 //! only root can have written them.
 
 use std::{
-    os::unix::fs::MetadataExt as _,
+    io::Write as _,
+    os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
 };
 
@@ -62,13 +63,62 @@ pub fn load(dir: &Path, role: &Role, owner_uid: u32) -> Result<RoleConfig> {
         });
     }
     let text = std::fs::read_to_string(&path)?;
-    let config: RoleConfig = toml::from_str(&text).map_err(|source| Error::RoleToml {
-        path: path.clone(),
+    parse(&text, role, &path)
+}
+
+/// Writes `template` as the file of `role` in `dir`, once it passes every
+/// check [`load`] makes of a file. The file is replaced in one step, so a
+/// session that opens meanwhile sees the old definition or the new one, never
+/// half of one. Sessions that are running keep what they were given.
+pub fn define(dir: &Path, role: &Role, template: &[u8]) -> Result<()> {
+    if !role.is_valid() {
+        return Err(Error::InvalidRole(role.clone()));
+    }
+    let path = dir.join(format!("{role}.toml"));
+    let text = std::str::from_utf8(template).map_err(|_| Error::RoleNotUtf8)?;
+    parse(text, role, &path)?;
+
+    let staged = dir.join(format!(".{role}.toml.new"));
+    let written = (|| {
+        // A leftover of an earlier crash, or anything else that is in the way.
+        let _ = std::fs::remove_file(&staged);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .open(&staged)?;
+        file.write_all(template)?;
+        file.sync_all()?;
+        // `mode` is masked by the umask and only applies when it is created.
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o644))?;
+        std::fs::rename(&staged, &path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
+    Ok(written?)
+}
+
+/// Deletes the file of `role` in `dir`. A role that has none is not an error.
+pub fn delete(dir: &Path, role: &Role) -> Result<()> {
+    if !role.is_valid() {
+        return Err(Error::InvalidRole(role.clone()));
+    }
+    match std::fs::remove_file(dir.join(format!("{role}.toml"))) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Reads the text of the file at `path` as the definition of `role`.
+fn parse(text: &str, role: &Role, path: &Path) -> Result<RoleConfig> {
+    let config: RoleConfig = toml::from_str(text).map_err(|source| Error::RoleToml {
+        path: path.to_owned(),
         source,
     })?;
     if config.role != *role {
         return Err(Error::RoleMismatch {
-            path,
+            path: path.to_owned(),
             found: config.role.to_string(),
         });
     }
@@ -85,8 +135,6 @@ pub fn load(dir: &Path, role: &Role, owner_uid: u32) -> Result<RoleConfig> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use super::*;
 
     const GOOD: &str = r#"
@@ -190,6 +238,87 @@ denied_addresses = []
             0o644,
         );
         assert!(load(dir.path(), &Role::from("ro"), me()).is_err());
+    }
+
+    mod define {
+        use super::*;
+
+        fn ro() -> Role {
+            Role::from("ro")
+        }
+
+        #[test]
+        fn writes_a_file_that_loads() {
+            let dir = tempfile::tempdir().unwrap();
+            define(dir.path(), &ro(), GOOD.as_bytes()).unwrap();
+            let path = dir.path().join("ro.toml");
+            assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o644);
+            assert_eq!(load(dir.path(), &ro(), me()).unwrap().role, ro());
+            // nothing is left over
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+
+        #[test]
+        fn replaces_what_was_there() {
+            let dir = tempfile::tempdir().unwrap();
+            define(dir.path(), &ro(), GOOD.as_bytes()).unwrap();
+            let changed = GOOD.replace("[acl]", "shell = \"/bin/bash\"\n[acl]");
+            define(dir.path(), &ro(), changed.as_bytes()).unwrap();
+            let config = load(dir.path(), &ro(), me()).unwrap();
+            assert_eq!(config.shell, PathBuf::from("/bin/bash"));
+        }
+
+        #[test]
+        fn a_bad_definition_leaves_the_old_file_alone() {
+            let dir = tempfile::tempdir().unwrap();
+            define(dir.path(), &ro(), GOOD.as_bytes()).unwrap();
+            let bad = [
+                b"not toml at all".to_vec(),
+                GOOD.replace("\"ro\"", "\"rw\"").into_bytes(),
+                GOOD.replace("[acl]", "shell = \"sh\"\n[acl]").into_bytes(),
+                GOOD.replace("[acl]", "surprise = 1\n[acl]").into_bytes(),
+                vec![0xff, 0xfe],
+            ];
+            for template in bad {
+                assert!(define(dir.path(), &ro(), &template).is_err());
+            }
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("ro.toml")).unwrap(),
+                GOOD
+            );
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+
+        #[test]
+        fn refuses_names_that_are_not_roles() {
+            let dir = tempfile::tempdir().unwrap();
+            for bad in ["../ro", "RO", "", "a b"] {
+                let role = Role::from(bad);
+                assert!(define(dir.path(), &role, GOOD.as_bytes()).is_err(), "{bad}");
+                assert!(delete(dir.path(), &role).is_err(), "{bad}");
+            }
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+
+        #[test]
+        fn a_symlink_in_the_way_is_replaced_not_followed() {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("target");
+            std::fs::write(&target, "keep").unwrap();
+            std::os::unix::fs::symlink(&target, dir.path().join("ro.toml")).unwrap();
+            define(dir.path(), &ro(), GOOD.as_bytes()).unwrap();
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+            assert!(load(dir.path(), &ro(), me()).is_ok());
+        }
+
+        #[test]
+        fn delete_removes_the_file_and_forgives_a_missing_one() {
+            let dir = tempfile::tempdir().unwrap();
+            define(dir.path(), &ro(), GOOD.as_bytes()).unwrap();
+            delete(dir.path(), &ro()).unwrap();
+            assert!(!dir.path().join("ro.toml").exists());
+            delete(dir.path(), &ro()).unwrap();
+        }
     }
 }
 

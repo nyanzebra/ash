@@ -92,6 +92,15 @@ pub(crate) enum Error {
     #[error("delivering invites is not set up (authd needs --public-authd)")]
     DeliveryNotConfigured,
 
+    #[error("a role definition needs ash-priv, and authd has none")]
+    DefinitionNeedsPriv,
+
+    #[error("{0}")]
+    Priv(#[from] PrivError),
+
+    #[error("ash-priv did not answer in time")]
+    PrivTimeout,
+
     #[error("{0}")]
     Notify(#[from] crate::notify::NotifyError),
 
@@ -113,7 +122,7 @@ pub(crate) enum Error {
 
 /// Why `ash-priv` could not take a removal into effect.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum RemovalError {
+pub(crate) enum PrivError {
     #[error(transparent)]
     Ipc(#[from] ipc::Error),
 

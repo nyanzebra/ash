@@ -443,6 +443,11 @@ impl Store {
         self.cas.add(role).await
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_role(&self, role: &Role) -> bool {
+        self.cas.has(role)
+    }
+
     pub(crate) async fn remove_role(&mut self, role: &Role) -> crate::Result<Vec<SessionId>> {
         self.cas.remove(role).await;
         self.tokens.revoke_role(role);

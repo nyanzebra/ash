@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, os::fd::AsFd as _, path::PathBuf, sync::Arc, ti
 use access_control::{Permission, config::Rule, set_perms};
 use api::{
     AccountId, Role,
-    privileged::{AccountRole, Open, Request, Response, UnixUser},
+    privileged::{AccountRole, DefineRole, Open, Request, Response, UnixUser},
     session::SessionId,
     term::Size,
 };
@@ -204,6 +204,9 @@ impl Server {
                 self.remove(&mut channel, Removal::AccountRole(account_id, role))
                     .await
             }
+            (Request::DefineRole(define), Peer::Authd(_)) => {
+                self.define_role(&mut channel, define).await
+            }
             _ => Err(Error::NotAllowed(peer)),
         };
         if let Err(err) = result {
@@ -272,7 +275,13 @@ impl Server {
         record(AuditResult::NotApplicable, vec![])?;
 
         let policy = self.config.policy.clone();
+        let roles_dir = self.config.roles_dir.clone();
         let done = tokio::task::spawn_blocking(move || -> Result<Vec<UnixUser>> {
+            // The definition goes first: a role that is gone must not come
+            // back with its old policy when the name is used again.
+            if let Removal::Role(role) = &what {
+                rolefile::delete(&roles_dir, role)?;
+            }
             let mut locked = vec![];
             for user in removal::managed_users(&policy)? {
                 if what.matches(&user) {
@@ -289,6 +298,43 @@ impl Server {
                 let names: Vec<_> = users.iter().map(ToString::to_string).collect();
                 record(AuditResult::Success, vec![("users", names.join(","))])?;
                 let _ = channel.send(&Response::Removed { users }, None).await;
+                Ok(())
+            }
+            Err(err) => {
+                let _ = record(AuditResult::Failure, vec![("reason", err.to_string())]);
+                Err(err)
+            }
+        }
+    }
+
+    /// Writes the definition of a role, if it is a valid one.
+    async fn define_role(&self, channel: &mut Channel, define: DefineRole) -> Result<()> {
+        let DefineRole { role, template } = define;
+        if !role.is_valid() {
+            return Err(Error::InvalidRole(role));
+        }
+        let who = [
+            ("role", role.to_string()),
+            ("bytes", template.len().to_string()),
+        ];
+        let record = |result, extra: Vec<(&str, String)>| {
+            audit(
+                Kind::Change,
+                "role.define",
+                "authd",
+                result,
+                who.iter().cloned().chain(extra),
+            )
+        };
+        record(AuditResult::NotApplicable, vec![])?;
+
+        let dir = self.config.roles_dir.clone();
+        let done =
+            tokio::task::spawn_blocking(move || rolefile::define(&dir, &role, &template)).await?;
+        match done {
+            Ok(()) => {
+                record(AuditResult::Success, vec![])?;
+                let _ = channel.send(&Response::Defined, None).await;
                 Ok(())
             }
             Err(err) => {
@@ -430,6 +476,7 @@ enum Kind {
     Open,
     Close,
     Remove,
+    Change,
     Admin,
 }
 
@@ -458,7 +505,7 @@ fn audit<'a>(
     Ok(match kind {
         Kind::Open => emit!(ConnectionEstablished),
         Kind::Close => emit!(ConnectionClosed),
-        Kind::Remove => emit!(ConfigurationChange),
+        Kind::Remove | Kind::Change => emit!(ConfigurationChange),
         Kind::Admin => emit!(AdminAction),
     }?)
 }

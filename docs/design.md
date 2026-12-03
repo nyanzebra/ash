@@ -379,6 +379,8 @@ cert_ttl = "8h"            # optional, capped at 24h
 [acl]              # rules = [{ path, permissions }] applied to the role group
 ```
 
+**Defining a role.** An admin sends the file with `ash admin role-add --role <role> --file role.toml`. `authd` is unprivileged and the directory is root-owned, so it forwards the text to `ash-priv` (`privileged::DefineRole`, accepted on authd's socket only). `ash-priv` checks it with the same code that checks a file when a session opens, writes it atomically and audits `role.define`; only then does `authd` register the role. A definition that does not hold changes nothing, sending it again replaces it for the next session, and `role-remove` deletes the file. Without `--file` the role is only registered and its file must already be on the server. An admin can therefore grant any ACL and shell: admins are trusted with the host.
+
 **Network policy** ✅
 
 - **Blacklist** mode (default allow, listed addresses denied) and **whitelist** mode (default deny, listed addresses allowed). **Deny rules win** if both are present. 🔶

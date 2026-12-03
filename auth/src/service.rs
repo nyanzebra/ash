@@ -623,7 +623,28 @@ async fn send_invite(shared: &Shared, deliver: token::Deliver) -> crate::Result<
     sent
 }
 
+/// Has `ash-priv` check and write the definition that came with a role. It
+/// happens before the role is registered: a definition that does not hold
+/// means no role, and a registered role always has a file.
+async fn define_role(shared: &Shared, add: &role::Add) -> crate::Result<()> {
+    let priv_ash = shared.priv_ash.as_ref().ok_or(Error::DefinitionNeedsPriv)?;
+    let work = priv_ash.define(add.role.clone(), add.template.clone());
+    match timeout(PRIV_TIMEOUT, work).await {
+        Ok(done) => Ok(done?),
+        Err(_) => Err(Error::PrivTimeout),
+    }
+}
+
 async fn execute(shared: &Shared, caller: &Caller, request: Request) -> Response {
+    if let Request::Role(role::Request::Add(add)) = &request
+        && !add.template.is_empty()
+        && let Err(err) = define_role(shared, add).await
+    {
+        return Response::Role(role::Response::AddAck(role::AddAck {
+            correlation_id: add.correlation_id,
+            result: Err(reason(err)),
+        }));
+    }
     let mut store = shared.store.lock().await;
     match request {
         Request::Account(request) => Response::Account(match request {
@@ -946,7 +967,9 @@ mod tests {
     use api::{
         AccountId, CorrelationId, PublicKey, Role,
         account::Account,
-        privileged::{AccountRole, Request as PrivRequest, Response as PrivResponse, UnixUser},
+        privileged::{
+            AccountRole, DefineRole, Request as PrivRequest, Response as PrivResponse, UnixUser,
+        },
     };
     use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
 
@@ -1093,9 +1116,14 @@ mod tests {
                 let Ok((request, _)) = channel.recv().await else {
                     continue;
                 };
+                let answer = match &request {
+                    PrivRequest::DefineRole(_) => PrivResponse::Defined,
+                    _ => PrivResponse::Removed {
+                        users: vec![UnixUser::from("ash-test")],
+                    },
+                };
                 log.lock().unwrap().push(request);
-                let users = vec![UnixUser::from("ash-test")];
-                _ = channel.send(&PrivResponse::Removed { users }, None).await;
+                _ = channel.send(&answer, None).await;
             }
         });
         seen
@@ -1142,6 +1170,76 @@ mod tests {
             .filter(|l| l.contains("privilege.deprovision") && l.contains("ash-test"))
             .count();
         assert_eq!(recorded, 2);
+    }
+
+    fn add_role(template: &[u8]) -> Request {
+        Request::Role(role::Request::Add(role::Add {
+            correlation_id: CorrelationId::from(1),
+            role: Role::from("ops"),
+            template: template.to_vec(),
+        }))
+    }
+
+    fn role_added(response: &Response) -> Result<(), String> {
+        match response {
+            Response::Role(role::Response::AddAck(ack)) => {
+                ack.result.clone().map_err(|r| r.as_ref().to_owned())
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    mod defining_roles {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_definition_goes_to_ash_priv_before_the_role_exists() {
+            let (dir, mut shared) = store().await;
+            let socket = dir.path().join("priv.sock");
+            let seen = fake_priv(&socket);
+            Arc::get_mut(&mut shared).unwrap().priv_ash = Some(AshPriv::new(socket));
+
+            let response = dispatch(&shared, &Caller::Local, add_role(b"role = \"ops\"")).await;
+            assert_eq!(role_added(&response), Ok(()));
+            assert_eq!(
+                *seen.lock().unwrap(),
+                [PrivRequest::DefineRole(DefineRole {
+                    role: "ops".into(),
+                    template: b"role = \"ops\"".to_vec(),
+                })]
+            );
+            assert!(shared.store.lock().await.has_role(&Role::from("ops")));
+        }
+
+        #[tokio::test]
+        async fn no_definition_means_nothing_is_sent() {
+            let (dir, mut shared) = store().await;
+            let socket = dir.path().join("priv.sock");
+            let seen = fake_priv(&socket);
+            Arc::get_mut(&mut shared).unwrap().priv_ash = Some(AshPriv::new(socket));
+
+            let response = dispatch(&shared, &Caller::Local, add_role(b"")).await;
+            assert_eq!(role_added(&response), Ok(()));
+            assert!(seen.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_definition_ash_priv_cannot_take_registers_no_role() {
+            let (dir, mut shared) = store().await;
+            Arc::get_mut(&mut shared).unwrap().priv_ash =
+                Some(AshPriv::new(dir.path().join("nobody.sock")));
+
+            let response = dispatch(&shared, &Caller::Local, add_role(b"role = \"ops\"")).await;
+            assert!(role_added(&response).is_err());
+            assert!(!shared.store.lock().await.has_role(&Role::from("ops")));
+        }
+
+        #[tokio::test]
+        async fn a_definition_needs_an_ash_priv() {
+            let (_dir, shared) = store().await;
+            let response = dispatch(&shared, &Caller::Local, add_role(b"role = \"ops\"")).await;
+            assert!(role_added(&response).unwrap_err().contains("ash-priv"));
+        }
     }
 
     #[tokio::test]

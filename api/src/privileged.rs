@@ -30,6 +30,20 @@ pub enum Request {
     /// From `authd`: the account lost one role.
     #[tag(4)]
     RemoveAccountRole(AccountRole),
+    /// From `authd`: write the definition of a role, the TOML of
+    /// `/etc/ash/roles/<role>.toml`. `ash-priv` checks it exactly as it checks
+    /// a file when a session opens, and replaces the file only if it holds.
+    #[tag(5)]
+    DefineRole(DefineRole),
+}
+
+/// A role and its definition.
+#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
+pub struct DefineRole {
+    pub role: Role,
+    /// At most 32 KiB, checked before anything is allocated.
+    #[bound(32768)]
+    pub template: Vec<u8>,
 }
 
 /// Open a shell for (`account_id`, `role`).
@@ -64,6 +78,9 @@ pub enum Response {
     Removed { users: Vec<UnixUser> },
     #[tag(4)]
     Refused(Refusal),
+    /// Answer to [`Request::DefineRole`]: the file is in place.
+    #[tag(5)]
+    Defined,
 }
 
 /// The id of the shell process, as `ash-priv` sees it.
@@ -165,6 +182,10 @@ mod tests {
                 account_id: AccountId::from(7u128),
                 role: "ro".into(),
             }),
+            Request::DefineRole(DefineRole {
+                role: "ro".into(),
+                template: b"role = \"ro\"".to_vec(),
+            }),
         ] {
             assert_eq!(roundtrip(request.clone()).await, request);
         }
@@ -179,6 +200,7 @@ mod tests {
                 users: vec!["ash-1".into(), "ash-2".into()],
             },
             Response::Refused(Refusal::UnknownRole),
+            Response::Defined,
         ] {
             assert_eq!(roundtrip(response.clone()).await, response);
         }

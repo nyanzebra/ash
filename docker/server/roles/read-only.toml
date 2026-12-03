@@ -1,0 +1,28 @@
+# A role for looking around: it may read /srv/data and open ports are blocked
+# for a few addresses. Edit it in the `ash-etc` volume (/etc/ash/roles) and
+# restart the server container; the entrypoint never overwrites an edit.
+role = "read-only"
+shell = "/bin/sh"
+
+# Every account in this role is a Unix user whose group is `ashr-read-only`.
+[acl]
+rules = [
+  { path = "/srv/data", permissions = [
+    { Group = { name = "ashr-read-only", flags = 0, perms = "r-x" } }
+  ] },
+]
+
+# Limits of every session of this role (cgroup v2).
+[cgroup.pids]
+max = 50
+
+[cgroup.memory]
+max = "256M"
+
+# Blacklist: everything is allowed except these. Try `nc -zv 127.0.0.1 9999`.
+[ebpf.network]
+mode = "blacklist"
+denied_addresses = [
+  { ip = "127.0.0.1", port = "9999" },
+  { ip = "169.254.169.254", port = "*" },
+]

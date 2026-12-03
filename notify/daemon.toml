@@ -83,9 +83,12 @@ SupplementaryGroups=ash-auth
 # gets a copy for as long as it runs. Created by `ash-notify install`.
 LoadCredential=audit-key:/etc/credstore/ash-notify.audit-key
 
-# /run/ash-notify holds the unix socket
+# /run/ash-notify holds the unix socket. The directory is only traversable, who
+# may use the socket is its mode (0660, the group of authd) and the uid that
+# ash-notify checks on every connection. 0750 would shut authd out: the
+# directory belongs to ash-notify's own group, and authd is not in it.
 RuntimeDirectory=ash-notify
-RuntimeDirectoryMode=0750
+RuntimeDirectoryMode=0755
 # /etc/ash-notify holds the config
 ConfigurationDirectory=ash-notify
 ConfigurationDirectoryMode=0755

@@ -1,0 +1,108 @@
+# A server, an admin machine and a client to try ASH with.
+#
+#   docker compose -f docker/compose.yaml up -d --build
+#   docker compose -f docker/compose.yaml exec admin bash
+#   docker compose -f docker/compose.yaml exec client bash
+#
+# docker/README.md walks through enrolling a user and opening a shell.
+name: ash
+
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: server
+    image: ash-server
+    hostname: server
+    init: true
+    # ash-priv creates Unix users, cgroups, eBPF programs and ACLs: this is the
+    # one service that needs it, and the reason this is a try-it setup.
+    privileged: true
+    # cgroup v2 only (docker info | grep "Cgroup Version"): the container's own
+    # cgroup is the parent of the sessions' cgroups.
+    cgroup: private
+    environment:
+      # The names the TLS certificate is valid for; the first one is what the
+      # invites say. `server` is how the other containers reach it.
+      ASH_SERVER_NAMES: server,localhost
+      # 0 starts only authd and ash-notify, for a host where the privileges
+      # above are not possible (administration and enrolment still work).
+      ASH_PRIV: "1"
+      ASH_LOG_LEVEL: info
+      # Where ash-notify delivers to. ntfy shares this container's network
+      # (below), so it is the local host and plain http is allowed.
+      ASH_NTFY_URL: http://127.0.0.1:8081
+    ports:
+      - "2223:2223" # authd: enrolment and administration
+      - "2222:2222" # ashd: the shells
+    volumes:
+      - ash-etc:/etc/ash # config, TLS certificate, roles (edit them here)
+      - ash-notify-etc:/etc/ash-notify
+      - ash-credstore:/etc/credstore # the audit keys: losing them loses the chains
+      - ash-auth-state:/var/lib/ash-auth # the account database
+      - ash-auth-etc:/etc/ash-auth # the root and admin CAs: keys and certificates
+      - ash-home:/var/lib/ash/home # the homes of the users made for sessions
+      - ash-logs:/var/log # the audit logs, one chain per daemon
+      # a real disk file system: POSIX ACLs (the roles' ACLs) need one
+      - ash-srv:/srv
+      - admin-creds:/shared/admin # for the admin machine
+    restart: unless-stopped
+
+  admin:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: admin
+    image: ash-admin
+    hostname: admin
+    environment:
+      ASH_AUTHD: server:2223
+    volumes:
+      - admin-creds:/shared/admin:ro
+      - admin-profile:/home/admin/.config/ash
+    depends_on:
+      server:
+        condition: service_healthy
+
+  client:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: client
+    image: ash-client
+    hostname: client
+    volumes:
+      - client-profile:/home/user/.config/ash
+    depends_on:
+      server:
+        condition: service_healthy
+
+  # Optional: a ntfy server to deliver invites to (`--profile ntfy`). It joins
+  # the server's network namespace, so ash-notify reaches it on 127.0.0.1 (plain
+  # http is only allowed for the local host) and nothing else does. Read a topic
+  # from the client: curl -s "server:8081/<topic>/raw?poll=1"
+  ntfy:
+    profiles: ["ntfy"]
+    image: binwiederhier/ntfy:latest
+    command: ["serve"]
+    network_mode: "service:server"
+    environment:
+      NTFY_LISTEN_HTTP: ":8081"
+      NTFY_BASE_URL: http://server:8081
+    depends_on:
+      server:
+        condition: service_started
+
+volumes:
+  ash-etc:
+  ash-notify-etc:
+  ash-credstore:
+  ash-auth-state:
+  ash-auth-etc:
+  ash-home:
+  ash-logs:
+  ash-srv:
+  admin-creds:
+  admin-profile:
+  client-profile:

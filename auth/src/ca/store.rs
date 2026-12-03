@@ -74,6 +74,11 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn has(&self, role: &Role) -> bool {
+        self.roles.contains_key(role)
+    }
+
     pub(crate) fn root_pem(&self) -> &str {
         self.root.cert_pem()
     }
