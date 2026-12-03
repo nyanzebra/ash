@@ -247,6 +247,13 @@ fn fail(request: &Request, reason: Reason) -> Response {
                     result,
                 })
             }
+            admin::Request::Deliver(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                admin::Response::DeliverAck(admin::DeliverAck {
+                    correlation_id,
+                    result,
+                })
+            }
             admin::Request::List(r) => {
                 let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
                 admin::Response::ListAck(admin::ListAck {
@@ -292,6 +299,7 @@ fn name(request: &Request) -> &'static str {
         Request::Token(token::Request::List(_)) => "Token.List",
         Request::Token(token::Request::Revoke(_)) => "Token.Revoke",
         Request::Admin(admin::Request::Invite(_)) => "Admin.Invite",
+        Request::Admin(admin::Request::Deliver(_)) => "Admin.Deliver",
         Request::Admin(admin::Request::List(_)) => "Admin.List",
         Request::Admin(admin::Request::Revoke(_)) => "Admin.Revoke",
     }
@@ -374,6 +382,11 @@ fn detail_of(request: &Request, caller: &Caller) -> Vec<(&'static str, String)> 
         // The id names the invite, it is not the token (and a key with "token" in it would be redacted).
         Request::Token(token::Request::Revoke(r)) => pairs.push(("invite", r.id.to_string())),
         Request::Admin(admin::Request::Invite(r)) => pairs.push(("handle", r.handle.clone())),
+        // Which provider, never where it leads, and never the token.
+        Request::Admin(admin::Request::Deliver(r)) => {
+            pairs.push(("handle", r.handle.clone()));
+            pairs.push(("provider", r.provider.kind().to_string()));
+        }
         Request::Admin(admin::Request::Revoke(r)) => pairs.push(("admin", r.id.to_string())),
         Request::Admin(admin::Request::List(_)) => {}
     }
@@ -459,6 +472,7 @@ fn outcome_of(response: &Response) -> (AuditResult, Vec<(&'static str, String)>)
         Response::Token(token::Response::RevokeAck(r)) => out(&r.result, none),
         Response::Admin(response) => match response {
             admin::Response::InviteAck(r) => out(&r.result, none),
+            admin::Response::DeliverAck(r) => out(&r.result, none),
             admin::Response::ListAck(r) => out(&r.result, none),
             admin::Response::RevokeAck(r) => out(&r.result, none),
         },
@@ -490,7 +504,9 @@ fn kind_of(request: &Request) -> Kind {
         | Request::Token(
             token::Request::Generate(_) | token::Request::Deliver(_) | token::Request::Revoke(_),
         )
-        | Request::Admin(admin::Request::Invite(_) | admin::Request::Revoke(_)) => Kind::Admin,
+        | Request::Admin(
+            admin::Request::Invite(_) | admin::Request::Deliver(_) | admin::Request::Revoke(_),
+        ) => Kind::Admin,
         Request::Account(account::Request::Get(_) | account::Request::List(_))
         | Request::Role(role::Request::List(_))
         | Request::Session(session::Request::Get(_) | session::Request::List(_))
@@ -657,7 +673,39 @@ async fn send_invite(shared: &Shared, deliver: token::Deliver) -> crate::Result<
         deliver.additional_device,
         deliver.kind,
     )?;
+    send_prepared(shared, delivery, prepared).await
+}
 
+/// Like [`deliver_invite`], for the invite of a new administrator.
+async fn deliver_admin_invite(shared: &Shared, deliver: admin::Deliver) -> admin::DeliverAck {
+    let correlation_id = deliver.correlation_id;
+    let result = send_admin_invite(shared, deliver).await.map_err(reason);
+    admin::DeliverAck {
+        correlation_id,
+        result,
+    }
+}
+
+async fn send_admin_invite(shared: &Shared, deliver: admin::Deliver) -> crate::Result<()> {
+    let delivery = shared
+        .delivery
+        .as_ref()
+        .ok_or(Error::DeliveryNotConfigured)?;
+    let prepared = shared
+        .store
+        .lock()
+        .await
+        .prepare_admin_delivery(&deliver.handle, deliver.provider)?;
+    send_prepared(shared, delivery, prepared).await
+}
+
+/// Sends the invite for `prepared` and revokes its token if that fails, for
+/// every kind of invite alike.
+async fn send_prepared(
+    shared: &Shared,
+    delivery: &Delivery,
+    prepared: crate::store::Delivery,
+) -> crate::Result<()> {
     let invite = Invite {
         authd: delivery.authd.clone(),
         ashd: delivery.ashd.clone(),
@@ -874,7 +922,14 @@ async fn execute(shared: &Shared, caller: &Caller, request: Request) -> Response
                 deliver_invite(shared, deliver).await,
             ))
         }
+        Request::Admin(admin::Request::Deliver(deliver)) => {
+            drop(store);
+            Response::Admin(admin::Response::DeliverAck(
+                deliver_admin_invite(shared, deliver).await,
+            ))
+        }
         Request::Admin(request) => Response::Admin(match request {
+            admin::Request::Deliver(_) => unreachable!("handled above"),
             admin::Request::Invite(admin::Invite {
                 correlation_id,
                 handle,
@@ -2322,6 +2377,136 @@ mod tests {
                     !log.contains("ash-invite"),
                     "the invite reached the audit log"
                 );
+            }
+        }
+
+        mod for_a_new_administrator {
+            use super::*;
+
+            async fn invite(
+                shared: &Shared,
+                caller: &Caller,
+                handle: &str,
+                provider: Provider,
+            ) -> Result<(), Reason> {
+                let request = Request::Admin(admin::Request::Deliver(admin::Deliver {
+                    correlation_id: CorrelationId::from(2),
+                    handle: handle.to_owned(),
+                    provider,
+                }));
+                match dispatch(shared, caller, request).await {
+                    Response::Admin(admin::Response::DeliverAck(ack)) => ack.result,
+                    other => panic!("{other:?}"),
+                }
+            }
+
+            async fn pending_tokens(shared: &Shared) -> usize {
+                shared.store.lock().await.list_tokens(None).tokens.len()
+            }
+
+            #[tokio::test]
+            async fn an_admin_invite_that_pins_this_authd_and_enrols_once() {
+                let (_dir, shared, notify) = delivering(None).await;
+                invite(&shared, &Caller::Local, "carol", ntfy("carol-topic-1"))
+                    .await
+                    .unwrap();
+
+                let delivered = notify.seen.lock().unwrap().remove(0);
+                assert_eq!(delivered.provider, ntfy("carol-topic-1"));
+                let root = shared.store.lock().await.root_pem().to_owned();
+                let invite = Invite::decode(delivered.invite.expose()).unwrap();
+                assert_eq!(invite.root_ca, root);
+                assert_eq!(invite.authd, AUTHD);
+
+                // it is an administrator's token, redeemed for the handle it was made for
+                let listed = shared.store.lock().await.list_tokens(None).tokens;
+                assert_eq!(
+                    listed[0].target,
+                    api::token::Target::Admin {
+                        handle: "carol".into()
+                    }
+                );
+                let (_, works) = redeemable(&shared, &delivered).await;
+                assert!(works, "the token in the invite must enrol");
+                let (_, again) = redeemable(&shared, &delivered).await;
+                assert!(!again, "and only once");
+            }
+
+            #[tokio::test]
+            async fn the_token_is_revoked_when_it_could_not_be_delivered() {
+                for refusal in [Refusal::Failed, Refusal::NotEnabled, Refusal::TooLong] {
+                    let (_dir, shared, notify) = delivering(Some(refusal)).await;
+                    let reason = invite(&shared, &Caller::Local, "carol", ntfy("carol-topic-1"))
+                        .await
+                        .unwrap_err();
+                    assert_eq!(reason.as_ref(), refusal.to_string());
+                    let delivered = notify.seen.lock().unwrap().remove(0);
+                    let (_, works) = redeemable(&shared, &delivered).await;
+                    assert!(!works, "{refusal}: an undelivered token must not enrol");
+                    assert_eq!(pending_tokens(&shared).await, 0);
+                }
+            }
+
+            #[tokio::test]
+            async fn a_bad_handle_or_destination_makes_no_token_and_sends_nothing() {
+                let (_dir, shared, notify) = delivering(None).await;
+                for handle in ["", "Carol", "a b", "../x", &"a".repeat(65)] {
+                    let result =
+                        invite(&shared, &Caller::Local, handle, ntfy("carol-topic-1")).await;
+                    assert!(result.is_err(), "{handle:?}");
+                }
+                // a provider that arrived over the wire is checked like any other
+                let bad = Provider::Email {
+                    address: "a@b.org\r\nBcc: x@y.org".into(),
+                };
+                assert!(invite(&shared, &Caller::Local, "carol", bad).await.is_err());
+                assert!(notify.seen.lock().unwrap().is_empty());
+                assert_eq!(pending_tokens(&shared).await, 0);
+            }
+
+            #[tokio::test]
+            async fn only_administration_may_ask() {
+                let (_dir, shared, notify) = delivering(None).await;
+                let anonymous = Caller::Anonymous { source: None };
+                for caller in [&anonymous, &Caller::Server] {
+                    let reason = invite(&shared, caller, "carol", ntfy("carol-topic-1"))
+                        .await
+                        .unwrap_err();
+                    assert_eq!(reason.as_ref(), "Permission denied");
+                }
+                assert!(notify.seen.lock().unwrap().is_empty());
+            }
+
+            #[tokio::test]
+            async fn when_delivery_is_not_set_up_no_token_is_made() {
+                let (_dir, shared) = store().await;
+                let reason = invite(&shared, &Caller::Local, "carol", ntfy("carol-topic-1"))
+                    .await
+                    .unwrap_err();
+                assert!(reason.as_ref().contains("not set up"), "{reason:?}");
+                assert_eq!(pending_tokens(&shared).await, 0);
+            }
+
+            #[tokio::test]
+            async fn the_audit_log_names_the_handle_and_kind_only() {
+                let (_dir, shared, notify) = delivering(None).await;
+                invite(
+                    &shared,
+                    &Caller::Local,
+                    "dora",
+                    ntfy("admin-canary-topic-5d2b"),
+                )
+                .await
+                .unwrap();
+                let delivered = notify.seen.lock().unwrap().remove(0);
+                let token = Invite::decode(delivered.invite.expose()).unwrap().token;
+                let log = audit_log::read_for_tests();
+                assert!(log.contains(r#""method":"Admin.Deliver""#));
+                assert!(log.contains(r#""handle":"dora""#));
+                assert!(log.contains(r#""provider":"ntfy""#));
+                assert!(!log.contains("admin-canary"), "the address reached the log");
+                assert!(!log.contains(&token), "the token reached the log");
+                assert!(!log.contains("ash-invite"), "the invite reached the log");
             }
         }
     }

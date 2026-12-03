@@ -514,7 +514,7 @@ flowchart LR
 
 - Installed via the `daemon` crate from each `daemon.toml`.
 - authd holds CA private keys. `ashd` never sees them.
-- **`ash-notify`** delivers invites. It has the network access and the provider secrets and **no CA keys**; `authd` has the CA keys and never goes online, it hands an invite to `ash-notify` over a Unix socket (peer uid checked) and revokes the token if it could not be delivered. Only the providers in `/etc/ash-notify/config.toml` are enabled. The invite is a bearer secret: it is held for one request, never logged, and never part of an error; the audit logs hold the provider kind and a hash of the recipient.
+- **`ash-notify`** delivers invites. It has the network access and the provider secrets and **no CA keys**; `authd` has the CA keys and never goes online, it hands an invite to `ash-notify` over a Unix socket (peer uid checked) and revokes the token if it could not be delivered. Only the providers in `/etc/ash-notify/config.toml` are enabled (ntfy, Slack, Discord, email), each delivers to one reader and never to a shared channel; admins are invited through the same path (`Admin.Deliver`). The invite is a bearer secret: it is held for one request, never logged, and never part of an error; the audit logs hold the provider kind and a hash of the recipient.
 - `ash-priv` capability bounding set: only what is needed (`CAP_SETUID`, `CAP_SETGID`, `CAP_CHOWN`, `CAP_DAC_OVERRIDE`, `CAP_SYS_ADMIN`, `CAP_BPF`, `CAP_PERFMON`, to be minimised during implementation).
 - The current unit file's `IPAddressDeny`, `NoNewPrivileges` and `User=ash` settings must be redesigned per component.
 

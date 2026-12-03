@@ -1,4 +1,4 @@
-use crate::{AdminId, CorrelationId, Token};
+use crate::{AdminId, CorrelationId, Token, provider::Provider};
 
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
 pub struct AdminInfo {
@@ -18,6 +18,24 @@ pub struct Invite {
 pub struct InviteAck {
     pub correlation_id: CorrelationId,
     pub result: Result<Token, crate::Reason>,
+}
+
+/// Makes the invite of [`Invite`] and sends it through `provider`, like
+/// `token::Deliver` does for an account. A new administrator has no account to
+/// look a provider up in, so the inviting administrator says where it goes. The
+/// ack says only whether it was delivered, never the token, and if it was not,
+/// the token is revoked: nothing is left over.
+#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
+pub struct Deliver {
+    pub correlation_id: CorrelationId,
+    pub handle: String,
+    pub provider: Provider,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
+pub struct DeliverAck {
+    pub correlation_id: CorrelationId,
+    pub result: Result<(), crate::Reason>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
@@ -48,6 +66,7 @@ pub enum Request {
     Invite(Invite),
     List(List),
     Revoke(Revoke),
+    Deliver(Deliver),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
@@ -55,6 +74,7 @@ pub enum Response {
     InviteAck(InviteAck),
     ListAck(ListAck),
     RevokeAck(RevokeAck),
+    DeliverAck(DeliverAck),
 }
 
 impl Request {
@@ -63,6 +83,7 @@ impl Request {
             Request::Invite(req) => req.correlation_id,
             Request::List(req) => req.correlation_id,
             Request::Revoke(req) => req.correlation_id,
+            Request::Deliver(req) => req.correlation_id,
         }
     }
 }
@@ -73,6 +94,7 @@ impl Response {
             Response::InviteAck(resp) => resp.correlation_id,
             Response::ListAck(resp) => resp.correlation_id,
             Response::RevokeAck(resp) => resp.correlation_id,
+            Response::DeliverAck(resp) => resp.correlation_id,
         }
     }
 }

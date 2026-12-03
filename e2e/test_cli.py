@@ -1,5 +1,6 @@
 """Enrolment, administration and audit: needs no privileges, runs in both modes."""
 
+import email
 import json
 import re
 import shutil
@@ -8,7 +9,7 @@ import unittest
 from pathlib import Path
 
 import harness
-from harness import verify_audit
+from harness import DISCORD_TOKEN, SLACK_TOKEN, verify_audit
 
 
 class CliTests(unittest.TestCase):
@@ -225,10 +226,8 @@ class CliTests(unittest.TestCase):
         r = deliver("slack")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("has no slack provider", r.stderr)
-        # it has one, but ash-notify has no courier for it (not enabled)
-        r = deliver("email")
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("not enabled", r.stderr)
+        # (a provider ash-notify has not enabled is refused too: covered by the
+        # unit tests of ash-notify and authd, all four are enabled in this stack)
         # not a provider at all: refused by the client
         r = deliver("sms")
         self.assertNotEqual(r.returncode, 0)
@@ -276,7 +275,144 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("BEGIN CERTIFICATE", everything)
         self.assertEqual(self.s.sessions(acct)[0][1], "read-only")
 
-    def test_17_the_audit_logs_verify_and_detects_tampering(self):
+    # -- the other providers: Slack, Discord, email, and new administrators
+
+    SLACK_USER = "U0123456789"
+    DISCORD_USER = "80351110224678912"
+
+    @staticmethod
+    def _invite_in_text(text: str) -> str:
+        match = re.search(r"ash-invite:\S+", text)
+        if match is None:
+            raise AssertionError(f"no invite in {text!r}")
+        return match.group(0)
+
+    def _enrols(self, name: str, invite: str) -> None:
+        out = self.s.client(name).run("enrol", "--invite-file", "-", input=invite).stdout
+        self.assertIn("Enrolled", out)
+        again = self.s.client(name + "-again")
+        r = again.run("enrol", "--invite-file", "-", input=invite, check=False)
+        self.assertNotEqual(r.returncode, 0, "a used invite must not work twice")
+
+    def _assert_no_secrets(self, *outputs: str) -> None:
+        for text in outputs:
+            self.assertNotIn("ash-invite", text)
+            for secret in (SLACK_TOKEN, DISCORD_TOKEN):
+                self.assertNotIn(secret, text)
+
+    def test_17_an_invite_is_delivered_as_a_slack_dm(self):
+        account = self._account_with(f"slack={self.SLACK_USER}")
+        sent = self.s.admin.admin(
+            "token", "--account", account, "--role", "read-only", "--deliver", "slack"
+        )
+        self.assertIn("invite sent through slack", sent.stdout)
+        self._assert_no_secrets(sent.stdout, sent.stderr)
+
+        message = self.s.fake_chat().wait_for("slack", self.SLACK_USER)
+        # the bot's own token, and the invite alone in a code block that is not unfurled
+        self.assertEqual(message["authorization"], f"Bearer {SLACK_TOKEN}")
+        self.assertFalse(message["body"]["unfurl_links"])
+        self.assertIn("```\nash-invite:", message["text"])
+        self.assertIn("Root CA fingerprint", message["text"])
+        self._enrols("slack-user", self._invite_in_text(message["text"]))
+
+    def test_18_an_invite_is_delivered_as_a_discord_dm(self):
+        account = self._account_with(f"discord={self.DISCORD_USER}")
+        sent = self.s.admin.admin(
+            "token", "--account", account, "--role", "read-only", "--deliver", "discord"
+        )
+        self.assertIn("invite sent through discord", sent.stdout)
+        self._assert_no_secrets(sent.stdout, sent.stderr)
+
+        # an invite is more than one message's worth, so it may come in two:
+        # the invite is in whichever one has it, alone in a code block
+        chat = self.s.fake_chat()
+        chat.wait_for("discord", self.DISCORD_USER)
+        texts = [
+            m["text"]
+            for m in chat.messages
+            if m["service"] == "discord" and m["user"] == self.DISCORD_USER
+        ]
+        for m in chat.messages:
+            if m["service"] == "discord":
+                self.assertEqual(m["authorization"], f"Bot {DISCORD_TOKEN}")
+                self.assertEqual(m["body"]["allowed_mentions"], {"parse": []})
+                self.assertLessEqual(len(m["text"]), 2000)
+        everything = "\n".join(texts)
+        self.assertIn("Root CA fingerprint", everything)
+        self._enrols("discord-user", self._invite_in_text(everything))
+
+    def test_19_an_invite_is_delivered_by_email(self):
+        address = "carol@example.org"
+        account = self._account_with(f"email={address}")
+        sent = self.s.admin.admin(
+            "token", "--account", account, "--role", "read-only", "--deliver", "email"
+        )
+        self.assertIn("invite sent through email", sent.stdout)
+        self._assert_no_secrets(sent.stdout, sent.stderr)
+
+        raw = self.s.fake_smtp().wait_for(address)["data"]
+        mail = email.message_from_string(raw)
+        self.assertEqual(mail["To"], address)
+        self.assertEqual(mail["Subject"], "Your ASH invite")
+        self.assertNotIn("ash-invite", mail["Subject"])
+        self.assertEqual(mail.get_content_type(), "text/plain")
+        body = mail.get_payload(decode=True).decode()
+        self.assertIn("Root CA fingerprint", body)
+        self._enrols("email-user", self._invite_in_text(body))
+
+    def test_20_an_invite_that_could_not_be_delivered_is_revoked_for_every_provider(self):
+        cases = [
+            ("slack", "UFAIL0000"),
+            ("discord", "66600000000000000"),
+            ("email", "fail-bob@example.org"),
+        ]
+        for kind, where in cases:
+            with self.subTest(kind):
+                account = self._account_with(f"{kind}={where}")
+                failed = self.s.admin.admin(
+                    "token", "--account", account, "--role", "read-only",
+                    "--deliver", kind, check=False,
+                )
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertIn("did not accept", failed.stderr)
+                self._assert_no_secrets(failed.stdout, failed.stderr)
+                # nothing is left waiting for anyone
+                self.assertNotIn(f"{account} as", self.s.admin.admin("tokens").stdout)
+
+    def test_21_a_new_administrator_is_invited_through_a_provider(self):
+        admin = self.s.admin.admin
+        topic = "e2e-admin-topic-3c7a"
+        sent = admin("invite", "--handle", "dora", "--deliver", f"ntfy={topic}")
+        self.assertIn("invite sent through ntfy", sent.stdout)
+        self._assert_no_secrets(sent.stdout, sent.stderr)
+        # it waits as an administrator's token
+        self.assertIn("admin dora", admin("tokens").stdout)
+
+        invite = self._invite_in(self.s.fake_ntfy().wait_for(topic))
+        dora = self.s.client("dora")
+        out = dora.run("enrol", "--invite-file", "-", input=invite).stdout
+        self.assertIn("Enrolled", out)
+        # and what she got really is an administrator's certificate
+        self.assertIn("dora", dora.admin("admins").stdout)
+        self.assertNotIn("admin dora", admin("tokens").stdout)
+        again = self.s.client("dora-again")
+        r = again.run("enrol", "--invite-file", "-", input=invite, check=False)
+        self.assertNotEqual(r.returncode, 0, "a used invite must not work twice")
+
+        # a failed delivery leaves no token, an invalid one is refused up front
+        failed = admin(
+            "invite", "--handle", "erin", "--deliver", "slack=UFAIL0000", check=False
+        )
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertNotIn("admin erin", admin("tokens").stdout)
+        for bad in ("sms=1", "ntfy=a/b", "email=nope"):
+            r = admin("invite", "--handle", "erin", "--deliver", bad, check=False)
+            self.assertNotEqual(r.returncode, 0, bad)
+        r = admin("invite", "--handle", "Not A Handle", "--deliver", f"ntfy={topic}", check=False)
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_22_the_audit_logs_verify_and_detects_tampering(self):
         log = self.s.authd_audit
         self.assertTrue(log.exists(), log)
         ok = verify_audit(log)
@@ -287,9 +423,19 @@ class CliTests(unittest.TestCase):
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         text = notify.read_text()
         self.assertIn("notify.send", text)
-        for secret in ("ash-invite", "e2e-topic-d4f1", "fail-topic-77aa", "e2e@example.com"):
+        for secret in (
+            "ash-invite", "e2e-topic-d4f1", "fail-topic-77aa", "e2e@example.com",
+            "e2e-admin-topic-3c7a", "carol@example.org", "fail-bob@example.org",
+            self.SLACK_USER, self.DISCORD_USER, "UFAIL0000", SLACK_TOKEN, DISCORD_TOKEN,
+        ):
             self.assertNotIn(secret, text)
             self.assertNotIn(secret, log.read_text())
+        # what the notifier says of itself has no bot token either
+        notify_log = (self.s.logs / "ash-notify.log").read_text()
+        for secret in (SLACK_TOKEN, DISCORD_TOKEN, "ash-invite"):
+            self.assertNotIn(secret, notify_log)
+        for kind in ("slack", "discord", "email"):
+            self.assertIn(f'"kind":"{kind}"', text, kind)
         events = [
             json.loads(line) for line in log.read_text().splitlines() if line.strip()
         ]

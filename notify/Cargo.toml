@@ -12,6 +12,12 @@ path = "src/main.rs"
 name = "ash_notify"
 path = "src/lib.rs"
 
+[features]
+default = ["email"]
+# SMTP delivery. Without it `lettre` is not built and an `[email]` table in the
+# config is refused.
+email = ["dep:lettre"]
+
 [dependencies]
 api = { path = "../api" }
 audit-log = { path = "../log" }
@@ -24,7 +30,11 @@ daemon = { workspace = true }
 log = { workspace = true }
 nix = { workspace = true, features = ["fs", "user"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+# TLS through `aws-lc-rs` like the rest of ash: no `native-tls` (OpenSSL), and
+# not `rustls-tls`, which brings `ring` as a second provider.
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "rustls", "aws-lc-rs", "webpki-roots"], optional = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 time = { workspace = true, features = ["formatting", "macros"] }
 tokio = { workspace = true }

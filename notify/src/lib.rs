@@ -21,12 +21,23 @@ use log::{error, warn};
 use tokio::net::{UnixListener, UnixStream};
 
 mod config;
+mod discord;
+#[cfg(feature = "email")]
+mod email;
+mod http;
 mod message;
 mod ntfy;
+mod slack;
+#[cfg(test)]
+mod testing;
 
 pub use config::Config;
+pub use discord::Discord;
+#[cfg(feature = "email")]
+pub use email::Email;
 pub use message::Message;
 pub use ntfy::Ntfy;
+pub use slack::Slack;
 
 /// How long a peer has to send its request.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -36,11 +47,18 @@ pub enum Error {
     #[error("{}: {reason}", path.display())]
     Config { path: PathBuf, reason: String },
 
-    #[error("ntfy server `{server}`: {reason}")]
+    #[error("{provider} server `{server}`: {reason}")]
     Server {
+        provider: &'static str,
         server: String,
         reason: &'static str,
     },
+
+    #[error("email: {reason}")]
+    Email { reason: &'static str },
+
+    #[error("`{0}` is configured, but this ash-notify was built without it")]
+    NotBuilt(&'static str),
 
     #[error("`{0}` is not a usable credential name, or there is no such credential")]
     Credential(String),
@@ -83,6 +101,24 @@ impl Couriers {
                 &ntfy.server,
                 ntfy.token_credential.as_deref(),
             )?));
+        }
+        if let Some(slack) = &config.slack {
+            couriers.push(Arc::new(Slack::new(&slack.api, &slack.token_credential)?));
+        }
+        if let Some(discord) = &config.discord {
+            couriers.push(Arc::new(Discord::new(
+                &discord.api,
+                &discord.token_credential,
+            )?));
+        }
+        if let Some(email) = &config.email {
+            #[cfg(feature = "email")]
+            couriers.push(Arc::new(Email::new(email)?));
+            #[cfg(not(feature = "email"))]
+            {
+                let _ = email;
+                return Err(Error::NotBuilt("email"));
+            }
         }
         Ok(Self::new(couriers))
     }

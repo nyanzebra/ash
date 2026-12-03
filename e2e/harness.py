@@ -50,6 +50,11 @@ def stack() -> Stack:
 # there is no systemd credential).
 AUDIT_KEY = "e2e-0123456789abcdef0123456789abcdef"
 
+# The bot tokens `ash-notify` is given for the fake Slack and Discord. They are
+# secrets of the notifier: they must reach neither a log nor any reply.
+SLACK_TOKEN = "xoxb-e2e-slack-secret-4a9c"
+DISCORD_TOKEN = "e2e-discord-secret-7b1d"
+
 
 def find_bin(name: str) -> str:
     if (d := os.environ.get("ASH_BIN_DIR")) and (Path(d) / name).exists():
@@ -128,6 +133,157 @@ class FakeNtfy:
     def stop(self) -> None:
         self._httpd.shutdown()
         self._httpd.server_close()
+
+
+class FakeChat:
+    """The Slack and Discord web APIs on one server (`/slack/...` and
+    `/discord/...`). A user whose id starts with `UFAIL` (Slack) or `666`
+    (Discord) cannot be reached, the way a person who closed their DMs cannot.
+    Every message it takes is kept as `{service, user, text, authorization}`."""
+
+    def __init__(self) -> None:
+        import http.server
+        import json
+        import threading
+
+        self.messages: list[dict] = []
+        self._channels: dict[str, str] = {}
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def reply(self, status: int, body: dict) -> None:
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("content-length", 0))
+                body = json.loads(self.rfile.read(length) or b"{}")
+                auth = self.headers.get("authorization", "")
+                path = self.path
+                if path == "/slack/conversations.open":
+                    user = body["users"]
+                    if user.startswith("UFAIL"):
+                        return self.reply(200, {"ok": False, "error": "user_not_found"})
+                    channel = f"D{len(outer._channels):08d}"
+                    outer._channels[channel] = user
+                    return self.reply(200, {"ok": True, "channel": {"id": channel}})
+                if path == "/slack/chat.postMessage":
+                    user = outer._channels.get(body["channel"], "?")
+                    outer.messages.append(
+                        {"service": "slack", "user": user, "text": body["text"],
+                         "authorization": auth, "body": body}
+                    )
+                    return self.reply(200, {"ok": True, "ts": "1.0"})
+                if path == "/discord/users/@me/channels":
+                    user = body["recipient_id"]
+                    if user.startswith("666"):
+                        return self.reply(403, {"code": 50007, "message": "no"})
+                    channel = f"{len(outer._channels) + 1:018d}"
+                    outer._channels[channel] = user
+                    return self.reply(200, {"id": channel})
+                if path.startswith("/discord/channels/") and path.endswith("/messages"):
+                    channel = path.split("/")[3]
+                    outer.messages.append(
+                        {"service": "discord", "user": outer._channels.get(channel, "?"),
+                         "text": body["content"], "authorization": auth, "body": body}
+                    )
+                    return self.reply(200, {"id": "1"})
+                self.reply(404, {})
+
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+        self._httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._httpd.server_address[1]}"
+        threading.Thread(target=self._httpd.serve_forever, daemon=True).start()
+
+    def wait_for(self, service: str, user: str, timeout: float = 15.0) -> dict:
+        return wait_for(
+            lambda: next(
+                (m for m in self.messages if m["service"] == service and m["user"] == user),
+                None,
+            ),
+            timeout,
+            f"a {service} message to {user}",
+        )
+
+    def stop(self) -> None:
+        self._httpd.shutdown()
+        self._httpd.server_close()
+
+
+class FakeSmtp:
+    """An SMTP server that keeps the mail it takes, as `{to, data}`. A
+    recipient whose local part starts with `fail-` is refused (550). It offers
+    no STARTTLS: `ash-notify` talks to it with `tls = "none"`, which it allows
+    for this host only."""
+
+    def __init__(self) -> None:
+        import socketserver
+        import threading
+
+        self.mails: list[dict] = []
+        outer = self
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self) -> None:
+                def send(line: str) -> None:
+                    self.wfile.write(line.encode() + b"\r\n")
+
+                send("220 fake ESMTP")
+                to: list[str] = []
+                while True:
+                    line = self.rfile.readline().decode(errors="replace").strip()
+                    if not line:
+                        return
+                    verb = line.upper()
+                    if verb.startswith("EHLO") or verb.startswith("HELO"):
+                        send("250 fake")
+                    elif verb.startswith("RCPT"):
+                        address = line.split("<", 1)[1].split(">", 1)[0]
+                        if address.startswith("fail-"):
+                            send("550 no such user")
+                        else:
+                            to.append(address)
+                            send("250 ok")
+                    elif verb.startswith("DATA"):
+                        send("354 go ahead")
+                        data = []
+                        while True:
+                            row = self.rfile.readline().decode(errors="replace")
+                            if row in (".\r\n", ".\n", ""):
+                                break
+                            data.append(row)
+                        outer.mails.append({"to": list(to), "data": "".join(data)})
+                        send("250 queued")
+                    elif verb.startswith("QUIT"):
+                        send("221 bye")
+                        return
+                    else:
+                        send("250 ok")
+
+        class Server(socketserver.ThreadingTCPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        self._server = Server(("127.0.0.1", 0), Handler)
+        self.port = self._server.server_address[1]
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def wait_for(self, address: str, timeout: float = 15.0) -> dict:
+        return wait_for(
+            lambda: next((m for m in self.mails if address in m["to"]), None),
+            timeout,
+            f"a mail to {address}",
+        )
+
+    def stop(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
 
 
 def audit_events(path) -> list[dict]:
@@ -411,6 +567,8 @@ class Stack:
         self.full = mode == "full"
         self.procs: list[tuple[str, subprocess.Popen]] = []
         self.ntfy: FakeNtfy | None = None
+        self.chat: FakeChat | None = None
+        self.smtp: FakeSmtp | None = None
         self.roles: set[str] = set()
         self._seq = 0
         if self.full:
@@ -430,6 +588,16 @@ class Stack:
         self.clients_dir = self.work / "clients"
         self.creds = self.work / "admin-creds"
         self.admin: Client  # set by start()
+
+    def fake_chat(self) -> FakeChat:
+        """The Slack and Discord APIs `ash-notify` delivers to (cli mode only)."""
+        assert self.chat is not None, "only the cli stack has fake Slack and Discord"
+        return self.chat
+
+    def fake_smtp(self) -> FakeSmtp:
+        """The mail server `ash-notify` delivers to (cli mode only)."""
+        assert self.smtp is not None, "only the cli stack has a fake mail server"
+        return self.smtp
 
     def fake_ntfy(self) -> FakeNtfy:
         """The ntfy that `ash-notify` delivers to (cli mode only)."""
@@ -466,7 +634,7 @@ class Stack:
         return [find_bin("authd"), *root, *args]
 
     # -- processes
-    def spawn(self, name, argv, user=None, groups=()):
+    def spawn(self, name, argv, user=None, groups=(), env=None):
         self.logs.mkdir(parents=True, exist_ok=True)
         kw: dict[str, Any] = {}
         if user:
@@ -480,6 +648,7 @@ class Stack:
             **os.environ,
             "RUST_LOG": os.environ.get("RUST_LOG", "info"),
             "AUDIT_KEY": AUDIT_KEY,
+            **(env or {}),
         }
         with open(self.logs / f"{name}.log", "ab") as log:
             proc = subprocess.Popen(
@@ -592,8 +761,23 @@ class Stack:
             me = pwd.getpwuid(os.getuid()).pw_name
             # ash-notify with a ntfy that is only a fake server on this host
             self.ntfy = FakeNtfy()
+            self.chat = FakeChat()
+            self.smtp = FakeSmtp()
+            notify_creds = self.base / "notify-credentials"
+            notify_creds.mkdir(mode=0o700)
+            # with a credentials directory the audit key is read from it, as
+            # systemd delivers it (`LoadCredential=audit-key:...`)
+            (notify_creds / "audit-key").write_text(AUDIT_KEY)
+            (notify_creds / "slack-token").write_text(SLACK_TOKEN + "\n")
+            (notify_creds / "discord-token").write_text(DISCORD_TOKEN + "\n")
             notify_config = self.base / "notify.toml"
-            notify_config.write_text(f'[ntfy]\nserver = "{self.ntfy.url}"\n')
+            notify_config.write_text(
+                f'[ntfy]\nserver = "{self.ntfy.url}"\n\n'
+                f'[slack]\ntoken_credential = "slack-token"\napi = "{self.chat.url}/slack"\n\n'
+                f'[discord]\ntoken_credential = "discord-token"\napi = "{self.chat.url}/discord"\n\n'
+                f'[email]\nhost = "127.0.0.1"\nport = {self.smtp.port}\ntls = "none"\n'
+                f'from = "ash@example.org"\n'
+            )
             notify_socket = self.base / "notify.sock"
             self.spawn(
                 "ash-notify",
@@ -605,6 +789,7 @@ class Stack:
                     "--authd-user", me,
                     "--audit-log", str(self.notify_audit),
                 ],
+                env={"CREDENTIALS_DIRECTORY": str(notify_creds)},
             )
             wait_for(notify_socket.exists, 30, "ash-notify to listen")
             self.spawn(
@@ -636,8 +821,9 @@ class Stack:
     def stop(self) -> None:
         for name in ("ashd", "ash-priv", "authd", "ash-notify"):
             self.stop_daemon(name)
-        if self.ntfy:
-            self.ntfy.stop()
+        for fake in (self.ntfy, self.chat, self.smtp):
+            if fake:
+                fake.stop()
         if not self.full and not os.environ.get("E2E_KEEP"):
             shutil.rmtree(self.base, ignore_errors=True)
 

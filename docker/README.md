@@ -45,6 +45,22 @@ curl -s "server:8081/<topic>/raw?poll=1"
 
 ash-notify reaches ntfy over loopback (shared network namespace). Real HTTPS targets must use publicly trusted certificates.
 
+## Other providers (Slack, Discord, email)
+
+`ash-notify` reads `/etc/ash-notify/config.toml` (the `ash-notify-etc` volume). The entrypoint writes it from `ASH_NTFY_URL` until you edit it; after that it is yours and is left alone (delete it to get the managed one back). Put each secret in `/etc/ash-notify/credentials/<name>` (root-only, the same volume) and name it in the config:
+
+```sh
+docker compose -f docker/compose.yaml exec server sh -c '
+  printf %s "xoxb-..." > /etc/ash-notify/credentials/slack-token
+  cat >> /etc/ash-notify/config.toml <<EOF
+[slack]
+token_credential = "slack-token"
+EOF'
+docker compose -f docker/compose.yaml restart server
+```
+
+Then `ash admin account-add --role read-only --provider slack=<member id>` and `ash admin token ... --deliver slack`. For a new administrator, `ash admin invite --handle carol --deliver email=carol@example.org`. Slack and Discord need a real bot; for email you need an SMTP server the container can reach (STARTTLS is required, `tls = "none"` only works for a server on the same host).
+
 ## Notes
 
 - State lives in named volumes. `docker compose down -v` wipes it.

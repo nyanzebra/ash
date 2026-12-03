@@ -135,16 +135,31 @@ level = "$LOG_LEVEL"
 TOML
 fi
 
-# ash-notify: which providers are enabled is decided by this file. It follows
-# the environment, so it is rewritten at each start.
+# ash-notify: which providers are enabled is decided by this file. If it is the
+# one this script writes (it carries the marker) it follows ASH_NTFY_URL and is
+# rewritten at each start. Once you edit it, enabling Slack, Discord or email
+# (see /etc/ash-notify/config.toml and the README), it is yours and left alone:
+# delete it to get the managed one back.
 NOTIFY_CONFIG="/etc/ash-notify/config.toml"
-{
-	echo "# written by the server entrypoint from ASH_NTFY_URL"
-	if [ -n "${ASH_NTFY_URL:-}" ]; then
-		printf '[ntfy]\nserver = "%s"\n' "$ASH_NTFY_URL"
-	fi
-} >"$NOTIFY_CONFIG"
-chmod 0644 "$NOTIFY_CONFIG"
+NOTIFY_MARKER="# written by the server entrypoint from ASH_NTFY_URL"
+if [ ! -e "$NOTIFY_CONFIG" ] || grep -qxF "$NOTIFY_MARKER" "$NOTIFY_CONFIG"; then
+	{
+		echo "$NOTIFY_MARKER"
+		if [ -n "${ASH_NTFY_URL:-}" ]; then
+			printf '[ntfy]\nserver = "%s"\n' "$ASH_NTFY_URL"
+		fi
+	} >"$NOTIFY_CONFIG"
+	chmod 0644 "$NOTIFY_CONFIG"
+fi
+
+# The secrets of the providers (a bot token, the mail password) are files in
+# /etc/ash-notify/credentials, root-only. Each is handed to ash-notify as a
+# credential under its own name, the way systemd's LoadCredential= does.
+dir "/etc/ash-notify/credentials" root:root 0700
+for secret in /etc/ash-notify/credentials/*; do
+	[ -f "$secret" ] || continue
+	install -m 0400 -o ash-notify -g ash-notify "$secret" "$CRED_NOTIFY/$(basename "$secret")"
+done
 
 # What the read-only role's ACL points at: closed to everybody, the ACL of the
 # role opens it.

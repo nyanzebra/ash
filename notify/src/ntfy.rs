@@ -4,20 +4,17 @@
 //! secret there; against a server with access control the token is. Either
 //! way the invite goes to one person's topic.
 
-use std::{sync::Arc, time::Duration};
-
 use api::{
     notify::Refusal,
     provider::{Kind, Provider},
 };
-use ureq::{Agent, tls::TlsConfig};
+use ureq::Agent;
 
 use crate::{Courier, Result, config, message::Message};
 
 /// What a ntfy server takes as a message (4096 bytes by default). Longer is
 /// not sent: a truncated invite is worse than none.
 const MAX_BODY: usize = 4096;
-const TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Ntfy {
     server: String,
@@ -32,24 +29,7 @@ impl Ntfy {
     }
 
     fn with_token(server: &str, token: Option<String>) -> Self {
-        // `ureq` never picks a crypto provider by itself and panics on the first
-        // HTTPS request without one: it is `aws-lc-rs`, as in the rest of ash.
-        let tls = TlsConfig::builder()
-            .unversioned_rustls_crypto_provider(Arc::new(
-                rustls::crypto::aws_lc_rs::default_provider(),
-            ))
-            .build();
-        let agent = Agent::config_builder()
-            .tls_config(tls)
-            .timeout_global(Some(TIMEOUT))
-            // a redirect would send the token somewhere nobody configured
-            .max_redirects(0)
-            // and so would a proxy from the environment
-            .proxy(None)
-            .http_status_as_error(false)
-            .user_agent("ash-notify")
-            .build()
-            .into();
+        let agent = crate::http::agent();
         Self {
             server: server.trim_end_matches('/').to_owned(),
             token,
@@ -101,59 +81,17 @@ impl Courier for Ntfy {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
-
-    use tokio::{
-        io::{AsyncReadExt as _, AsyncWriteExt as _},
-        net::TcpListener,
-    };
-
     use super::*;
 
-    /// What a fake ntfy server saw.
-    #[derive(Debug, Default)]
-    struct Seen {
-        request: String,
+    use crate::testing::{self, Seen};
+
+    /// Answers every request with `status` after recording it.
+    async fn fake_server(status: u16) -> (String, Seen) {
+        testing::always(status, "").await
     }
 
-    /// Answers one request with `status` after recording it.
-    async fn fake_server(status: u16) -> (String, Arc<Mutex<Seen>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let seen = Arc::new(Mutex::new(Seen::default()));
-        let record = seen.clone();
-        tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 16 * 1024];
-            let mut got = 0;
-            // read until the whole request (headers + content-length body) is in
-            loop {
-                let n = stream.read(&mut buf[got..]).await.unwrap();
-                got += n;
-                let text = String::from_utf8_lossy(&buf[..got]).into_owned();
-                if let Some((head, body)) = text.split_once("\r\n\r\n") {
-                    let length = head
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length:")
-                                .map(|v| v.trim().parse::<usize>().unwrap())
-                        })
-                        .unwrap_or(0);
-                    if body.len() >= length {
-                        break;
-                    }
-                }
-                if n == 0 {
-                    break;
-                }
-            }
-            record.lock().unwrap().request = String::from_utf8_lossy(&buf[..got]).into_owned();
-            let reply =
-                format!("HTTP/1.1 {status} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
-            stream.write_all(reply.as_bytes()).await.unwrap();
-        });
-        (url, seen)
+    fn requests(seen: &Seen) -> String {
+        seen.lock().unwrap().join("\n")
     }
 
     fn message() -> Message<'static> {
@@ -187,7 +125,7 @@ mod tests {
             let ntfy = Ntfy::with_token(&url, Some("tk_secret-1".into()));
             send(ntfy, topic("bob-topic-1"), message()).await.unwrap();
 
-            let request = seen.lock().unwrap().request.clone();
+            let request = requests(&seen);
             assert!(
                 request.starts_with("POST /bob-topic-1 HTTP/1.1"),
                 "{request}"
@@ -209,10 +147,7 @@ mod tests {
                 .await
                 .unwrap();
             assert!(
-                !seen
-                    .lock()
-                    .unwrap()
-                    .request
+                !requests(&seen)
                     .to_ascii_lowercase()
                     .contains("authorization")
             );
@@ -228,7 +163,7 @@ mod tests {
             )
             .await
             .unwrap();
-            assert!(seen.lock().unwrap().request.starts_with("POST /ntfy/t-1 "));
+            assert!(requests(&seen).starts_with("POST /ntfy/t-1 "));
         }
     }
 
@@ -255,7 +190,7 @@ mod tests {
             )
             .await;
             assert_eq!(result, Err(Refusal::Failed));
-            assert_eq!(seen.lock().unwrap().request.matches("POST").count(), 1);
+            assert_eq!(requests(&seen).matches("POST").count(), 1);
         }
 
         #[tokio::test]
@@ -278,7 +213,7 @@ mod tests {
             };
             let result = send(Ntfy::with_token(&url, None), topic("t-1"), message).await;
             assert_eq!(result, Err(Refusal::TooLong));
-            assert!(seen.lock().unwrap().request.is_empty(), "nothing was sent");
+            assert!(requests(&seen).is_empty(), "nothing was sent");
         }
 
         #[tokio::test]

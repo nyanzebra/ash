@@ -53,15 +53,29 @@ ash enrol --invite-file invite.txt
 ash connect --role read-only
 ```
 
-**Delivering invites.** `ash-notify install` creates a unit that sends invites for `authd`, which never goes online itself. Enable a provider in `/etc/ash-notify/config.toml` (a provider with no table is refused):
+**Delivering invites.** `ash-notify install` creates a unit that sends invites for `authd`, which never goes online itself. Enable the providers you want in `/etc/ash-notify/config.toml` (a provider with no table is refused, so an admin sets up only what is needed):
 
 ```toml
-[ntfy]
-server = "https://ntfy.example.org"   # https; http only for the local host
-token_credential = "ntfy-token"       # a systemd credential, if the server needs a login
+[ntfy]                                  # ntfy.sh or your own server
+server = "https://ntfy.example.org"     # https; http only for the local host
+token_credential = "ntfy-token"         # if the server needs a login
+
+[slack]                                 # a bot token (xoxb-...), scopes im:write and chat:write
+token_credential = "slack-token"
+
+[discord]                               # a bot that shares a server with the person
+token_credential = "discord-token"
+
+[email]                                 # starttls (587, the default) or implicit (465)
+host = "smtp.example.org"
+from = "ash@example.org"
+username = "ash"
+password_credential = "smtp-password"
 ```
 
-Give an account a provider (`ash admin account-add --role r --provider ntfy=<topic>`, or `account-providers-add`), start `authd` with `--public-authd auth.example.com:2223` (and `--public-ashd`), and use `ash admin token ... --deliver ntfy`. The invite goes to that one topic, you only see that it was sent, and if it could not be sent the token is revoked. The invite is a bearer secret: use a long random topic, or a server with access control, and tell the person the root CA fingerprint another way, the message repeats it so they can compare. Only the CAs in the bundled public roots are trusted for `https` (a private CA is not supported yet).
+Secrets are names of systemd credentials (`LoadCredential=` in a drop-in, `systemctl cat ash-notify` shows how), never values in the config. Give an account a provider (`ash admin account-add --role r --provider ntfy=<topic>`, `slack=<member id>`, `discord=<user id>`, `email=<address>`, or `account-providers-add`), start `authd` with `--public-authd auth.example.com:2223` (and `--public-ashd`), and use `ash admin token ... --deliver ntfy`. A new administrator has no account to take a provider from, so you say where the invite goes: `ash admin invite --handle carol --deliver email=carol@example.org`. In both cases the invite goes to that one person, you only see that it was sent, and if it could not be sent the token is revoked.
+
+The invite is a bearer secret, so every provider delivers to one reader: a mailbox, a DM, or a topic only they know (use a long random one, or a server with access control). Nothing is ever sent to a shared channel. The message repeats the root CA fingerprint so the person can compare it with what you told them another way. Connections are protected or not made: `https` only (plain `http` for the local host), mail needs STARTTLS or implicit TLS (`tls = "none"` is refused for any other host), certificates are checked against the bundled public roots (a private CA is not supported yet), redirects are not followed, and nothing is retried (a second try could put the token in front of its reader twice). A message that does not fit a service's limit is not truncated, it is not sent. The email provider is a Cargo feature (`email`, on by default): build with `--no-default-features` to leave out the SMTP stack.
 
 Role definitions go in `/etc/ash/roles/<role>.toml`, see `docs/role.example.toml`.
 Certificates are renewed with `ash-authd renew-server-cert` (authd) and `ash-authd issue-server-cert --force` (ashd), then restart the service.

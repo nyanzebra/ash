@@ -5,14 +5,19 @@ ash-notify installed. It delivers invites to the people they are for, through
 the providers you enable in /etc/ash-notify/config.toml (none are, to start
 with). Its audit key is in /etc/credstore/ash-notify.audit-key.
 
-A provider that needs a secret (the access token of a ntfy server) takes it
-from a systemd credential, never from the config. Add it with a drop-in
-(`systemctl edit ash-notify`):
+A provider that needs a secret (a bot token, a mail password, the access token
+of a ntfy server) takes it from a systemd credential, never from the config.
+Put the secret in a root-only file and add it with a drop-in
+(`systemctl edit ash-notify`), one line per secret:
 
     [Service]
+    LoadCredential=slack-token:/etc/credstore/ash-notify.slack-token
+    LoadCredential=discord-token:/etc/credstore/ash-notify.discord-token
+    LoadCredential=smtp-password:/etc/credstore/ash-notify.smtp-password
     LoadCredential=ntfy-token:/etc/credstore/ash-notify.ntfy-token
 
-then name it in the config (`token_credential = "ntfy-token"`).
+then name it in the config (`token_credential = "slack-token"`). The config
+has an example for every provider.
 
 Start with: systemctl start ash-notify
 """
@@ -49,11 +54,39 @@ Configuration = "ash-notify"
 filename = "config.toml"
 content = """
 # A provider is enabled by having its table here, no table means refused.
-# Where tokens are sent is decided here and nowhere else.
+# Where tokens are sent is decided here and nowhere else. Every provider
+# delivers to one person (a mailbox, a DM, a topic only they know): an invite
+# is a secret that works once, so never aim one at a shared channel.
 #
+# Secrets are names of systemd credentials (see `systemctl cat ash-notify`),
+# never values.
+
+# ntfy: https://ntfy.sh or your own server.
 # [ntfy]
 # server = "https://ntfy.example.org"   # https; http only for the local host
-# token_credential = "ntfy-token"       # a systemd credential, if the server needs a login
+# token_credential = "ntfy-token"       # if the server needs a login
+
+# Slack: a bot token (xoxb-...) of a Slack app installed in your workspace,
+# with the scopes im:write and chat:write. The accounts' Slack provider is a
+# member id (U...) from the person's profile.
+# [slack]
+# token_credential = "slack-token"
+
+# Discord: a bot token of a Discord application. The bot must share a server
+# with the person, who must allow direct messages from its members. The
+# accounts' Discord provider is a user id (turn on developer mode, copy ID).
+# [discord]
+# token_credential = "discord-token"
+
+# Email: an SMTP server. The connection must be protected: starttls (port
+# 587, the default) or implicit (465); tls = "none" only for a mail server on
+# this machine.
+# [email]
+# host = "smtp.example.org"
+# from = "ash@example.org"
+# tls = "starttls"                      # or "implicit"
+# username = "ash"                      # if the server needs a login,
+# password_credential = "smtp-password" # both of these
 """
 
 [binary]

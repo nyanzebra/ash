@@ -142,8 +142,16 @@ enum Command {
     Invite {
         #[arg(long)]
         handle: String,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "deliver")]
         ashd: Option<String>,
+        /// Send the invite instead of printing it, to `<kind>=<where>` (for
+        /// example `email=carol@example.org`, `ntfy=carol-topic`): a new
+        /// administrator has no account to take a provider from, so you say
+        /// where it goes. You never see the token, and if it cannot be
+        /// delivered it is revoked. The invite carries the addresses `authd`
+        /// is set up with.
+        #[arg(long)]
+        deliver: Option<Provider>,
     },
     /// List the accounts: id, roles, and which providers each has (not where
     /// they lead).
@@ -436,7 +444,34 @@ async fn execute(
             };
             print_invite(profile, info, ashd, accepted(ack.result)?)?;
         }
-        Command::Invite { handle, ashd } => {
+        Command::Invite {
+            handle,
+            deliver: Some(provider),
+            ashd: _,
+        } => {
+            let kind = provider.kind();
+            let request = api::Request::Admin(admin::Request::Deliver(admin::Deliver {
+                correlation_id,
+                handle,
+                provider,
+            }));
+            let api::Response::Admin(admin::Response::DeliverAck(ack)) =
+                authd.call(request).await?
+            else {
+                return Err(authd::unexpected());
+            };
+            accepted(ack.result)?;
+            // On stdout like the invite would be, the secret is not in it.
+            println!(
+                "invite sent through {kind}, it works once and for {} minutes",
+                INVITE_TTL_SECS / 60
+            );
+        }
+        Command::Invite {
+            handle,
+            ashd,
+            deliver: None,
+        } => {
             let request = api::Request::Admin(admin::Request::Invite(admin::Invite {
                 correlation_id,
                 handle,
@@ -950,6 +985,51 @@ mod tests {
             .is_err(),
             "the invite's addresses are authd's when it delivers"
         );
+        // an administrator's invite is addressed on the command line, and
+        // checked like an account's provider
+        let Command::Invite { deliver, .. } = parse(&[
+            "invite",
+            "--handle",
+            "carol",
+            "--deliver",
+            "ntfy=carol-topic",
+        ])
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            deliver,
+            Some(Provider::new(Kind::Ntfy, "carol-topic").unwrap())
+        );
+        for bad in [
+            "sms=1",
+            "ntfy",
+            "email=not-an-address",
+            "ntfy=a/b",
+            "email=a@b.org\r\nBcc: x@y.org",
+        ] {
+            assert!(
+                parse(&["invite", "--handle", "carol", "--deliver", bad]).is_err(),
+                "{bad:?}"
+            );
+        }
+        assert!(
+            parse(&[
+                "invite",
+                "--handle",
+                "carol",
+                "--deliver",
+                "ntfy=carol-topic",
+                "--ashd",
+                "h:1"
+            ])
+            .is_err()
+        );
+        // and still printable, as before
+        assert!(matches!(
+            parse(&["invite", "--handle", "carol"]).unwrap(),
+            Command::Invite { deliver: None, .. }
+        ));
         // there is no way to pass a token or invite on the command line
         assert!(parse(&["token", "--account", "7", "--role", "ro", "--token", "x"]).is_err());
     }

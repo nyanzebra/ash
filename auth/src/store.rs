@@ -239,6 +239,28 @@ impl Store {
         })
     }
 
+    /// What it takes to send an invite to a new administrator: a token for
+    /// `handle`, and where to send it, which is checked here. Nothing is made
+    /// unless both are fine.
+    pub(crate) fn prepare_admin_delivery(
+        &mut self,
+        handle: &str,
+        provider: Provider,
+    ) -> crate::Result<Delivery> {
+        provider.validate()?;
+        let token = self.invite_admin(handle)?;
+        let expires_at = self
+            .tokens
+            .expires_at(&token)
+            .expect("a token that was just made is there");
+        Ok(Delivery {
+            token,
+            expires_at,
+            provider,
+            root_pem: self.root_pem().to_owned(),
+        })
+    }
+
     /// Makes `token` useless, for an invite that could not be delivered.
     pub(crate) fn revoke_token(&mut self, token: &Token) {
         self.tokens.consume(token);
