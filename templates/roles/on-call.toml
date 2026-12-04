@@ -1,0 +1,33 @@
+# ON-CALL: diagnose a running system, from the logs and the configuration.
+#
+# For: whoever answers the pager. Reads logs and /etc, changes nothing there,
+# can write scratch files in /srv/scratch. A shell that is not cut short by a
+# tight process limit while chasing a problem.
+#
+# Edit before use: the paths in [acl]. They must exist when a session opens.
+# This role does not give root: anything that needs it is a different role, or
+# a sudo rule, on purpose.
+role = "on-call"
+shell = "/bin/bash"
+
+[acl]
+rules = [
+  { path = "/var/log",      permissions = [{ Group = { name = "ashr-on-call", flags = 0, perms = "r-x" } }] },
+  { path = "/etc",          permissions = [{ Group = { name = "ashr-on-call", flags = 0, perms = "r-x" } }] },
+  { path = "/srv/scratch",  permissions = [{ Group = { name = "ashr-on-call", flags = 0, perms = "rwx" } }] },
+]
+
+[cgroup.pids]
+max = 200
+
+[cgroup.memory]
+max = "1G"
+
+[cgroup.cpu]
+max = { Limited = { quota = 100000, period = 100000 } }  # one core
+
+[ebpf.network]
+mode = "blacklist"
+denied_addresses = [
+  { ip = "169.254.169.254", port = "*" },
+]

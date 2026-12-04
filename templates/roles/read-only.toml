@@ -1,0 +1,31 @@
+# READ-ONLY: look around, change nothing.
+#
+# For: people who need to read what is on a host (support, new hires, a
+# reviewer). Reads /srv/data, writes nothing outside its own home, small limits.
+#
+# Edit before use: the path(s) in [acl]. They must exist when a session opens.
+# Group names are `ashr-<role>`: keep it in step with `role` below.
+role = "read-only"
+shell = "/bin/sh"
+
+[acl]
+rules = [
+  { path = "/srv/data", permissions = [{ Group = { name = "ashr-read-only", flags = 0, perms = "r-x" } }] },
+]
+
+[cgroup.pids]
+max = 50
+
+[cgroup.memory]
+max = "256M"
+
+[cgroup.cpu]
+max = { Limited = { quota = 50000, period = 100000 } }   # half a core
+
+# Everything is allowed except the cloud metadata service (it hands out the
+# host's credentials to whoever asks).
+[ebpf.network]
+mode = "blacklist"
+denied_addresses = [
+  { ip = "169.254.169.254", port = "*" },
+]

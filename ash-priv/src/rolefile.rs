@@ -336,3 +336,153 @@ mod example_tests {
         assert_eq!(config.ebpf.network.denied_addresses.0.len(), 1);
     }
 }
+
+/// `templates/roles/*.toml` are what people start from, so they must be roles
+/// this loader accepts, and say what they mean.
+#[cfg(test)]
+mod template_tests {
+    use access_control::config::Permission;
+    use ebpf::NetworkMode;
+
+    use super::*;
+
+    /// (file name without `.toml`, text)
+    fn templates() -> Vec<(String, &'static str)> {
+        macro_rules! t {
+            ($($name:literal),* $(,)?) => {
+                vec![$(($name.to_owned(), include_str!(concat!("../../templates/roles/", $name, ".toml")))),*]
+            };
+        }
+        t!(
+            "read-only",
+            "developer",
+            "on-call",
+            "auditor",
+            "contractor",
+            "ci-runner",
+            "db-admin",
+            "locked-down",
+        )
+    }
+
+    fn parsed(name: &str, text: &str) -> RoleConfig {
+        parse(text, &Role::from(name), Path::new(name))
+            .unwrap_or_else(|err| panic!("template {name}: {err}"))
+    }
+
+    #[test]
+    fn every_template_on_disk_is_covered_by_this_test() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../templates/roles");
+        let mut on_disk: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        on_disk.sort();
+        let mut listed: Vec<_> = templates()
+            .into_iter()
+            .map(|(name, _)| format!("{name}.toml"))
+            .collect();
+        listed.sort();
+        assert_eq!(on_disk, listed, "add the new template to `templates()`");
+    }
+
+    #[test]
+    fn each_is_a_role_the_loader_accepts_under_its_own_name() {
+        for (name, text) in templates() {
+            assert!(Role::from(name.as_str()).is_valid(), "{name}");
+            let config = parsed(&name, text);
+            assert_eq!(config.role.to_string(), name);
+        }
+    }
+
+    #[test]
+    fn each_explains_itself_before_the_first_key() {
+        for (name, text) in templates() {
+            let head = text.split("\nrole = ").next().unwrap();
+            assert!(head.lines().count() >= 4, "{name} has no explanation");
+            assert!(head.contains("For:"), "{name} does not say who it is for");
+        }
+    }
+
+    #[test]
+    fn acl_rules_grant_the_roles_own_group_and_never_everyone() {
+        for (name, text) in templates() {
+            let config = parsed(&name, text);
+            for rule in &config.acl.rules {
+                assert!(rule.path.starts_with('/'), "{name}: {}", rule.path);
+                assert!(!rule.permissions.is_empty(), "{name}: {}", rule.path);
+                for permission in &rule.permissions {
+                    // a typo here grants nothing, and nobody would notice
+                    match permission {
+                        Permission::Group {
+                            name: group, perms, ..
+                        } => {
+                            assert_eq!(group, &format!("ashr-{name}"), "{name}");
+                            assert!(perms.len() == 3, "{name}: {perms}");
+                        }
+                        Permission::User { .. } => panic!("{name}: grant the group, not a user"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_session_has_a_limit_on_processes_and_on_memory() {
+        for (name, text) in templates() {
+            let cgroup = parsed(&name, text).cgroup;
+            assert!(cgroup.pids.is_some(), "{name} has no process limit");
+            assert!(cgroup.memory.is_some(), "{name} has no memory limit");
+        }
+    }
+
+    #[test]
+    fn whitelists_name_only_documentation_addresses_so_an_unedited_copy_reaches_nothing() {
+        for (name, text) in templates() {
+            let network = parsed(&name, text).ebpf.network;
+            if network.mode != NetworkMode::Whitelist {
+                continue;
+            }
+            for address in &network.allowed_addresses.0 {
+                assert!(
+                    address.ip.starts_with("192.0.2."),
+                    "{name}: {} is not a placeholder",
+                    address.ip
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_scenarios_are_as_tight_as_they_claim() {
+        let network = |name: &str| {
+            let (_, text) = templates().into_iter().find(|(n, _)| n == name).unwrap();
+            parsed(name, text).ebpf.network
+        };
+        // nothing in, nothing out
+        for name in ["locked-down", "auditor"] {
+            let network = network(name);
+            assert_eq!(network.mode, NetworkMode::Whitelist, "{name}");
+            assert!(network.allowed_addresses.0.is_empty(), "{name}");
+        }
+        // open, except the cloud metadata service
+        for name in ["read-only", "developer", "on-call"] {
+            let network = network(name);
+            assert_eq!(network.mode, NetworkMode::Blacklist, "{name}");
+            assert!(
+                network
+                    .denied_addresses
+                    .0
+                    .iter()
+                    .any(|a| a.ip == "169.254.169.254"),
+                "{name} leaves the metadata service open"
+            );
+        }
+        // an allow-list that has what the work needs: DNS and one more
+        for name in ["contractor", "ci-runner", "db-admin"] {
+            let network = network(name);
+            assert_eq!(network.mode, NetworkMode::Whitelist, "{name}");
+            assert!(network.allowed_addresses.0.len() >= 2, "{name}");
+        }
+    }
+}

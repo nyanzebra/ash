@@ -1,0 +1,31 @@
+# AUDITOR: read evidence, from a shell that can not send anything out.
+#
+# For: reviewers who must read logs and records but must not be able to copy
+# them off the host or reach anything else. Read-only on the audit paths, no
+# network at all (an allow-list with nothing on it).
+#
+# Edit before use: the paths in [acl]. They must exist when a session opens.
+# Note what this does not stop: the screen itself. Whoever reads a log can copy
+# it from their terminal. This role limits the host, not the person.
+role = "auditor"
+shell = "/bin/sh"
+
+[acl]
+rules = [
+  { path = "/var/log",         permissions = [{ Group = { name = "ashr-auditor", flags = 0, perms = "r-x" } }] },
+  { path = "/var/log/ash",     permissions = [{ Group = { name = "ashr-auditor", flags = 0, perms = "r-x" } }] },
+]
+
+[cgroup.pids]
+max = 50
+
+[cgroup.memory]
+max = "256M"
+
+[cgroup.cpu]
+max = { Limited = { quota = 50000, period = 100000 } }
+
+# Whitelist with an empty list: nothing leaves, in either direction.
+[ebpf.network]
+mode = "whitelist"
+allowed_addresses = []

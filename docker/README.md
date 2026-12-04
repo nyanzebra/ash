@@ -20,7 +20,7 @@ In the admin container:
 
 ```sh
 # read-only is installed with the server; to define another role from here:
-ash admin role-add --role ops --file ops.toml   # see docs/role.example.toml
+ash admin role-add --role ops --file ops.toml   # start from templates/roles/, see docs/role.example.toml
 ash admin account-add --role read-only
 ash admin token ...                         # prints an invite
 ```

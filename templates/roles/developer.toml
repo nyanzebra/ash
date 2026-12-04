@@ -1,0 +1,30 @@
+# DEVELOPER: a working shell on a shared development host.
+#
+# For: people who build and run things. Bash, read and write on /srv/projects,
+# room to compile (2 cores, 4 GiB, 500 processes), open network except the
+# metadata service.
+#
+# Edit before use: the path(s) in [acl]. They must exist when a session opens.
+role = "developer"
+shell = "/bin/bash"
+
+[acl]
+rules = [
+  { path = "/srv/projects", permissions = [{ Group = { name = "ashr-developer", flags = 0, perms = "rwx" } }] },
+]
+
+[cgroup.pids]
+max = 500
+
+[cgroup.memory]
+max = "4G"
+high = "3G"          # reclaimed harder above this, before the limit kills
+
+[cgroup.cpu]
+max = { Limited = { quota = 200000, period = 100000 } }  # two cores
+
+[ebpf.network]
+mode = "blacklist"
+denied_addresses = [
+  { ip = "169.254.169.254", port = "*" },
+]

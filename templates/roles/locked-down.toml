@@ -1,0 +1,23 @@
+# LOCKED DOWN: the tightest shell that is still a shell.
+#
+# For: a start for anything sensitive, to be loosened one need at a time. No
+# files beyond what every user may read, small limits, no network at all.
+# Also a good role to try ash with: nothing it can do is dangerous.
+role = "locked-down"
+shell = "/bin/sh"
+
+[acl]
+rules = []
+
+[cgroup.pids]
+max = 20
+
+[cgroup.memory]
+max = "128M"
+
+[cgroup.cpu]
+max = { Limited = { quota = 25000, period = 100000 } }  # a quarter of a core
+
+[ebpf.network]
+mode = "whitelist"
+allowed_addresses = []

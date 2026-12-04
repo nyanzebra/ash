@@ -1,0 +1,29 @@
+# DB ADMIN: reach one database server and nothing else.
+#
+# For: people who run queries and migrations by hand. A shell whose only
+# network is the database (and DNS), with room for a client and its output.
+#
+# Edit before use: the addresses below are from the documentation range
+# (192.0.2.0/24): replace them. Exact IPs only, no CIDR yet. The port is the
+# remote end's.
+role = "db-admin"
+shell = "/bin/bash"
+
+[acl]
+rules = []   # no files of the host beyond what every user may read
+
+[cgroup.pids]
+max = 100
+
+[cgroup.memory]
+max = "1G"
+
+[cgroup.cpu]
+max = { Limited = { quota = 100000, period = 100000 } }
+
+[ebpf.network]
+mode = "whitelist"
+allowed_addresses = [
+  { ip = "192.0.2.53", port = "53" },     # DNS resolver
+  { ip = "192.0.2.30", port = "5432" },   # the database
+]

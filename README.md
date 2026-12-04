@@ -77,7 +77,7 @@ Secrets are names of systemd credentials (`LoadCredential=` in a drop-in, `syste
 
 The invite is a bearer secret, so every provider delivers to one reader: a mailbox, a DM, or a topic only they know (use a long random one, or a server with access control). Nothing is ever sent to a shared channel. The message repeats the root CA fingerprint so the person can compare it with what you told them another way. Connections are protected or not made: `https` only (plain `http` for the local host), mail needs STARTTLS or implicit TLS (`tls = "none"` is refused for any other host), certificates are checked against the bundled public roots (a private CA is not supported yet), redirects are not followed, and nothing is retried (a second try could put the token in front of its reader twice). A message that does not fit a service's limit is not truncated, it is not sent. The email provider is a Cargo feature (`email`, on by default): build with `--no-default-features` to leave out the SMTP stack.
 
-Role definitions go in `/etc/ash/roles/<role>.toml`, see `docs/role.example.toml`.
+Role definitions go in `/etc/ash/roles/<role>.toml` (or are sent with `ash admin role-add --file`), see `docs/role.example.toml` for every key and `templates/` for ready-made starting points: read-only, developer, on-call, auditor, contractor, ci-runner, db-admin and locked-down.
 Certificates are renewed with `ash-authd renew-server-cert` (authd) and `ash-authd issue-server-cert --force` (ashd), then restart the service.
 The parts that need root have not been run yet, `docs/FIRST_RUN.md` is the checklist for doing that.
 The design is in `docs/design.md` and the work log in `docs/TRACKER.md`.

@@ -1,0 +1,37 @@
+# CI RUNNER: unattended builds that need CPU and disk and a registry.
+#
+# For: a service account that runs jobs. Plenty of CPU and memory, a high
+# process limit (builds fork a lot), read and write on a build directory,
+# network only to the source host, the registry and DNS.
+#
+# Edit before use: the build path in [acl] and the addresses in [ebpf.network]
+# (documentation range 192.0.2.0/24: replace them, there is no CIDR, only
+# exact IPs).
+#
+# Out of memory kills the whole job, not one process: a half-dead build is
+# worse than a failed one (`oom_group`).
+role = "ci-runner"
+shell = "/bin/bash"
+
+[acl]
+rules = [
+  { path = "/srv/build", permissions = [{ Group = { name = "ashr-ci-runner", flags = 0, perms = "rwx" } }] },
+]
+
+[cgroup.pids]
+max = 4096
+
+[cgroup.memory]
+max = "8G"
+oom_group = true
+
+[cgroup.cpu]
+max = { Limited = { quota = 400000, period = 100000 } }  # four cores
+
+[ebpf.network]
+mode = "whitelist"
+allowed_addresses = [
+  { ip = "192.0.2.53", port = "53" },     # DNS resolver
+  { ip = "192.0.2.20", port = "443" },    # source host
+  { ip = "192.0.2.21", port = "443" },    # registry
+]

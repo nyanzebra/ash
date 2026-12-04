@@ -1,0 +1,37 @@
+# CONTRACTOR: an outside party with one job and one place to do it.
+#
+# For: someone who is not on staff and should only touch one project, with no
+# way to reach the rest of the network. Read and write one directory, an
+# allow-list of exactly what the work needs, small limits.
+#
+# Edit before use: the project path in [acl], and every address in
+# [ebpf.network]. The addresses below are from the documentation range
+# (192.0.2.0/24, RFC 5737) so that a template installed without editing can not
+# reach a real host. Addresses are exact IPs: there is no CIDR yet.
+#
+# A whitelist implies nothing: DNS and anything else must be listed. The port
+# is the remote end's: "443", "9000-9010" or "*".
+role = "contractor"
+shell = "/bin/sh"
+
+[acl]
+rules = [
+  { path = "/srv/projects/acme", permissions = [{ Group = { name = "ashr-contractor", flags = 0, perms = "rwx" } }] },
+]
+
+[cgroup.pids]
+max = 100
+
+[cgroup.memory]
+max = "512M"
+
+[cgroup.cpu]
+max = { Limited = { quota = 100000, period = 100000 } }
+
+[ebpf.network]
+mode = "whitelist"
+allowed_addresses = [
+  { ip = "192.0.2.53", port = "53" },     # DNS resolver
+  { ip = "192.0.2.20", port = "443" },    # the git server
+  { ip = "192.0.2.21", port = "443" },    # the artifact registry
+]
