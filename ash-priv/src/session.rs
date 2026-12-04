@@ -1,36 +1,54 @@
-//! Starting a shell on a PTY, as another user, inside a cgroup.
+//! Starting a shell on a PTY, as another user, inside a cgroup and a sandbox.
 //!
-//! Order matters: the shell must be in its cgroup and have dropped root
-//! before it runs anything. Everything happens in the forked child, in this
-//! order, before `exec`:
+//! `ash-priv` is multi-threaded, and between `fork` and `exec` such a process
+//! can only do what needs no allocation. Putting a shell in a sandbox needs
+//! more than that, so the shell is not forked here: `ash-priv` starts itself
+//! again as `sandbox-init` (see [`crate::sandbox::init`]) and hands it what to
+//! do. What is cheap stays in the fork, in this order, before `exec`:
 //!
 //! 1. `setsid`, and make the PTY the controlling terminal
 //! 2. write `0` to the cgroup's `cgroup.procs`, which moves the writer itself
-//!    into the cgroup (the file is opened before the fork)
-//! 3. `setgroups`/`setgid`/`setuid`, then check that root can not come back
-//! 4. `no_new_privs`, `exec`
+//!    into the cgroup (the file is opened before the fork), so the helper and
+//!    everything it starts are in the cgroup from the first instruction
+//! 3. let the helper inherit its two descriptors: the [`Spec`] and the status
+//!    pipe
 //!
-//! If any step fails the child exits and the shell never runs.
+//! The helper does the rest and starts the shell. It fails closed, and it says
+//! so **before** this function returns: if any layer of the sandbox could not be
+//! made, there is an error here, no shell, and no terminal handed to anyone.
 
 use std::{
     fs::OpenOptions,
+    io::Write as _,
     os::fd::{AsRawFd as _, OwnedFd},
     path::PathBuf,
     process::Stdio,
+    time::Duration,
 };
 
 use api::{privileged::Pid, term::Size};
 use nix::{
-    fcntl::{FcntlArg, FdFlag, fcntl},
+    fcntl::{FcntlArg, FdFlag, OFlag, fcntl},
     pty::{Winsize, openpty},
-    unistd::{Gid, Uid, fchown},
+    sys::memfd::{MFdFlags, memfd_create},
+    unistd::{Gid, Uid, fchown, lseek, pipe2},
 };
-use tokio::process::{Child, Command};
+use tokio::{
+    io::AsyncReadExt as _,
+    net::unix::pipe::Receiver,
+    process::{Child, Command},
+};
 
-use crate::{Error, Result};
+use crate::{
+    Error, Result,
+    sandbox::{Layers, Spec, init},
+};
 
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 const TERM: &str = "xterm-256color";
+
+/// How long the helper has to make the sandbox and start the shell.
+const START_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct Plan {
     pub user: String,
@@ -43,6 +61,10 @@ pub struct Plan {
     /// The `cgroup.procs` file of the session's cgroup. The shell is moved
     /// into it before it does anything else. `None` only in tests.
     pub cgroup_procs: Option<PathBuf>,
+    /// The sandbox, as the role asks for it.
+    pub layers: Layers,
+    /// The `ash-priv` binary to start as the helper: this very program.
+    pub helper: PathBuf,
 }
 
 pub struct Spawned {
@@ -69,8 +91,28 @@ fn cloexec(fd: &impl std::os::fd::AsFd) -> Result<()> {
     Ok(())
 }
 
-/// Starts the shell.
-pub fn spawn(plan: &Plan) -> Result<Spawned> {
+/// What the helper is told: a memfd with the [`Spec`] in it, read from the start.
+fn spec_file(plan: &Plan) -> Result<OwnedFd> {
+    let spec = Spec {
+        shell: plan.shell.clone(),
+        home: plan.home.clone(),
+        env: environment(plan)
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect(),
+        switch: plan.switch.map(|(u, g)| (u.as_raw(), g.as_raw())),
+        layers: plan.layers.clone(),
+    };
+    let fd = memfd_create(c"ash-sandbox-spec", MFdFlags::MFD_CLOEXEC)?;
+    let mut file = std::fs::File::from(fd);
+    file.write_all(&serde_json::to_vec(&spec).map_err(|e| Error::Sandbox(e.to_string()))?)?;
+    lseek(&file, 0, nix::unistd::Whence::SeekSet)?;
+    Ok(file.into())
+}
+
+/// Starts the shell, in its sandbox. Only returns once the shell is running or
+/// the reason it is not is known.
+pub async fn spawn(plan: &Plan) -> Result<Spawned> {
     let size = plan.size.clamped();
     let winsize = Winsize {
         ws_row: size.rows,
@@ -96,20 +138,20 @@ pub fn spawn(plan: &Plan) -> Result<Spawned> {
         .transpose()
         .map_err(Error::CgroupProcs)?;
     let procs_fd = procs.as_ref().map(|f| f.as_raw_fd());
-    let switch = plan.switch.map(|(u, g)| (u.as_raw(), g.as_raw()));
 
-    let mut command = Command::new(&plan.shell);
+    let spec = spec_file(plan)?;
+    let (status_read, status_write) = pipe2(OFlag::O_CLOEXEC)?;
+    // only the read end is polled by the runtime
+    fcntl(&status_read, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
+    let (spec_fd, status_fd) = (spec.as_raw_fd(), status_write.as_raw_fd());
+
+    let mut command = Command::new(&plan.helper);
     command
-        .arg0(format!(
-            "-{}",
-            plan.shell
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "sh".to_owned())
-        ))
+        .arg(init::SUBCOMMAND)
+        .arg(spec_fd.to_string())
+        .arg(status_fd.to_string())
         .env_clear()
-        .envs(environment(plan))
-        .current_dir(&plan.home)
+        .current_dir("/")
         .stdin(Stdio::from(pty.slave.try_clone()?))
         .stdout(Stdio::from(pty.slave.try_clone()?))
         .stderr(Stdio::from(pty.slave))
@@ -127,40 +169,37 @@ pub fn spawn(plan: &Plan) -> Result<Spawned> {
             if libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
                 return Err(E::last_os_error());
             }
-
             if let Some(fd) = procs_fd {
                 // "0" means the calling process.
                 if libc::write(fd, b"0".as_ptr().cast(), 1) != 1 {
                     return Err(E::last_os_error());
                 }
             }
-
-            if let Some((uid, gid)) = switch {
-                let groups = [gid];
-                if libc::setgroups(1, groups.as_ptr()) < 0
-                    || libc::setgid(gid) < 0
-                    || libc::setuid(uid) < 0
-                {
+            // the helper's, and nobody else's: they are `CLOEXEC` in `ash-priv`
+            // so that no other session's fork can inherit them
+            for fd in [spec_fd, status_fd] {
+                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
                     return Err(E::last_os_error());
                 }
-                // It must be impossible to get root back.
-                if libc::setuid(0) == 0 || libc::setgid(0) == 0 {
-                    return Err(E::other("privileges could be regained"));
-                }
-            }
-            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 {
-                return Err(E::last_os_error());
             }
             Ok(())
         });
     }
 
-    let child = command.spawn().map_err(Error::Spawn)?;
+    let mut child = command.spawn().map_err(Error::Spawn)?;
     drop(command);
     drop(procs);
+    drop(spec);
+    // the helper's copies are the only ones that count: end-of-file on the
+    // status pipe is the shell having started
+    drop(status_write);
 
     let pid = Pid::new(child.id().ok_or(Error::ShellExited)? as i32);
-
+    if let Err(err) = started(status_read).await {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+        return Err(err);
+    }
     Ok(Spawned {
         child,
         master: pty.master,
@@ -168,116 +207,24 @@ pub fn spawn(plan: &Plan) -> Result<Spawned> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use std::{io::Read as _, os::fd::AsFd as _, time::Duration};
-
-    use super::*;
-
-    fn plan(shell: &str) -> Plan {
-        Plan {
-            user: "tester".into(),
-            shell: shell.into(),
-            home: std::env::temp_dir(),
-            switch: None,
-            size: Size { rows: 24, cols: 80 },
-            cgroup_procs: None,
-        }
-    }
-
-    fn read_all(master: OwnedFd) -> String {
-        // the pty reports EIO once the shell is gone
-        let mut file = std::fs::File::from(master);
-        let mut out = vec![];
-        let mut buf = [0u8; 256];
-        loop {
-            match file.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => out.extend(&buf[..n]),
-            }
-        }
-        String::from_utf8_lossy(&out).into_owned()
-    }
-
-    #[test]
-    fn environment_is_minimal_and_clean() {
-        let env = environment(&plan("/bin/sh"));
-        let keys: Vec<_> = env.iter().map(|(k, _)| *k).collect();
-        assert_eq!(keys, ["HOME", "USER", "LOGNAME", "SHELL", "PATH", "TERM"]);
-    }
-
-    #[tokio::test]
-    async fn the_shell_runs_on_a_pty_and_reports_its_status() {
-        let spawned = spawn(&plan("/bin/sh")).unwrap();
-        let Spawned {
-            mut child, master, ..
-        } = spawned;
-
-        // talk to it through the terminal
-        {
-            let mut w = std::fs::File::from(master.as_fd().try_clone_to_owned().unwrap());
-            use std::io::Write as _;
-            w.write_all(
-                b"test -t 0 && echo TTY; echo \"$USER|$HOME|${TERM}\"; env | wc -l; exit 7\n",
-            )
-            .unwrap();
-        }
-        let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
-            .await
-            .expect("shell exits")
-            .unwrap();
-        assert_eq!(status.code(), Some(7));
-
-        let output = read_all(master);
-        assert!(output.contains("TTY"), "{output}");
-        assert!(
-            output.contains(&format!(
-                "tester|{}|xterm-256color",
-                std::env::temp_dir().display()
-            )),
-            "{output}"
-        );
-        // HOME USER LOGNAME SHELL PATH TERM, plus PWD/_/SHLVL some shells add
-        let count: usize = output
-            .lines()
-            .filter_map(|l| l.trim().parse().ok())
-            .next()
-            .expect("env count");
-        assert!(count <= 10, "environment leaked: {output}");
-    }
-
-    #[tokio::test]
-    async fn the_shell_joins_the_cgroup_before_it_runs() {
-        // A plain file stands in for cgroup.procs: the child writes "0" to it
-        // before exec, so it is there before the shell can do anything.
-        let procs = tempfile::NamedTempFile::new().unwrap();
-        let mut plan = plan("/bin/sh");
-        plan.cgroup_procs = Some(procs.path().to_owned());
-        let mut spawned = spawn(&plan).unwrap();
-        spawned.child.start_kill().unwrap();
-        let _ = spawned.child.wait().await;
-        assert_eq!(std::fs::read_to_string(procs.path()).unwrap(), "0");
-    }
-
-    #[tokio::test]
-    async fn no_shell_without_a_usable_cgroup() {
-        let marker = tempfile::NamedTempFile::new().unwrap();
-        let path = marker.path().display().to_string();
-        std::fs::remove_file(&path).unwrap();
-        // a "shell" that would create the marker if it ever ran
-        let script = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(script.path(), format!("#!/bin/sh\ntouch {path}\n")).unwrap();
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(script.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let script_path = script.into_temp_path();
-
-        let mut plan = plan(script_path.to_str().unwrap());
-        plan.cgroup_procs = Some("/nonexistent/cgroup.procs".into());
-        assert!(spawn(&plan).is_err());
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(
-            !std::path::Path::new(&path).exists(),
-            "the shell ran unconfined"
-        );
+/// Waits for the helper to say that the shell runs (end of the status pipe) or
+/// why it does not (whatever is written to it).
+async fn started(status: OwnedFd) -> Result<()> {
+    let mut status = Receiver::from_owned_fd(status).map_err(Error::Io)?;
+    let mut said = vec![];
+    let read = tokio::time::timeout(START_TIMEOUT, async {
+        // bounded: a helper that babbles is not trusted with memory
+        (&mut status).take(4096).read_to_end(&mut said).await
+    })
+    .await;
+    match read {
+        Ok(Ok(_)) if said.is_empty() => Ok(()),
+        Ok(Ok(_)) => Err(Error::Sandbox(
+            String::from_utf8_lossy(&said).trim().to_owned(),
+        )),
+        Ok(Err(err)) => Err(Error::Io(err)),
+        Err(_) => Err(Error::Sandbox(format!(
+            "the sandbox was not ready after {START_TIMEOUT:?}"
+        ))),
     }
 }

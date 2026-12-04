@@ -19,6 +19,13 @@ rules = [
   { path = "/srv/projects/acme", permissions = [{ Group = { name = "ashr-contractor", flags = 0, perms = "rwx" } }] },
 ]
 
+# The file system ceiling. The paths of [acl] must be named here too, or the
+# ceiling denies what the ACL grants (ash-priv warns when they disagree). The
+# system directories, /etc, the home and a private /tmp are always allowed.
+[sandbox.landlock]
+write = ["/srv/projects/acme"]
+exec = ["/srv/projects/acme"]
+
 [cgroup.pids]
 max = 100
 

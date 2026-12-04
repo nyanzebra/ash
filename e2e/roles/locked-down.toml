@@ -8,6 +8,10 @@ rules = []
 
 [cgroup]
 
+# The network probe the tests run in the shell (`python3 /e2e/probe.py`).
+[sandbox.landlock]
+read = ["/e2e"]
+
 [ebpf.network]
 mode = "whitelist"
 allowed_addresses = [

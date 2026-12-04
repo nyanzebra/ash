@@ -13,6 +13,12 @@ rules = [
   { path = "/srv/data", permissions = [{ Group = { name = "ashr-read-only", flags = 0, perms = "r-x" } }] },
 ]
 
+# The file system ceiling. The paths of [acl] must be named here too, or the
+# ceiling denies what the ACL grants (ash-priv warns when they disagree). The
+# system directories, /etc, the home and a private /tmp are always allowed.
+[sandbox.landlock]
+read = ["/srv/data"]
+
 [cgroup.pids]
 max = 50
 

@@ -16,6 +16,7 @@ use crate::{
     Error, Result,
     filters::Filters,
     removal, rolefile,
+    sandbox::{self, Layers, probe::Host, quota},
     session::{self, Plan},
     users::{self, Policy},
 };
@@ -29,6 +30,10 @@ pub struct Config {
     pub ashd_uid: u32,
     /// How long the home of a removed user is kept.
     pub retention: Duration,
+    /// The program started as the sandbox helper: `ash-priv` itself.
+    pub helper: PathBuf,
+    /// What the host's kernel gives, asked once at start.
+    pub host: Host,
 }
 
 /// Which socket a connection arrived on, and with it what it may ask for.
@@ -232,10 +237,12 @@ impl Server {
         )?;
 
         match self.clone().start(&v).await {
-            Ok((spawned, confinement, user)) => {
+            Ok((spawned, confinement, user, sandbox)) => {
                 let mut detail = who;
                 detail.push(("user", user));
                 detail.push(("pid", spawned.pid.to_string()));
+                // what the shell is boxed in with, and what this role is not
+                detail.push(("sandbox", sandbox));
                 audit(
                     Kind::Open,
                     "session.open",
@@ -379,7 +386,7 @@ impl Server {
     async fn start(
         self: Arc<Self>,
         v: &Validated,
-    ) -> Result<(session::Spawned, Confinement, String)> {
+    ) -> Result<(session::Spawned, Confinement, String, String)> {
         let config = &self.config;
         let role = rolefile::load(&config.roles_dir, &v.role, config.role_owner_uid)?;
 
@@ -404,6 +411,46 @@ impl Server {
             .await
             .attach(&confinement.cgroup, &role.ebpf.network)?;
 
+        // the disk quota is the one layer that is a limit and not the helper's
+        // work: enforced here, or the session is refused
+        let quota_set = match role.sandbox.disk.quota {
+            Some(limit) => {
+                let (home_base, uid, bytes) = (
+                    config.policy.home_base.clone(),
+                    switch.0.as_raw(),
+                    limit.bytes(),
+                );
+                tokio::task::spawn_blocking(move || -> Result<()> {
+                    let mount = quota::filesystem(&home_base)?;
+                    quota::check(&mount)?;
+                    quota::set(&mount, uid, bytes)
+                })
+                .await??;
+                Some(limit.bytes())
+            }
+            None => None,
+        };
+
+        let layers = Layers::for_role(&role.sandbox, &identity.home);
+        let mut sandbox_summary = layers.summary(config.host.landlock_abi, &role.sandbox);
+        if let Some(bytes) = quota_set {
+            sandbox_summary.push_str(&format!(",quota:{bytes}"));
+        }
+        for path in sandbox::landlock::unreachable(
+            role.acl.rules.iter().map(|rule| rule.path.as_str()),
+            layers
+                .landlock
+                .as_ref()
+                .unwrap_or(&sandbox::landlock::Plan::default()),
+        ) {
+            if layers.landlock.is_some() {
+                warn!(
+                    "role {}: the ACL on {path} is under no Landlock rule, the ceiling will deny it",
+                    v.role
+                );
+            }
+        }
+
         let plan = Plan {
             user: identity.name.clone(),
             shell: role.shell,
@@ -411,9 +458,11 @@ impl Server {
             switch: Some(switch),
             size: v.size,
             cgroup_procs: Some(confinement.cgroup.path().join("cgroup.procs")),
+            layers,
+            helper: config.helper.clone(),
         };
-        let spawned = session::spawn(&plan)?;
-        Ok((spawned, confinement, identity.name))
+        let spawned = session::spawn(&plan).await?;
+        Ok((spawned, confinement, identity.name, sandbox_summary))
     }
 
     /// Hands the terminal to `ashd`, then holds the session until the shell
@@ -436,10 +485,12 @@ impl Server {
         // The terminal is ashd's now.
         drop(spawned.master);
 
+        let mut killed_by = None;
         let status = tokio::select! {
             status = spawned.child.wait() => {
+                use std::os::unix::process::ExitStatusExt as _;
                 let status = status.ok().map(|s| {
-                    use std::os::unix::process::ExitStatusExt as _;
+                    killed_by = s.signal();
                     s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))
                 }).unwrap_or(-1);
                 let _ = channel.send(&Response::Exited { status }, None).await;
@@ -450,6 +501,29 @@ impl Server {
             _ = channel.recv() => None,
         };
         info!("session {} ended ({status:?})", v.session);
+
+        // The one signal the sandbox sends is `SIGSYS`: a syscall the filter
+        // kills for (`bpf`, `kexec`, module loading). `exit 159` is not it, a
+        // plain exit code has no signal. No syscall name: naming it would need
+        // the audit netlink or a user-space supervisor.
+        if killed_by == Some(libc::SIGSYS) {
+            warn!(
+                "session {}: the shell was killed by the seccomp filter",
+                v.session
+            );
+            let _ = audit(
+                Kind::Violation,
+                "sandbox.violation",
+                "ash-priv",
+                AuditResult::Denied,
+                [
+                    ("session", v.session.to_string()),
+                    ("account", v.account.to_string()),
+                    ("role", v.role.to_string()),
+                    ("layer", "seccomp".to_owned()),
+                ],
+            );
+        }
 
         // Kill whatever is left, then undo the confinement.
         let _ = spawned.child.start_kill();
@@ -478,6 +552,8 @@ enum Kind {
     Remove,
     Change,
     Admin,
+    /// The sandbox refused something the shell did.
+    Violation,
 }
 
 /// Writes one audit record, and fails if the audit log is, or has become,
@@ -506,6 +582,7 @@ fn audit<'a>(
         Kind::Open => emit!(ConnectionEstablished),
         Kind::Close => emit!(ConnectionClosed),
         Kind::Remove | Kind::Change => emit!(ConfigurationChange),
+        Kind::Violation => emit!(AuthorizationCheck),
         Kind::Admin => emit!(AdminAction),
     }?)
 }

@@ -30,6 +30,27 @@ docker run --rm -it --privileged -v /srv ash-e2e --mode full --shell
 docker exec -it <container> sh      # in another terminal; the stack is up
 ```
 
+## Sandbox tests
+
+`test_hardening.py` shows, from inside real sessions, what the sandbox does:
+seccomp, Landlock, the private `/tmp` and `/proc`, opt-outs and their audit
+trail, and quotas. The container runs on the **host's kernel**, so what can be
+shown depends on it, and a test that needs a layer the host lacks is skipped
+with the reason (`ash-priv` itself refuses to start without Landlock ABI 3,
+seccomp and namespaces: `ash-priv` has to be able to start for any of this to
+run). A container runtime's default seccomp profile may also block `unshare`,
+`mount` and `landlock_*`: `--privileged` (what `run.sh` uses) lifts it.
+
+Quotas (`QuotaTests`) need `/var/lib/ash/home` on an ext4 with `usrquota`.
+Without it the first test is skipped and the second (a quota the file system
+cannot give is refused) runs. To get one:
+
+```sh
+truncate -s 256M /tmp/homes.img && mkfs.ext4 -q -O quota -E quotatype=usrquota /tmp/homes.img
+mkdir -p /var/lib/ash/home && mount -o loop,usrquota /tmp/homes.img /var/lib/ash/home
+quotaon /var/lib/ash/home
+```
+
 ## What it does
 
 `harness.py` sets the machine up the way an install would, but without

@@ -36,6 +36,9 @@ pub enum Error {
     #[error("{} defines role '{found}'", path.display())]
     RoleMismatch { path: PathBuf, found: String },
 
+    #[error("sandbox: {0}")]
+    Sandbox(String),
+
     #[error("the role definition is not UTF-8 text")]
     RoleNotUtf8,
 
@@ -127,6 +130,7 @@ impl Error {
             Error::RoleToml { .. }
             | Error::RoleMismatch { .. }
             | Error::RoleNotUtf8
+            | Error::Sandbox(_)
             | Error::ShellNotAbsolute
             | Error::NetworkPolicy(_)
             | Error::InvalidAddress(_) => Refusal::InvalidRoleFile,

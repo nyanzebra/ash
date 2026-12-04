@@ -68,13 +68,21 @@ KillMode=control-group
 
 # It writes /etc/passwd and friends (useradd), applies ACLs wherever roles
 # say, and manages cgroups, so the file system can not be made read-only.
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_BPF CAP_PERFMON CAP_SYS_RESOURCE CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_KILL CAP_AUDIT_WRITE
+# CAP_SYS_ADMIN is for the mount and PID namespaces of every session (and
+# cgroups), CAP_SETPCAP is for the helper to empty the shell's bounding set.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_BPF CAP_PERFMON CAP_SYS_RESOURCE CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_KILL CAP_AUDIT_WRITE
 NoNewPrivileges=false
 ProtectHome=true
 PrivateTmp=true
 ProtectKernelModules=true
 ProtectKernelLogs=true
-RestrictAddressFamilies=AF_UNIX
+# Not set, on purpose: RestrictAddressFamilies=, SystemCallFilter=,
+# RestrictNamespaces= and the rest of what systemd does with a seccomp filter.
+# A filter is inherited by every process this one starts, the shells included:
+# AF_UNIX only here would be AF_UNIX only for every shell, and no network at all
+# for them, whatever their role's network policy says. What shells may not do
+# is decided in one place, the seccomp deny-list of `ash-priv` (see
+# `ash-priv/src/sandbox`), and `unshare` and `mount` are what this process does.
 LockPersonality=true
 
 LimitNOFILE=65536

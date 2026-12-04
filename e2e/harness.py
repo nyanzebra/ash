@@ -50,6 +50,8 @@ def stack() -> Stack:
 # there is no systemd credential).
 AUDIT_KEY = "e2e-0123456789abcdef0123456789abcdef"
 
+HOME_BASE = Path("/var/lib/ash/home")
+
 # The bot tokens `ash-notify` is given for the fake Slack and Discord. They are
 # secrets of the notifier: they must reach neither a log nor any reply.
 SLACK_TOKEN = "xoxb-e2e-slack-secret-4a9c"
@@ -962,6 +964,22 @@ recheck_secs = 5
 level = "info"
 """
         )
+
+    def homes_have_quotas(self) -> bool:
+        """Whether the homes are on an ext4 with per-user quotas turned on, so
+        that a role's disk quota can be enforced (see e2e/README.md)."""
+        mounts = Path("/proc/self/mountinfo").read_text().splitlines()
+        best = None
+        for line in mounts:
+            head, _, tail = line.partition(" - ")
+            fields, rest = head.split(), tail.split()
+            if len(fields) < 6 or len(rest) < 3:
+                continue
+            point = fields[4].replace("\\040", " ")
+            if str(HOME_BASE) == point or str(HOME_BASE).startswith(point.rstrip("/") + "/"):
+                if best is None or len(point) > len(best[0]):
+                    best = (point, rest[0], fields[5].split(",") + rest[2].split(","))
+        return bool(best and best[1] == "ext4" and "usrquota" in best[2])
 
     @staticmethod
     def install_role(text: str, name: str) -> None:

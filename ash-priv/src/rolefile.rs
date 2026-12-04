@@ -12,7 +12,7 @@ use std::{
 use api::Role;
 use serde::{Deserialize, Deserializer};
 
-use crate::{Error, Result};
+use crate::{Error, Result, sandbox::SandboxConfig};
 
 /// What a role is allowed.
 #[derive(Clone, Debug, Deserialize)]
@@ -27,6 +27,10 @@ pub struct RoleConfig {
     pub acl: access_control::config::Config,
     pub cgroup: cgroups::Config,
     pub ebpf: ebpf::Config,
+    /// Landlock, seccomp, namespaces, quota. Every layer is on unless the role
+    /// says otherwise, so this table may be left out.
+    #[serde(default)]
+    pub sandbox: SandboxConfig,
 }
 
 fn role<'de, D>(deserializer: D) -> std::result::Result<Role, D::Error>
@@ -130,6 +134,7 @@ fn parse(text: &str, role: &Role, path: &Path) -> Result<RoleConfig> {
         .network
         .validate()
         .map_err(Error::NetworkPolicy)?;
+    config.sandbox.validate()?;
     Ok(config)
 }
 
@@ -422,6 +427,70 @@ mod template_tests {
                         }
                         Permission::User { .. } => panic!("{name}: grant the group, not a user"),
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_the_acl_grants_the_ceiling_allows() {
+        // an ACL on a path that no Landlock rule reaches is a grant the
+        // ceiling then denies: the template would not do what it says
+        for (name, text) in templates() {
+            let config = parsed(&name, text);
+            let layers = crate::sandbox::Layers::for_role(&config.sandbox, Path::new("/home/x"));
+            let plan = layers.landlock.expect("landlock is on in every template");
+            let paths = config.acl.rules.iter().map(|rule| rule.path.as_str());
+            assert_eq!(
+                crate::sandbox::landlock::unreachable(paths, &plan),
+                Vec::<String>::new(),
+                "{name}: an ACL path is under no Landlock rule"
+            );
+        }
+    }
+
+    #[test]
+    fn every_layer_is_on_in_every_template() {
+        // secure by default: a template is a baseline, not an opt-out
+        for (name, text) in templates() {
+            let sandbox = parsed(&name, text).sandbox;
+            assert!(
+                sandbox.deviations().is_empty(),
+                "{name}: {:?}",
+                sandbox.deviations()
+            );
+        }
+    }
+
+    #[test]
+    fn a_writable_acl_is_a_writable_rule_and_a_read_only_one_is_not() {
+        use access_control::config::Permission;
+        for (name, text) in templates() {
+            let config = parsed(&name, text);
+            let landlock = &config.sandbox.landlock;
+            for rule in &config.acl.rules {
+                let path = Path::new(&rule.path);
+                let writes = rule.permissions.iter().any(|p| match p {
+                    Permission::Group { perms, deny, .. }
+                    | Permission::User { perms, deny, .. } => {
+                        !deny && perms.as_bytes().get(1) == Some(&b'w')
+                    }
+                });
+                let in_write = landlock.write.iter().any(|p| path.starts_with(p));
+                let in_baseline_or_read =
+                    landlock.read.iter().any(|p| path.starts_with(p)) || path.starts_with("/etc");
+                if writes {
+                    assert!(
+                        in_write,
+                        "{name}: {} is writable by ACL, not by the ceiling",
+                        rule.path
+                    );
+                } else {
+                    assert!(
+                        in_baseline_or_read || in_write,
+                        "{name}: {} is not reachable",
+                        rule.path
+                    );
                 }
             }
         }

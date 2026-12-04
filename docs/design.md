@@ -18,6 +18,10 @@ ASH is an SSH alternative that offers mTLS and mechanisms for limited-access ter
     - **cgroups v2**: CPU, memory, IO, PIDs and similar limits.
     - **eBPF**: network allow/deny policy now, syscall **logging** initially (enforcement later).
     - **Filesystem ACLs**: path access, expressed per role.
+    - **Landlock**: a file system ceiling that holds even if an ACL or a file mode is wrong.
+    - **seccomp**: a syscall deny-list (a shell needs most syscalls, so it is not an allow-list).
+    - **Mount and PID namespaces**: a private `/tmp` and a private `/proc`, no view of other sessions.
+    - **Disk quotas** (opt-in), per Unix user.
     - **Unix identity**: each (account, role) maps to its own Unix user.
 - One-time enrolment tokens, short-lived certificates, real revocation.
 - **Multiple admins**, bootstrapped at install time like SSH.
@@ -27,7 +31,7 @@ ASH is an SSH alternative that offers mTLS and mechanisms for limited-access ter
 **Non-goals (for now)**
 
 - Full SSH parity (port forwarding, sftp, agent forwarding). Scope is an interactive PTY shell. A framing protocol (resize, exit status, later exec) is deferred until after cleanup.
-- Syscall **enforcement**. Start with logging.
+- Syscall **allow-listing**. A seccomp **deny-list** is in (it removes the kernel attack surface a shell has no use for); eBPF syscall events stay log-only.
 - Multi-host or HA deployment.
 
 ---
@@ -285,7 +289,9 @@ sequenceDiagram
         P->>K: ensure account-role user, role group, role ACLs
         P->>K: create session cgroup, apply role limits
         P->>K: attach eBPF network filters and syscall logging
-        P->>K: fork, setuid, join cgroup, no_new_privs, drop caps, clean env
+        P->>K: start sandbox-init (re-exec): setsid, PTY, join cgroup
+        K->>K: mount + PID namespaces, private /tmp and /proc
+        K->>K: drop bounding set, setuid, no_new_privs, Landlock, seccomp last
         K->>Sh: exec shell on PTY
         P-->>S: PTY fd via SCM_RIGHTS and session handle
         S->>S: write audit event, session started
@@ -381,6 +387,26 @@ cert_ttl = "8h"            # optional, capped at 24h
 
 **Defining a role.** An admin sends the file with `ash admin role-add --role <role> --file role.toml`. `authd` is unprivileged and the directory is root-owned, so it forwards the text to `ash-priv` (`privileged::DefineRole`, accepted on authd's socket only). `ash-priv` checks it with the same code that checks a file when a session opens, writes it atomically and audits `role.define`; only then does `authd` register the role. A definition that does not hold changes nothing, sending it again replaces it for the next session, and `role-remove` deletes the file. Without `--file` the role is only registered and its file must already be on the server. An admin can therefore grant any ACL and shell: admins are trusted with the host.
 
+**Sandbox** (`ash-priv/src/sandbox`). Every layer but the quota is **on for every role**, and `ash-priv` **refuses to start** on a host that lacks one (Landlock ABI 3, kernel 6.2+; seccomp; mount and PID namespaces): a sandbox that is on some hosts is not one, and there is no degraded mode. A role may opt out of a layer with an explicit key, and the opt-out is in the audit record of every session of that role. The shell is not forked by the async `ash-priv` (a multi-threaded process may only do async-signal-safe things between `fork` and `exec`): `ash-priv` starts itself again as `sandbox-init` (as `runc init` does), which is single-threaded and may do anything.
+
+```toml
+[sandbox.landlock]       # the file system ceiling, independent of [acl]
+read  = ["/srv/data"]    # + a baseline: /usr /bin /lib* (exec), /etc (read), /dev, the home, /tmp
+write = ["/srv/projects"]
+exec  = ["/opt/tool"]
+[sandbox.seccomp]
+deny  = ["chroot"]       # + the baseline deny-list, by name
+allow = ["perf_event_open"]   # relaxes the baseline, audited
+[sandbox.isolation]
+tmp_size = "64M"         # the private /tmp, a tmpfs (counts against the memory limit)
+[sandbox.disk]
+quota = "5G"             # per Unix user on the homes, off unless set
+```
+
+Order inside the helper: namespaces and mounts (as root); the **bounding set** emptied and the Landlock paths opened and the seccomp programs compiled (as root, they need to reach what they name); `setgroups`/`setgid`/`setuid`, root cannot come back, every capability set empty; `no_new_privs`; Landlock; **seccomp last**; `exec`. With a PID namespace there are three processes (the outer helper, PID 1 which reaps orphans and runs no user code, and the shell as PID 2), and each ends the way the one below did, a signal included. The helper reports failure through a pipe **before** `ash-priv` hands the terminal over: a session whose sandbox could not be made has an error and no shell.
+
+seccomp is three stacked filters (the kernel takes the strictest): the hostile ones (module loading, `kexec`, `bpf`) **kill** the process with `SIGSYS`, the rest (`mount`, `ptrace`, `process_vm_*`, `unshare`, `setns`, `userfaultfd`, `perf_event_open`, `io_uring_*`, `keyctl`, the new mount API ...) return `EPERM`, and `clone3` returns `ENOSYS` (its flags are in a struct a filter cannot read, so the C library falls back to `clone`, whose `CLONE_NEW*` flags are refused). A shell killed by `SIGSYS` is recorded as `sandbox.violation` (the session, the layer, **not** the syscall: naming it needs the kernel audit log or a user-space supervisor). Quotas are ext4's per-user quotas (`usrquota`), set through `quotactl` at every session open and read back; XFS is not supported yet.
+
 **Network policy** ✅
 
 - **Blacklist** mode (default allow, listed addresses denied) and **whitelist** mode (default deny, listed addresses allowed). **Deny rules win** if both are present. 🔶
@@ -396,7 +422,7 @@ cert_ttl = "8h"            # optional, capped at 24h
 - **UID range** 🔶: a dedicated configurable range (for example 500000–599999) that does not overlap `UID_MIN/UID_MAX` or subuid ranges, checked at install. `ash-priv` **refuses to create or modify any user outside this range** or without its marker.
 - **Homes** 🔶: persistent at `/var/lib/ash/home/<user>`, mode 0700.
 - **Removal** 🔶: kill processes, lock the user, retain the home for a configurable window (default 30 days), then purge. An admin can purge immediately.
-- Known gap: cgroups do not limit disk. Filesystem quotas or per-session private `/tmp` come later.
+- **Disk**: cgroups do not limit disk, so a session has a private `/tmp` (a size-limited tmpfs, `[sandbox.isolation] tmp_size`) and a role may set a per-user quota on the homes (`[sandbox.disk] quota`, ext4 with `usrquota`; enforced or the session is refused).
 
 ---
 
@@ -515,7 +541,7 @@ flowchart LR
 - Installed via the `daemon` crate from each `daemon.toml`.
 - authd holds CA private keys. `ashd` never sees them.
 - **`ash-notify`** delivers invites. It has the network access and the provider secrets and **no CA keys**; `authd` has the CA keys and never goes online, it hands an invite to `ash-notify` over a Unix socket (peer uid checked) and revokes the token if it could not be delivered. Only the providers in `/etc/ash-notify/config.toml` are enabled (ntfy, Slack, Discord, email), each delivers to one reader and never to a shared channel; admins are invited through the same path (`Admin.Deliver`). The invite is a bearer secret: it is held for one request, never logged, and never part of an error; the audit logs hold the provider kind and a hash of the recipient.
-- `ash-priv` capability bounding set: only what is needed (`CAP_SETUID`, `CAP_SETGID`, `CAP_CHOWN`, `CAP_DAC_OVERRIDE`, `CAP_SYS_ADMIN`, `CAP_BPF`, `CAP_PERFMON`, to be minimised during implementation).
+- `ash-priv` capability bounding set: only what is needed (`CAP_SETUID`, `CAP_SETGID`, `CAP_SETPCAP` for emptying a shell's bounding set, `CAP_CHOWN`, `CAP_DAC_OVERRIDE`, `CAP_SYS_ADMIN` for the namespaces and mounts, `CAP_BPF`, `CAP_PERFMON`, to be minimised during implementation). Landlock and seccomp need none. The unit sets no `SystemCallFilter=`, `RestrictAddressFamilies=` or `RestrictNamespaces=`: systemd implements them with a seccomp filter, which every shell would inherit.
 - The current unit file's `IPAddressDeny`, `NoNewPrivileges` and `User=ash` settings must be redesigned per component.
 
 ---

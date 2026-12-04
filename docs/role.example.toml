@@ -21,6 +21,44 @@ rules = [
 # Resource limits of every session of this role (cgroup v2).
 [cgroup]
 
+# The sandbox. Every layer is ON when this table is left out: that is the
+# secure default, and what a role should start from. Everything below only
+# adds to it, or turns something off on purpose (and an opt-out is written
+# into the audit record of every session of the role).
+#
+# The file system ceiling holds whatever the ACLs and file modes say. It is
+# independent of [acl] on purpose: a wrong ACL is then not also a wrong ceiling.
+# Name here what [acl] grants, or the ceiling denies it (ash-priv warns when
+# they disagree). Always allowed: /usr /bin /sbin /lib* (read, execute), /etc
+# (read), /dev, /proc, the user's home and a private /tmp. Every path must be
+# absolute and exist when a session opens, or that session is refused.
+[sandbox.landlock]
+# enabled = false             # an opt-out: no ceiling (audited)
+read = ["/srv/data"]          # read files, list directories
+# write = ["/srv/projects"]   # read, write, create, remove, truncate (no execute)
+# exec = ["/opt/tool"]        # read and execute
+
+# The syscall deny-list: the baseline (mount, ptrace, io_uring, userfaultfd,
+# unshare, bpf, kexec, module loading ...) is always refused. A role can refuse
+# more, by name, or let a baseline entry through (audited).
+[sandbox.seccomp]
+# enabled = false             # an opt-out: no filter (audited)
+# deny = ["chroot", "acct"]   # names ash-priv knows, a typo is an error
+# allow = ["perf_event_open"] # relax one entry of the baseline, audited
+
+# A private /tmp (a tmpfs, it counts against the memory limit above) and a
+# private /proc that shows only this session's processes.
+[sandbox.isolation]
+# tmp_size = "64M"            # "64M" is 64 000 000 bytes, "64Mi" is 64 * 2^20
+# mount_namespace = false     # opt-outs, audited; the PID namespace needs the mount one
+# pid_namespace = false
+
+# A limit on what each user of this role may store, on the file system of the
+# homes (ext4 with the `usrquota` mount option). Off unless set. Enforced or the
+# session is refused: there is no pretending.
+[sandbox.disk]
+# quota = "5G"
+
 # Network policy, in both directions. Addresses are exact IPs (no CIDR yet) and
 # the port is the remote end's: "80", "1000-2000" or "*".
 #

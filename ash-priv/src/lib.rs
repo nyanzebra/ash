@@ -10,6 +10,7 @@ pub use error::{Error, Result};
 pub mod names;
 pub mod removal;
 pub mod rolefile;
+pub mod sandbox;
 pub mod server;
 pub mod session;
 pub mod users;

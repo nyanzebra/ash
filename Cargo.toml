@@ -60,9 +60,11 @@ fjall = "3.1"
 futures-util = "0.3"
 hex = "0.4"
 libc = "0.2"
+landlock = "0.4"
 log = { version = "0.4", features = ["std"] }
 network-types = "0.2"
 nix = "0.31"
+seccompiler = "0.5"
 parking_lot = "0.12"
 pty-process = { version = "0.5", features = ["async"] }
 rand = "0.10"

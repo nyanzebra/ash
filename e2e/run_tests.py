@@ -24,9 +24,12 @@ def build_suite(mode: str, pattern: str | None) -> unittest.TestSuite:
 
     classes = [test_cli.CliTests]
     if mode == "full":
+        import test_hardening
         import test_session
 
         classes += [
+            test_hardening.HardeningTests,
+            test_hardening.QuotaTests,
             test_session.SessionTests,
             test_session.NetworkTests,
             test_session.RevocationTests,

@@ -8,6 +8,11 @@ rules = [
   ] },
 ]
 
+# The file system ceiling: what the ACL grants, and the network probe the
+# tests run in the shell (`python3 /e2e/probe.py`).
+[sandbox.landlock]
+read = ["/srv/data", "/e2e"]
+
 # Limits the tests can read back and run into.
 [cgroup.pids]
 max = 50

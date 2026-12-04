@@ -12,6 +12,12 @@ rules = [
   ] },
 ]
 
+# The file system ceiling holds whatever the ACL says: name what the ACL grants
+# here too. The system directories, /etc, the home and a private /tmp are always
+# allowed (see docs/role.example.toml).
+[sandbox.landlock]
+read = ["/srv/data"]
+
 # Limits of every session of this role (cgroup v2).
 [cgroup.pids]
 max = 50

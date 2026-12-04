@@ -18,6 +18,18 @@ rules = [
   { path = "/srv/build", permissions = [{ Group = { name = "ashr-ci-runner", flags = 0, perms = "rwx" } }] },
 ]
 
+# The file system ceiling. The paths of [acl] must be named here too, or the
+# ceiling denies what the ACL grants (ash-priv warns when they disagree). The
+# system directories, /etc, the home and a private /tmp are always allowed.
+[sandbox.landlock]
+write = ["/srv/build"]
+exec = ["/srv/build"]
+
+# Builds use /tmp a lot, and it is private to the job. It counts against the
+# memory limit above (a tmpfs), so size the two together.
+[sandbox.isolation]
+tmp_size = "2G"
+
 [cgroup.pids]
 max = 4096
 

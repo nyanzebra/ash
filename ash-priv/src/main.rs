@@ -5,6 +5,7 @@ use std::{
 
 use ash_priv::{
     filters::Filters,
+    sandbox,
     server::{Config, Peer, Server},
     users::Policy,
 };
@@ -60,8 +61,21 @@ fn daemon() -> anyhow::Result<Daemon> {
     Ok(toml::from_str(include_str!("../daemon.toml"))?)
 }
 
+fn main() -> anyhow::Result<()> {
+    // The helper that puts a shell in its sandbox is this same program, and it
+    // must start before there is a runtime: it is a single-threaded process.
+    let mut raw = std::env::args_os();
+    if raw
+        .nth(1)
+        .is_some_and(|arg| arg == ash_priv::sandbox::init::SUBCOMMAND)
+    {
+        ash_priv::sandbox::init::main(raw);
+    }
+    run()
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn run() -> anyhow::Result<()> {
     let args = Args::parse();
     // The daemon logs through `audit_log`, install and uninstall have no audit
     // log (or key) and log to stderr.
@@ -105,13 +119,31 @@ async fn main() -> anyhow::Result<()> {
             let ashd = User::from_name(&ashd_user)?
                 .ok_or_else(|| anyhow::anyhow!("no user '{ashd_user}'"))?;
 
+            // Every role gets Landlock, seccomp and the namespaces: a host that
+            // cannot give them is not a host to run shells on. No degraded mode.
+            let host = sandbox::probe::host();
+            log::info!("host: {}", host.describe());
+            if let Err(err) = sandbox::probe::require(&host) {
+                // On record, so that "ash-priv does not start" has a reason.
+                let _ = audit_log::audit!(
+                    AdminAction,
+                    Failure,
+                    principal = "ash-priv",
+                    method = "ash-priv.start";
+                    version = env!("CARGO_PKG_VERSION"),
+                    reason = err.to_string()
+                );
+                return Err(err.into());
+            }
+            // a host that is refused is left as it was found
             ash_priv::cgroup_bootstrap();
             audit_log::audit!(
                 AdminAction,
                 Success,
                 principal = "ash-priv",
                 method = "ash-priv.start";
-                version = env!("CARGO_PKG_VERSION")
+                version = env!("CARGO_PKG_VERSION"),
+                host = host.describe()
             )?;
             let server = Server::new(
                 Config {
@@ -125,6 +157,9 @@ async fn main() -> anyhow::Result<()> {
                     },
                     ashd_uid: ashd.uid.as_raw(),
                     retention: std::time::Duration::from_secs(retention_days * 86_400),
+                    // this very program, started again as the sandbox helper
+                    helper: std::env::current_exe()?,
+                    host,
                 },
                 Filters::load()?,
             );
