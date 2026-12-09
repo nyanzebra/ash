@@ -1,6 +1,7 @@
 """Enrolment, administration and audit: needs no privileges, runs in both modes."""
 
 import email
+import functools
 import json
 import re
 import shutil
@@ -10,6 +11,19 @@ from pathlib import Path
 
 import harness
 from harness import DISCORD_TOKEN, SLACK_TOKEN, verify_audit
+
+
+def needs_notify(test):
+    """Delivery needs `ash-notify` and `--public-authd`: only the `cli` stack
+    runs them (the `full` stack is about sessions)."""
+
+    @functools.wraps(test)
+    def wrapper(self):
+        if self.s.full:
+            self.skipTest("the full stack does not run ash-notify, see the cli mode")
+        return test(self)
+
+    return wrapper
 
 
 class CliTests(unittest.TestCase):
@@ -175,6 +189,7 @@ class CliTests(unittest.TestCase):
             raise AssertionError(f"no invite in {message['body']!r}")
         return match.group(0)
 
+    @needs_notify
     def test_13_an_invite_is_delivered_and_the_admin_never_sees_the_token(self):
         topic = "e2e-topic-d4f1"
         account = self._account_with(f"ntfy={topic}")
@@ -196,6 +211,7 @@ class CliTests(unittest.TestCase):
         again = other.run("enrol", "--invite-file", "-", input=invite, check=False)
         self.assertNotEqual(again.returncode, 0, "a used invite must not work twice")
 
+    @needs_notify
     def test_14_an_invite_that_could_not_be_delivered_is_revoked(self):
         topic = "fail-topic-77aa"
         account = self._account_with(f"ntfy={topic}")
@@ -213,6 +229,7 @@ class CliTests(unittest.TestCase):
         r = laptop.run("enrol", "--invite-file", "-", input=invite, check=False)
         self.assertNotEqual(r.returncode, 0, "an undelivered invite must not enrol")
 
+    @needs_notify
     def test_15_the_unhappy_cases_say_what_is_wrong(self):
         account = self._account_with("ntfy=e2e-topic-9b2c", "email=e2e@example.com")
 
@@ -300,6 +317,7 @@ class CliTests(unittest.TestCase):
             for secret in (SLACK_TOKEN, DISCORD_TOKEN):
                 self.assertNotIn(secret, text)
 
+    @needs_notify
     def test_17_an_invite_is_delivered_as_a_slack_dm(self):
         account = self._account_with(f"slack={self.SLACK_USER}")
         sent = self.s.admin.admin(
@@ -316,6 +334,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("Root CA fingerprint", message["text"])
         self._enrols("slack-user", self._invite_in_text(message["text"]))
 
+    @needs_notify
     def test_18_an_invite_is_delivered_as_a_discord_dm(self):
         account = self._account_with(f"discord={self.DISCORD_USER}")
         sent = self.s.admin.admin(
@@ -342,6 +361,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("Root CA fingerprint", everything)
         self._enrols("discord-user", self._invite_in_text(everything))
 
+    @needs_notify
     def test_19_an_invite_is_delivered_by_email(self):
         address = "carol@example.org"
         account = self._account_with(f"email={address}")
@@ -361,6 +381,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("Root CA fingerprint", body)
         self._enrols("email-user", self._invite_in_text(body))
 
+    @needs_notify
     def test_20_an_invite_that_could_not_be_delivered_is_revoked_for_every_provider(self):
         cases = [
             ("slack", "UFAIL0000"),
@@ -380,6 +401,7 @@ class CliTests(unittest.TestCase):
                 # nothing is left waiting for anyone
                 self.assertNotIn(f"{account} as", self.s.admin.admin("tokens").stdout)
 
+    @needs_notify
     def test_21_a_new_administrator_is_invited_through_a_provider(self):
         admin = self.s.admin.admin
         topic = "e2e-admin-topic-3c7a"
@@ -417,25 +439,26 @@ class CliTests(unittest.TestCase):
         self.assertTrue(log.exists(), log)
         ok = verify_audit(log)
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
-        # the notifier has a chain of its own, and keeps the secrets out of it
-        notify = self.s.notify_audit
-        ok = verify_audit(notify)
-        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
-        text = notify.read_text()
-        self.assertIn("notify.send", text)
-        for secret in (
-            "ash-invite", "e2e-topic-d4f1", "fail-topic-77aa", "e2e@example.com",
-            "e2e-admin-topic-3c7a", "carol@example.org", "fail-bob@example.org",
-            self.SLACK_USER, self.DISCORD_USER, "UFAIL0000", SLACK_TOKEN, DISCORD_TOKEN,
-        ):
-            self.assertNotIn(secret, text)
-            self.assertNotIn(secret, log.read_text())
-        # what the notifier says of itself has no bot token either
-        notify_log = (self.s.logs / "ash-notify.log").read_text()
-        for secret in (SLACK_TOKEN, DISCORD_TOKEN, "ash-invite"):
-            self.assertNotIn(secret, notify_log)
-        for kind in ("slack", "discord", "email"):
-            self.assertIn(f'"kind":"{kind}"', text, kind)
+        if not self.s.full:
+            # the notifier has a chain of its own, and keeps the secrets out of it
+            notify = self.s.notify_audit
+            ok = verify_audit(notify)
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            text = notify.read_text()
+            self.assertIn("notify.send", text)
+            for secret in (
+                "ash-invite", "e2e-topic-d4f1", "fail-topic-77aa", "e2e@example.com",
+                "e2e-admin-topic-3c7a", "carol@example.org", "fail-bob@example.org",
+                self.SLACK_USER, self.DISCORD_USER, "UFAIL0000", SLACK_TOKEN, DISCORD_TOKEN,
+            ):
+                self.assertNotIn(secret, text)
+                self.assertNotIn(secret, log.read_text())
+            # what the notifier says of itself has no bot token either
+            notify_log = (self.s.logs / "ash-notify.log").read_text()
+            for secret in (SLACK_TOKEN, DISCORD_TOKEN, "ash-invite"):
+                self.assertNotIn(secret, notify_log)
+            for kind in ("slack", "discord", "email"):
+                self.assertIn(f'"kind":"{kind}"', text, kind)
         events = [
             json.loads(line) for line in log.read_text().splitlines() if line.strip()
         ]

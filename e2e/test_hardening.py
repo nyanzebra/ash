@@ -173,7 +173,9 @@ class HardeningTests(Base):
         with session(self.client, "hardened") as sh:
             # the shell's own process makes the call: the session ends of SIGSYS
             sh.send(f"exec python3 -c '{call}'\n")
-            sh.wait_exit(30)
+            code = sh.wait_exit(30)
+        # the shell's own process died of the signal: the client reports 128 + 31
+        self.assertEqual(code, 128 + 31, sh.buf[-800:])
         new = "\n".join(audit_lines(self.s.priv_audit)[before:])
         self.assertIn("sandbox.violation", new)
         self.assertIn('"layer":"seccomp"', new)
@@ -251,7 +253,10 @@ class HardeningTests(Base):
             zombies = sh.run("ps -eo stat | grep -c '^Z' || true")[1]
             self.assertEqual(zombies.strip(), "0")
             sh.send("exit 7\n")
-            self.assertEqual(sh.wait_exit(30), 7)
+            code = sh.wait_exit(30)
+            # what the terminal said is in the message: a wrong status is easier
+            # to read with the shell's own words next to it
+            self.assertEqual(code, 7, sh.buf[-800:])
 
     # -- opting out
     def test_30_an_opt_out_is_a_shell_without_that_layer_and_says_so_in_the_audit(self):
@@ -286,6 +291,10 @@ class HardeningTests(Base):
             self.assertNotEqual(sh.wait_exit(30), 0)
         self.assertEqual(managed_users(), before)
 
+    @unittest.skipIf(
+        host_landlock_abi() < 3,
+        "a path is only opened for Landlock: without it a missing path is not noticed",
+    )
     def test_41_a_role_that_names_a_path_that_is_not_there_is_refused(self):
         self.s.install_role(
             SANDBOXED.format(role="missing").replace("/srv/hard\"]", "/srv/not-there\"]"),

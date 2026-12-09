@@ -31,6 +31,12 @@ pub struct Namespaces {
     pub pid: bool,
     /// Size of the private `/tmp`, in bytes.
     pub tmp_bytes: u64,
+    /// **Tests only**, `ash-priv` never sets it: keep the process shape of the
+    /// namespaces (the outer helper, PID 1, the shell) but skip the `unshare`
+    /// and `mount` syscalls, so the process chain can be tested on a host
+    /// that may not make namespaces.
+    #[serde(default)]
+    pub shape_only: bool,
 }
 
 /// The layers of one session, decided by the role and the host. `None` is a
@@ -50,6 +56,7 @@ impl Layers {
                 mount: config.isolation.mount_namespace,
                 pid: config.isolation.pid_namespace,
                 tmp_bytes: config.isolation.tmp_size.bytes(),
+                shape_only: false,
             },
             landlock: config
                 .landlock
@@ -69,6 +76,7 @@ impl Layers {
                 mount: false,
                 pid: false,
                 tmp_bytes: 0,
+                shape_only: false,
             },
             landlock: None,
             seccomp: None,

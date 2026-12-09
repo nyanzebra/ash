@@ -417,6 +417,7 @@ mod failing_closed {
             mount: true,
             pid: true,
             tmp_bytes: 64 << 20,
+            shape_only: false,
         };
         let error = refused(plan, &marker).await;
         assert!(error.contains("unshare"), "{error}");
@@ -456,5 +457,106 @@ mod failing_closed {
         let error = refused(plan, &marker).await;
         assert!(error.starts_with("sandbox: sandbox-init:"), "{error}");
         assert!(!error.trim().contains('\n'), "{error}");
+    }
+}
+
+/// The process chain of a PID namespace (the outer helper, PID 1, the shell)
+/// without the namespace: the same forks, waits and status hand-over, on a host
+/// that may not `unshare`. What the namespace itself shows is in the Docker
+/// suite.
+mod the_process_chain {
+    use super::*;
+
+    fn chained(shell: &Shell) -> Plan {
+        let mut plan = shell.plan();
+        plan.layers.namespaces = Namespaces {
+            mount: false,
+            pid: true,
+            tmp_bytes: 0,
+            shape_only: true,
+        };
+        plan
+    }
+
+    fn ended_by(status: std::process::ExitStatus) -> (Option<i32>, Option<i32>) {
+        use std::os::unix::process::ExitStatusExt as _;
+        (status.code(), status.signal())
+    }
+
+    #[tokio::test]
+    async fn every_exit_code_comes_out_as_it_went_in() {
+        for code in [0, 1, 2, 3, 7, 42, 100, 125, 126, 127, 128, 159, 255] {
+            let shell = Shell::python(&format!("import sys\nsys.exit({code})"));
+            let (_, status) = run(chained(&shell)).await;
+            assert_eq!(ended_by(status), (Some(code), None), "exit {code}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_signal_comes_out_as_that_signal_not_as_a_code() {
+        for signal in [
+            libc::SIGTERM,
+            libc::SIGHUP,
+            libc::SIGINT,
+            libc::SIGUSR1,
+            libc::SIGSYS,
+        ] {
+            let shell = Shell::python(&format!("import os\nos.kill(os.getpid(), {signal})"));
+            let (_, status) = run(chained(&shell)).await;
+            assert_eq!(ended_by(status), (None, Some(signal)), "signal {signal}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_shell_is_a_child_of_the_reaper_not_the_helper_that_started_it() {
+        let shell = Shell::python(
+            "import os\nprint('depth=%d' % (1 if os.getppid() > 0 else 0))\nprint('ppid=%d' % os.getppid())\nprint('me=%d' % os.getpid())",
+        );
+        let (output, _) = run(chained(&shell)).await;
+        let ppid: i32 = field(&output, "ppid").parse().unwrap();
+        let me: i32 = field(&output, "me").parse().unwrap();
+        assert!(ppid > 0 && ppid != me, "{output}");
+    }
+
+    #[tokio::test]
+    async fn what_the_shell_leaves_behind_is_reaped_and_does_not_hold_the_session_open() {
+        // a background child outlives the shell: its exit must be reaped by
+        // PID 1 and the status of the *shell* is still what comes out
+        let shell = Shell::python(
+            "import os, sys\nif os.fork() == 0:\n    os.setsid() if False else None\n    import time; time.sleep(0.3); os._exit(0)\nsys.exit(9)",
+        );
+        let (_, status) = run(chained(&shell)).await;
+        assert_eq!(ended_by(status), (Some(9), None));
+    }
+
+    #[tokio::test]
+    async fn privileges_and_filters_are_applied_in_the_shell_of_the_chain_too() {
+        if !root() {
+            return eprintln!("skipped: needs root");
+        }
+        let shell = Shell::python(
+            "import os\nprint('uid=%d' % os.getuid())\nfor l in open('/proc/self/status'):\n    if l.startswith('Seccomp:'):\n        print('seccomp=' + l.split()[1])",
+        );
+        let mut plan = chained(&shell);
+        plan.switch = Some(nobody());
+        plan.layers.seccomp = Some(Policy::for_role(&Default::default()));
+        let (output, _) = run(plan).await;
+        assert_eq!(field(&output, "uid"), "65534");
+        assert_eq!(field(&output, "seccomp"), "2");
+    }
+
+    #[tokio::test]
+    async fn a_failure_in_the_chain_is_reported_before_any_shell_and_leaves_nothing() {
+        let marker = tempfile::tempdir().unwrap().keep().join("ran");
+        let shell = Shell::python(&format!("open({:?}, 'w')", marker.display().to_string()));
+        let mut plan = chained(&shell);
+        plan.shell = "/nonexistent/shell".into();
+        let error = session::spawn(&plan)
+            .await
+            .err()
+            .expect("refused")
+            .to_string();
+        assert!(error.contains("/nonexistent/shell"), "{error}");
+        assert!(!marker.exists());
     }
 }

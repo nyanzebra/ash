@@ -45,7 +45,7 @@ use std::{
     fs::File,
     io::{Read as _, Write as _},
     os::{
-        fd::{FromRawFd as _, OwnedFd, RawFd},
+        fd::{AsRawFd, FromRawFd as _, OwnedFd, RawFd},
         unix::process::CommandExt as _,
     },
     process::Command,
@@ -81,7 +81,7 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
     };
     // The fds are ours: `ash-priv` made them for this process.
     let spec = read_spec(spec_fd);
-    let mut status = Status(unsafe { File::from_raw_fd(status_fd) });
+    let mut status = Status::new(status_fd);
     let spec = match spec {
         Ok(spec) => spec,
         Err(err) => fail(&mut status, "reading the spec", &err),
@@ -96,7 +96,7 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
             },
         );
     }
-    match outer(&spec, status_fd) {
+    match outer(&spec, &mut status) {
         Ok(never) => match never {},
         Err(err) => fail(&mut status, "starting", &err),
     }
@@ -112,14 +112,35 @@ fn read_spec(fd: RawFd) -> Result<Spec> {
 }
 
 /// The write end of the status pipe. Anything written is a failure.
-struct Status(File);
+///
+/// It is one value with one owner: giving it up is [`Status::close`], which
+/// drops the file. (Closing the raw descriptor behind its back is a double close
+/// that Rust's I/O safety check aborts the process for, silently.)
+struct Status(Option<File>);
 
 impl Status {
+    fn new(fd: RawFd) -> Self {
+        // SAFETY: the descriptor is ours, `ash-priv` made it for this process.
+        Self(Some(unsafe { File::from_raw_fd(fd) }))
+    }
+
     /// One short line: a write this small is atomic.
     fn report(&mut self, text: &str) {
         let mut line: String = text.chars().take(480).collect();
         line.push('\n');
-        let _ = self.0.write_all(line.as_bytes());
+        if let Some(file) = &mut self.0 {
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+
+    /// Gives up this process's copy, so that only the shell's own process
+    /// keeps the pipe open and its closing means the shell started.
+    fn close(&mut self) {
+        self.0 = None;
+    }
+
+    fn fd(&self) -> Option<RawFd> {
+        self.0.as_ref().map(AsRawFd::as_raw_fd)
     }
 }
 
@@ -149,7 +170,7 @@ fn die_of(signal: i32) -> ! {
 }
 
 /// The outer process: the namespaces, and the child that enters the PID one.
-fn outer(spec: &Spec, status_fd: RawFd) -> Result<std::convert::Infallible> {
+fn outer(spec: &Spec, status: &mut Status) -> Result<std::convert::Infallible> {
     let ns = spec.layers.namespaces;
     // If `ash-priv` dies, the helper dies with it, and its children after it.
     // (Its signal is sent when the *thread* that forked it ends, and the
@@ -162,11 +183,11 @@ fn outer(spec: &Spec, status_fd: RawFd) -> Result<std::convert::Infallible> {
     if ns.pid {
         flags |= CloneFlags::CLONE_NEWPID;
     }
-    if !flags.is_empty() {
+    if !flags.is_empty() && !ns.shape_only {
         unshare(flags).map_err(|e| Error::Sandbox(format!("unshare: {e}")))?;
     }
     if !ns.pid {
-        return init(spec, status_fd, None);
+        return init(spec, status, None);
     }
     let (fate_read, fate_write) =
         pipe2(OFlag::O_CLOEXEC).map_err(|e| Error::Sandbox(format!("pipe: {e}")))?;
@@ -175,13 +196,13 @@ fn outer(spec: &Spec, status_fd: RawFd) -> Result<std::convert::Infallible> {
     match unsafe { fork() }.map_err(|e| Error::Sandbox(format!("fork: {e}")))? {
         ForkResult::Child => {
             drop(fate_read);
-            init(spec, status_fd, Some(fate_write))
+            init(spec, status, Some(fate_write))
         }
         ForkResult::Parent { child } => {
             drop(fate_write);
             // Only the shell's own process keeps the write end: when it
             // `exec`s, `ash-priv` reads end-of-file.
-            drop_status(status_fd);
+            status.close();
             let status = wait_for(child);
             match signal_from(fate_read) {
                 Some(signal) => die_of(signal),
@@ -201,12 +222,6 @@ fn signal_from(fate: OwnedFd) -> Option<i32> {
     }
 }
 
-/// Closes this process's copy of the status pipe's write end.
-fn drop_status(fd: RawFd) {
-    // SAFETY: the fd is the status pipe's, not used again here.
-    unsafe { libc::close(fd) };
-}
-
 fn wait_for(child: Pid) -> WaitStatus {
     loop {
         match waitpid(child, None) {
@@ -221,21 +236,25 @@ fn wait_for(child: Pid) -> WaitStatus {
 /// PID 1 of the namespace (or the only process, without one): the mounts, then
 /// the shell's process. With a PID namespace this one stays, root and with its
 /// capabilities, to reap orphans, and never runs anything of the user's.
-fn init(spec: &Spec, status_fd: RawFd, fate: Option<OwnedFd>) -> Result<std::convert::Infallible> {
+fn init(
+    spec: &Spec,
+    status: &mut Status,
+    fate: Option<OwnedFd>,
+) -> Result<std::convert::Infallible> {
     let ns = spec.layers.namespaces;
     // (`getppid` is 0 here: the parent is outside the new PID namespace)
     die_with_parent(None)?;
-    if ns.mount {
+    if ns.mount && !ns.shape_only {
         mounts(&ns)?;
     }
     if !ns.pid {
-        return shell(spec, status_fd);
+        return shell(spec, status, fate);
     }
     // SAFETY: single-threaded.
     match unsafe { fork() }.map_err(|e| Error::Sandbox(format!("fork: {e}")))? {
-        ForkResult::Child => shell(spec, status_fd),
+        ForkResult::Child => shell(spec, status, fate),
         ForkResult::Parent { child } => {
-            drop_status(status_fd);
+            status.close();
             reap_until(child, fate)
         }
     }
@@ -321,10 +340,26 @@ fn mounts(ns: &Namespaces) -> Result<()> {
 }
 
 /// The shell's process: what it is allowed to be, then the shell.
-fn shell(spec: &Spec, status_fd: RawFd) -> Result<std::convert::Infallible> {
+fn shell(
+    spec: &Spec,
+    status: &mut Status,
+    fate: Option<OwnedFd>,
+) -> Result<std::convert::Infallible> {
     // only this process keeps the pipe across `exec`'s closing of it
+    let status_fd = status
+        .fd()
+        .ok_or_else(|| Error::Sandbox("no status pipe".to_owned()))?;
     set_cloexec(status_fd)?;
     let parent = getppid();
+
+    // Nothing of `ash-priv`'s may reach the shell: every descriptor but the
+    // terminal and the status pipe goes, **first**, before anything else here
+    // opens one that must stay (Landlock's ruleset and paths). What this process
+    // still owns as a value is dropped before the raw sweep, not after: closing
+    // a descriptor behind an owner's back is a double close that Rust's I/O
+    // safety check aborts the process for.
+    drop(fate);
+    close_other_fds(status_fd);
 
     // as root: what needs the privilege to reach what it names
     drop_bounding_set()?;
@@ -335,7 +370,6 @@ fn shell(spec: &Spec, status_fd: RawFd) -> Result<std::convert::Infallible> {
         .map(landlock::prepare)
         .transpose()?;
 
-    close_other_fds(status_fd);
     if let Some((uid, gid)) = spec.switch {
         become_user(uid, gid)?;
     }
