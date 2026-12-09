@@ -6,7 +6,8 @@
 //! again as `sandbox-init` (see [`crate::sandbox::init`]) and hands it what to
 //! do. What is cheap stays in the fork, in this order, before `exec`:
 //!
-//! 1. `setsid`, and make the PTY the controlling terminal
+//! 1. `setsid`, and make the PTY the controlling terminal (with a PID
+//!    namespace the shell does that itself, in the namespace)
 //! 2. write `0` to the cgroup's `cgroup.procs`, which moves the writer itself
 //!    into the cgroup (the file is opened before the fork), so the helper and
 //!    everything it starts are in the cgroup from the first instruction
@@ -144,6 +145,12 @@ pub async fn spawn(plan: &Plan) -> Result<Spawned> {
     // only the read end is polled by the runtime
     fcntl(&status_read, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
     let (spec_fd, status_fd) = (spec.as_raw_fd(), status_write.as_raw_fd());
+    // With a PID namespace the shell takes the terminal itself, as the leader
+    // of a session of its own *inside* it (see `sandbox::init`): a shell in the
+    // namespace whose process group has its leader outside it has no process
+    // group number (`getpgrp()` is 0), and an interactive shell then cannot give
+    // the terminal back when it exits ("Cannot set tty process group", status 2).
+    let terminal_is_the_shells = plan.layers.namespaces.pid;
 
     let mut command = Command::new(&plan.helper);
     command
@@ -166,7 +173,7 @@ pub async fn spawn(plan: &Plan) -> Result<Spawned> {
             if libc::setsid() < 0 {
                 return Err(E::last_os_error());
             }
-            if libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+            if !terminal_is_the_shells && libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
                 return Err(E::last_os_error());
             }
             if let Some(fd) = procs_fd {

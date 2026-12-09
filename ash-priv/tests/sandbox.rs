@@ -519,6 +519,21 @@ mod the_process_chain {
     }
 
     #[tokio::test]
+    async fn the_shell_leads_a_session_and_group_of_its_own_and_holds_the_terminal() {
+        // what an interactive shell needs to give the terminal back when it
+        // exits ("Cannot set tty process group", status 2, when it is not so)
+        let shell = Shell::python(
+            "import os\nme = os.getpid()\nprint('sid=%s' % (os.getsid(0) == me))\nprint('pgrp=%s' % (os.getpgrp() == me))\nprint('fg=%s' % (os.tcgetpgrp(0) == me))\nos.tcsetpgrp(0, os.getpgrp())\nprint('tcsetpgrp=ok')",
+        );
+        let (output, status) = run(chained(&shell)).await;
+        assert_eq!(field(&output, "sid"), "True", "{output}");
+        assert_eq!(field(&output, "pgrp"), "True", "{output}");
+        assert_eq!(field(&output, "fg"), "True", "{output}");
+        assert_eq!(field(&output, "tcsetpgrp"), "ok", "{output}");
+        assert_eq!(status.code(), Some(0));
+    }
+
+    #[tokio::test]
     async fn what_the_shell_leaves_behind_is_reaped_and_does_not_hold_the_session_open() {
         // a background child outlives the shell: its exit must be reaped by
         // PID 1 and the status of the *shell* is still what comes out

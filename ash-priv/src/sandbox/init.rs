@@ -352,6 +352,14 @@ fn shell(
     set_cloexec(status_fd)?;
     let parent = getppid();
 
+    // In a PID namespace the shell is the leader of a session of its own, with
+    // the terminal as its controlling one. The process group it was born into
+    // has its leader outside the namespace and no number in it: `getpgrp()` is 0
+    // and an interactive shell cannot give the terminal back when it exits.
+    if spec.layers.namespaces.pid {
+        take_the_terminal()?;
+    }
+
     // Nothing of `ash-priv`'s may reach the shell: every descriptor but the
     // terminal and the status pipe goes, **first**, before anything else here
     // opens one that must stay (Landlock's ruleset and paths). What this process
@@ -405,6 +413,22 @@ fn shell(
         "exec {}: {error}",
         spec.shell.display()
     )))
+}
+
+/// `setsid`, then the terminal on descriptor 0 as the controlling one. Nothing
+/// holds it (`ash-priv` left that to this process) so no privilege is needed.
+fn take_the_terminal() -> Result<()> {
+    let os = |what: &str| Error::Sandbox(format!("{what}: {}", std::io::Error::last_os_error()));
+    // SAFETY: plain syscalls on descriptor 0.
+    unsafe {
+        if libc::setsid() < 0 {
+            return Err(os("setsid"));
+        }
+        if libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+            return Err(os("taking the terminal"));
+        }
+    }
+    Ok(())
 }
 
 fn set_cloexec(fd: RawFd) -> Result<()> {
