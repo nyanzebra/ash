@@ -11,9 +11,12 @@ mod connect;
 mod enrol;
 mod error;
 mod invite;
+mod lsp;
+mod ops;
 mod profile;
 mod timefmt;
 mod tls;
+mod web;
 
 #[derive(Parser)]
 #[command(name = "ash", version)]

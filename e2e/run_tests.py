@@ -21,8 +21,9 @@ import harness  # noqa: E402
 
 def build_suite(mode: str, pattern: str | None) -> unittest.TestSuite:
     import test_cli
+    import test_web
 
-    classes = [test_cli.CliTests]
+    classes = [test_cli.CliTests, test_web.WebTests]
     if mode == "full":
         import test_hardening
         import test_session

@@ -2,29 +2,32 @@
 
 use std::{
     fs,
+    io::Write as _,
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use api::{
-    AccountId, AdminId, CorrelationId, Role, Ttl, account, admin,
+    AccountId, AdminId, Role, Ttl, account, admin,
     identity::x509::{self, Subject},
-    provider::{self, Kind, Provider},
+    provider::{Kind, Provider},
     role, session, token,
 };
 use clap::{Args as ClapArgs, Subcommand};
 
 use crate::{
-    authd::{self, Connection, accepted},
+    authd::Connection,
     invite::Invite,
+    lsp,
+    ops::Remote,
     profile::{self, ADMIN_STEM, Info, Profile, ROOT_FILE},
-    timefmt, tls,
+    timefmt, tls, web,
 };
 
 /// How long an invite made by `token` and `invite` stays redeemable.
-const INVITE_TTL_SECS: u64 = 600;
-const DEFAULT_CERT_TTL_SECS: u64 = 8 * 3600;
+pub(crate) const INVITE_TTL_SECS: u64 = 600;
+pub(crate) const DEFAULT_CERT_TTL_SECS: u64 = 8 * 3600;
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -101,6 +104,28 @@ enum Command {
         #[arg(long)]
         file: Option<PathBuf>,
     },
+    /// Print the definition the server has for a role.
+    RoleShow {
+        #[arg(long)]
+        role: String,
+    },
+    /// Check a definition the way the server will, changing nothing: every
+    /// problem with where it is, and a non-zero exit if there is an error.
+    RoleCheck {
+        #[arg(long)]
+        role: String,
+        #[arg(long)]
+        file: PathBuf,
+    },
+    /// Serve role definitions to an editor over LSP on stdin and stdout:
+    /// problems as you type (judged by the server itself), completion and
+    /// hover for every key. Name the file `<role>.toml`.
+    Lsp,
+    /// Open a page in your browser with every one of these tasks, and an
+    /// editor for role definitions that checks them as you type. It runs on
+    /// this machine, on 127.0.0.1, with your admin certificate; the address
+    /// it prints holds a secret that the page needs.
+    Web(web::Args),
     /// Remove a role and revoke its sessions.
     RoleRemove {
         #[arg(long)]
@@ -183,10 +208,19 @@ pub async fn run(args: Args) -> Result<()> {
     if let Command::Import { authd, dir } = &args.command {
         return import(&root, args.profile.as_deref(), authd, dir);
     }
-    let profile = Profile::select(&root, args.profile.as_deref())?;
+    let remote = remote(&root, args.profile.as_deref())?;
+    match args.command {
+        Command::Lsp => lsp::serve(remote).await,
+        Command::Web(web) => web::run(remote, web).await,
+        command => execute(&remote, command).await,
+    }
+}
+
+/// The authd of the profile (the only one, unless `name` says which).
+pub(crate) fn remote(root: &Path, name: Option<&str>) -> Result<Remote> {
+    let profile = Profile::select(root, name)?;
     let info = profile.info()?;
-    let mut authd = connect(&profile, &info).await?;
-    execute(&mut authd, &profile, &info, args.command).await
+    Ok(Remote::new(profile, info))
 }
 
 /// The admin certificate of `profile`, which must be a valid admin one.
@@ -211,17 +245,21 @@ fn load_admin(profile: &Profile, now: SystemTime) -> Result<tls::Identity> {
     Ok(identity)
 }
 
-async fn connect(profile: &Profile, info: &Info) -> Result<Connection> {
+pub(crate) async fn connect(profile: &Profile, info: &Info) -> Result<Connection> {
     let identity = load_admin(profile, SystemTime::now())?;
     let connector = tls::connector(profile.roots()?, Some(identity))?;
     Connection::open(&info.authd, &connector).await
 }
 
-fn parse_id(text: &str) -> Result<api::Id> {
+pub(crate) fn parse_id(text: &str) -> Result<api::Id> {
     api::identity::parse_id(text).ok_or_else(|| anyhow!("`{text}` is not an id (a decimal number)"))
 }
 
-fn parse_roles(roles: Vec<String>) -> Result<Vec<Role>> {
+fn account_id(text: &str) -> Result<AccountId> {
+    Ok(AccountId::from(parse_id(text)?))
+}
+
+pub(crate) fn parse_roles(roles: Vec<String>) -> Result<Vec<Role>> {
     roles.into_iter().map(parse_role).collect()
 }
 
@@ -240,7 +278,7 @@ fn read_template(path: &Path) -> Result<Vec<u8>> {
     Ok(template)
 }
 
-fn parse_role(role: String) -> Result<Role> {
+pub(crate) fn parse_role(role: String) -> Result<Role> {
     let role = Role::from(role);
     if !role.is_valid() {
         bail!(
@@ -262,137 +300,75 @@ fn sessions_list(ids: &[session::SessionId]) -> String {
     }
 }
 
-async fn execute(
-    authd: &mut Connection,
-    profile: &Profile,
-    info: &Info,
-    command: Command,
-) -> Result<()> {
-    let correlation_id = CorrelationId::generate();
+async fn execute(remote: &Remote, command: Command) -> Result<()> {
     match command {
-        Command::Import { .. } => unreachable!("handled before connecting"),
+        Command::Import { .. } | Command::Lsp | Command::Web(_) => unreachable!("handled before"),
         Command::AccountAdd { roles, providers } => {
             let account = account::Account {
                 roles: parse_roles(roles)?,
                 providers,
             };
-            account.validate()?;
-            let request = api::Request::Account(account::Request::Add(account::Add {
-                correlation_id,
-                account,
-            }));
-            let api::Response::Account(account::Response::AddAck(ack)) =
-                authd.call(request).await?
-            else {
-                return Err(authd::unexpected());
-            };
-            println!("account {}", accepted(ack.result)?);
+            println!("account {}", remote.add_account(account).await?);
         }
         Command::AccountRemove { id } => {
-            let request = api::Request::Account(account::Request::Remove(account::Remove {
-                correlation_id,
-                id: AccountId::from(parse_id(&id)?),
-            }));
-            let api::Response::Account(account::Response::RemoveAck(ack)) =
-                authd.call(request).await?
-            else {
-                return Err(authd::unexpected());
-            };
-            println!(
-                "removed; revoked sessions: {}",
-                sessions_list(&accepted(ack.result)?)
-            );
+            let revoked = remote.remove_account(account_id(&id)?).await?;
+            println!("removed; revoked sessions: {}", sessions_list(&revoked));
         }
         Command::AccountRolesAdd { id, roles } => {
-            let request = api::Request::Account(account::Request::AddRoles(account::AddRoles {
-                correlation_id,
-                account_id: AccountId::from(parse_id(&id)?),
-                roles: parse_roles(roles)?,
-            }));
-            let api::Response::Account(account::Response::AddRolesAck(ack)) =
-                authd.call(request).await?
-            else {
-                return Err(authd::unexpected());
-            };
-            accepted(ack.result)?;
+            remote
+                .add_account_roles(account_id(&id)?, parse_roles(roles)?)
+                .await?;
             println!("roles added");
         }
+        Command::AccountRolesRemove { id, roles } => {
+            let revoked = remote
+                .remove_account_roles(account_id(&id)?, parse_roles(roles)?)
+                .await?;
+            println!(
+                "roles removed; revoked sessions: {}",
+                sessions_list(&revoked)
+            );
+        }
         Command::AccountProvidersAdd { id, providers } => {
-            provider::check(&providers)?;
-            let request =
-                api::Request::Account(account::Request::AddProviders(account::AddProviders {
-                    correlation_id,
-                    account_id: AccountId::from(parse_id(&id)?),
-                    providers,
-                }));
-            let api::Response::Account(account::Response::AddProvidersAck(ack)) =
-                authd.call(request).await?
-            else {
-                return Err(authd::unexpected());
-            };
-            accepted(ack.result)?;
+            remote
+                .add_account_providers(account_id(&id)?, providers)
+                .await?;
             println!("providers set");
         }
         Command::AccountProvidersRemove { id, kinds } => {
-            let request = api::Request::Account(account::Request::RemoveProviders(
-                account::RemoveProviders {
-                    correlation_id,
-                    account_id: AccountId::from(parse_id(&id)?),
-                    kinds,
-                },
-            ));
-            let api::Response::Account(account::Response::RemoveProvidersAck(ack)) =
-                authd.call(request).await?
-            else {
-                return Err(authd::unexpected());
-            };
-            accepted(ack.result)?;
+            remote
+                .remove_account_providers(account_id(&id)?, kinds)
+                .await?;
             println!("providers removed");
-        }
-        Command::AccountRolesRemove { id, roles } => {
-            let request =
-                api::Request::Account(account::Request::RemoveRoles(account::RemoveRoles {
-                    correlation_id,
-                    account_id: AccountId::from(parse_id(&id)?),
-                    roles: parse_roles(roles)?,
-                }));
-            let api::Response::Account(account::Response::RemoveRolesAck(ack)) =
-                authd.call(request).await?
-            else {
-                return Err(authd::unexpected());
-            };
-            println!(
-                "roles removed; revoked sessions: {}",
-                sessions_list(&accepted(ack.result)?)
-            );
         }
         Command::RoleAdd { role, file } => {
             let template = file.as_deref().map(read_template).transpose()?;
-            let request = api::Request::Role(role::Request::Add(role::Add {
-                correlation_id,
-                role: parse_role(role)?,
-                template: template.unwrap_or_default(),
-            }));
-            let api::Response::Role(role::Response::AddAck(ack)) = authd.call(request).await?
-            else {
-                return Err(authd::unexpected());
-            };
-            accepted(ack.result)?;
+            remote
+                .add_role(parse_role(role)?, template.unwrap_or_default())
+                .await?;
             println!("role added");
         }
         Command::RoleRemove { role } => {
-            let request = api::Request::Role(role::Request::Remove(role::Remove {
-                correlation_id,
-                role: parse_role(role)?,
-            }));
-            let api::Response::Role(role::Response::RemoveAck(ack)) = authd.call(request).await?
-            else {
-                return Err(authd::unexpected());
-            };
+            let revoked = remote.remove_role(parse_role(role)?).await?;
             println!(
                 "role removed; revoked sessions: {}",
-                sessions_list(&accepted(ack.result)?)
+                sessions_list(&revoked)
             );
+        }
+        Command::RoleShow { role } => {
+            let text = remote.role_text(parse_role(role)?).await?;
+            std::io::stdout().write_all(&text)?;
+        }
+        Command::RoleCheck { role, file } => {
+            let template = read_template(&file)?;
+            let found = remote
+                .check_role(parse_role(role)?, template.clone())
+                .await?;
+            let text = String::from_utf8_lossy(&template);
+            let name = file.display().to_string();
+            let errors = lsp::report(&name, &text, &found.items);
+            ensure!(errors == 0, "{name} has {errors} error(s)");
+            println!("{name} is fine");
         }
         Command::Token {
             account,
@@ -402,20 +378,15 @@ async fn execute(
             deliver: Some(kind),
             ashd: _,
         } => {
-            let request = api::Request::Token(token::Request::Deliver(token::Deliver {
-                correlation_id,
-                account_id: AccountId::from(parse_id(&account)?),
-                role: parse_role(role)?,
-                ttl: Ttl::from(ttl),
-                additional_device,
-                kind,
-            }));
-            let api::Response::Token(token::Response::DeliverAck(ack)) =
-                authd.call(request).await?
-            else {
-                return Err(authd::unexpected());
-            };
-            accepted(ack.result)?;
+            remote
+                .deliver_token(
+                    account_id(&account)?,
+                    parse_role(role)?,
+                    Ttl::from(ttl),
+                    additional_device,
+                    kind,
+                )
+                .await?;
             // On stdout like the invite would be, the secret is not in it.
             println!(
                 "invite sent through {kind}, it works once and for {} minutes",
@@ -430,19 +401,15 @@ async fn execute(
             deliver: None,
             ashd,
         } => {
-            let request = api::Request::Token(token::Request::Generate(token::Generate {
-                correlation_id,
-                account_id: AccountId::from(parse_id(&account)?),
-                role: parse_role(role)?,
-                ttl: Ttl::from(ttl),
-                additional_device,
-            }));
-            let api::Response::Token(token::Response::GenerateAck(ack)) =
-                authd.call(request).await?
-            else {
-                return Err(authd::unexpected());
-            };
-            print_invite(profile, info, ashd, accepted(ack.result)?)?;
+            let token = remote
+                .token(
+                    account_id(&account)?,
+                    parse_role(role)?,
+                    Ttl::from(ttl),
+                    additional_device,
+                )
+                .await?;
+            print_invite(&remote.profile, &remote.info, ashd, token)?;
         }
         Command::Invite {
             handle,
@@ -450,17 +417,7 @@ async fn execute(
             ashd: _,
         } => {
             let kind = provider.kind();
-            let request = api::Request::Admin(admin::Request::Deliver(admin::Deliver {
-                correlation_id,
-                handle,
-                provider,
-            }));
-            let api::Response::Admin(admin::Response::DeliverAck(ack)) =
-                authd.call(request).await?
-            else {
-                return Err(authd::unexpected());
-            };
-            accepted(ack.result)?;
+            remote.deliver_invite(handle, provider).await?;
             // On stdout like the invite would be, the secret is not in it.
             println!(
                 "invite sent through {kind}, it works once and for {} minutes",
@@ -472,38 +429,12 @@ async fn execute(
             ashd,
             deliver: None,
         } => {
-            let request = api::Request::Admin(admin::Request::Invite(admin::Invite {
-                correlation_id,
-                handle,
-            }));
-            let api::Response::Admin(admin::Response::InviteAck(ack)) = authd.call(request).await?
-            else {
-                return Err(authd::unexpected());
-            };
-            print_invite(profile, info, ashd, accepted(ack.result)?)?;
+            let token = remote.invite(handle).await?;
+            print_invite(&remote.profile, &remote.info, ashd, token)?;
         }
         Command::Tokens => {
-            let mut tokens = vec![];
-            let mut after = None;
-            loop {
-                let request = api::Request::Token(token::Request::List(token::List {
-                    correlation_id: CorrelationId::generate(),
-                    after,
-                }));
-                let api::Response::Token(token::Response::ListAck(ack)) =
-                    authd.call(request).await?
-                else {
-                    return Err(authd::unexpected());
-                };
-                let page = accepted(ack.result)?;
-                tokens.extend(page.tokens);
-                match page.next {
-                    Some(next) => after = Some(next),
-                    None => break,
-                }
-            }
             println!("{:<16} {:<80} {:<24} EXPIRES", "ID", "FOR", "");
-            for t in &tokens {
+            for t in &remote.tokens().await? {
                 let (target, extra) = match &t.target {
                     token::Target::Account { account_id, role } => {
                         (format!("{account_id} as {role}"), t.additional_device)
@@ -522,95 +453,25 @@ async fn execute(
         }
         Command::TokenRevoke { id } => {
             let id = id.parse::<token::TokenId>()?;
-            let request =
-                api::Request::Token(token::Request::Revoke(token::Revoke { correlation_id, id }));
-            let api::Response::Token(token::Response::RevokeAck(ack)) = authd.call(request).await?
-            else {
-                return Err(authd::unexpected());
-            };
-            accepted(ack.result)?;
+            remote.revoke_token(id).await?;
             println!("token {id} revoked");
         }
         Command::Roles => {
-            let request = api::Request::Role(role::Request::List(role::List { correlation_id }));
-            let api::Response::Role(role::Response::ListAck(ack)) = authd.call(request).await?
-            else {
-                return Err(authd::unexpected());
-            };
-            for role in accepted(ack.result)?.roles {
+            for role in remote.roles().await? {
                 println!("{role}");
             }
         }
-        Command::Accounts => {
-            let mut accounts = vec![];
-            let mut after = None;
-            loop {
-                let request = api::Request::Account(account::Request::List(account::List {
-                    correlation_id: CorrelationId::generate(),
-                    after,
-                }));
-                let api::Response::Account(account::Response::ListAck(ack)) =
-                    authd.call(request).await?
-                else {
-                    return Err(authd::unexpected());
-                };
-                let page = accepted(ack.result)?;
-                accounts.extend(page.accounts);
-                match page.next {
-                    Some(next) => after = Some(next),
-                    None => break,
-                }
-            }
-            print!("{}", accounts_table(&accounts));
-        }
-        Command::Admins => {
-            let request = api::Request::Admin(admin::Request::List(admin::List { correlation_id }));
-            let api::Response::Admin(admin::Response::ListAck(ack)) = authd.call(request).await?
-            else {
-                return Err(authd::unexpected());
-            };
-            print!("{}", admins_table(&accepted(ack.result)?));
-        }
+        Command::Accounts => print!("{}", accounts_table(&remote.accounts().await?)),
+        Command::Admins => print!("{}", admins_table(&remote.admins().await?)),
         Command::AdminRevoke { id } => {
-            let request = api::Request::Admin(admin::Request::Revoke(admin::Revoke {
-                correlation_id,
-                id: AdminId::from(parse_id(&id)?),
-            }));
-            let api::Response::Admin(admin::Response::RevokeAck(ack)) = authd.call(request).await?
-            else {
-                return Err(authd::unexpected());
-            };
-            accepted(ack.result)?;
+            remote.revoke_admin(AdminId::from(parse_id(&id)?)).await?;
             println!("admin revoked");
         }
         Command::Sessions { account, role } => {
-            let account_id = account
-                .map(|a| Ok::<_, anyhow::Error>(AccountId::from(parse_id(&a)?)))
-                .transpose()?;
+            let account = account.as_deref().map(account_id).transpose()?;
             let role = role.map(parse_role).transpose()?;
-            let mut sessions = vec![];
-            let mut after = None;
-            loop {
-                let request = api::Request::Session(session::Request::List(session::List {
-                    correlation_id: CorrelationId::generate(),
-                    account_id,
-                    role: role.clone(),
-                    after,
-                }));
-                let api::Response::Session(session::Response::ListAck(ack)) =
-                    authd.call(request).await?
-                else {
-                    return Err(authd::unexpected());
-                };
-                let page = accepted(ack.result)?;
-                sessions.extend(page.sessions);
-                match page.next {
-                    Some(next) => after = Some(next),
-                    None => break,
-                }
-            }
             println!("{:<40} {:<40} {:<24} EXPIRES", "SESSION", "ACCOUNT", "ROLE");
-            for s in &sessions {
+            for s in &remote.sessions(account, role).await? {
                 println!(
                     "{:<40} {:<40} {:<24} {}",
                     s.id,
@@ -621,23 +482,16 @@ async fn execute(
             }
         }
         Command::SessionRevoke { id } => {
-            let request = api::Request::Session(session::Request::Revoke(session::Revoke {
-                correlation_id,
-                session_id: session::SessionId::from(parse_id(&id)?),
-            }));
-            let api::Response::Session(session::Response::RevokeAck(ack)) =
-                authd.call(request).await?
-            else {
-                return Err(authd::unexpected());
-            };
-            accepted(ack.result)?;
+            remote
+                .revoke_session(session::SessionId::from(parse_id(&id)?))
+                .await?;
             println!("session revoked");
         }
     }
     Ok(())
 }
 
-fn accounts_table(accounts: &[account::Summary]) -> String {
+pub(crate) fn accounts_table(accounts: &[account::Summary]) -> String {
     fn list<T: ToString>(items: &[T]) -> String {
         match items {
             [] => "-".to_owned(),
@@ -690,7 +544,7 @@ fn print_invite(
     Ok(())
 }
 
-fn make_invite(
+pub(crate) fn make_invite(
     profile: &Profile,
     info: &Info,
     ashd: Option<String>,

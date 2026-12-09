@@ -10,6 +10,7 @@ api = { path = "../api", features = ["invite", "x509"] }
 anyhow = { workspace = true }
 broto = { workspace = true }
 clap = { workspace = true }
+httparse = "1"
 env_logger = { workspace = true }
 futures-util = { workspace = true }
 log = { workspace = true }

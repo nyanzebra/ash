@@ -206,10 +206,10 @@ fn span_of(table: &DeTable<'_>, path: &[&str]) -> Option<Range<usize>> {
 /// The `index`-th item of the list at `path`, else the list, else its key.
 fn item_or_key(table: &DeTable<'_>, path: &[&str], index: Option<usize>) -> Option<Range<usize>> {
     let (key, value) = lookup(table, path)?;
-    if let (Some(n), DeValue::Array(items)) = (index, value.get_ref()) {
-        if let Some(item) = items.get(n) {
-            return Some(item.span());
-        }
+    if let (Some(n), DeValue::Array(items)) = (index, value.get_ref())
+        && let Some(item) = items.get(n)
+    {
+        return Some(item.span());
     }
     Some(match value.get_ref() {
         DeValue::Table(_) => key.span(),
@@ -344,6 +344,78 @@ mod tests {
         }
     }
 
+    mod the_editor_schema {
+        use api::role::schema;
+
+        use super::*;
+
+        fn visit(path: &str, value: &toml::Value, seen: &mut Vec<String>) {
+            seen.push(path.to_owned());
+            let leaf = schema::find(path).is_some_and(|key| !key.table);
+            if let (false, toml::Value::Table(table)) = (leaf, value) {
+                for (name, value) in table {
+                    let inner = if path.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{path}.{name}")
+                    };
+                    visit(&inner, value, seen);
+                }
+            }
+        }
+
+        /// `GOOD` with `key` set to its example.
+        fn with(key: &schema::Key) -> String {
+            let mut doc: toml::Table = GOOD.parse().unwrap();
+            let value: toml::Value = if key.table {
+                toml::Value::Table(Default::default())
+            } else {
+                format!("v = {}", key.example)
+                    .parse::<toml::Table>()
+                    .unwrap_or_else(|e| panic!("{}: {e}", key.path))
+                    .remove("v")
+                    .unwrap()
+            };
+            let mut names: Vec<_> = key.path.split('.').collect();
+            let last = names.pop().unwrap();
+            let mut at = &mut doc;
+            for name in names {
+                at = at
+                    .entry(name)
+                    .or_insert_with(|| toml::Value::Table(Default::default()))
+                    .as_table_mut()
+                    .unwrap();
+            }
+            at.entry(last).or_insert(value);
+            toml::to_string(&doc).unwrap()
+        }
+
+        #[test]
+        fn everything_it_offers_is_read_by_the_server() {
+            for key in schema::KEYS {
+                let text = with(key);
+                let read = rolefile::read(&text).unwrap_or_else(|e| panic!("{}: {e}", key.path));
+                assert!(read.ignored.is_empty(), "{}: {:?}", key.path, read.ignored);
+            }
+        }
+
+        #[test]
+        fn everything_the_templates_use_is_in_it() {
+            let mut seen = vec![];
+            let sources = crate::rolefile::template_sources();
+            for (name, text) in &sources {
+                let table: toml::Table = text.parse().unwrap_or_else(|e| panic!("{name}: {e}"));
+                visit("", &toml::Value::Table(table), &mut seen);
+            }
+            for path in seen.iter().filter(|path| !path.is_empty()) {
+                assert!(
+                    schema::find(path).is_some(),
+                    "`{path}` is not in the schema"
+                );
+            }
+        }
+    }
+
     mod points_at_the_text {
         use super::*;
 
@@ -355,6 +427,22 @@ mod tests {
             let text = "role = \"ro\"\n[acl\nrules = []\n";
             let d = &diagnose(text, &ro()).items[0];
             assert!(d.start as usize >= "role = \"ro\"\n".len(), "{d:?}");
+        }
+
+        #[test]
+        fn a_misspelt_table_is_named_where_it_is_written() {
+            // `[cgroup.pid]` for `[cgroup.pids]` once left a role without a
+            // process limit, silently: the e2e suite sends this text
+            let text = "role = \"ro\"\n\n[acl]\nrules = []\n\n[cgroup.pid]\nmax = 10\n\n[ebpf.network]\ndenied_addresses = []\n";
+            let found = diagnose(text, &ro());
+            let error = found
+                .items
+                .iter()
+                .find(|d| d.severity == Severity::Error)
+                .expect("an error");
+            assert!(error.message.contains("cgroup.pid"), "{error:?}");
+            let line = text[..error.start as usize].matches('\n').count();
+            assert!((5..=6).contains(&line), "line {line}: {error:?}");
         }
 
         #[test]

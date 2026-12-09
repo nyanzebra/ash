@@ -126,7 +126,7 @@ pub(crate) enum Error {
 /// Why `ash-priv` could not take a removal into effect.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PrivError {
-    #[error(transparent)]
+    #[error("cannot talk to ash-priv: {0}")]
     Ipc(#[from] ipc::Error),
 
     #[error("ash-priv refused: {0}")]

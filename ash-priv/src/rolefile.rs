@@ -648,8 +648,7 @@ mod unknown_key_tests {
 
     fn refused(text: &str) -> String {
         parse(text, &Role::from("ro"), Path::new("ro.toml"))
-            .err()
-            .expect("refused")
+            .expect_err("refused")
             .to_string()
     }
 

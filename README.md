@@ -47,11 +47,15 @@ ash admin sessions [--account <id>] [--role <role>]   # issued certificates
 ash admin token --account <id> --role read-only --ashd shell.example.com:2222 > invite.txt
 # ...or have it delivered, so the token never passes through you (see below):
 ash admin token --account <id> --role read-only --deliver ntfy
+ash admin role-show --role read-only             # the definition the server has
+ash admin role-check --role read-only --file read-only.toml   # what the server would say, changing nothing
 
 # On bob's machine (the invite is a secret and single use, 10 minutes):
 ash enrol --invite-file invite.txt
 ash connect --role read-only
 ```
+
+**From a browser, or an editor.** `ash admin web` opens a page for every task above, on `127.0.0.1` of the machine you run it on, with your admin certificate (nothing new reaches the server, and no server holds an admin key for it). It prints an address with a secret after the `#`; the page needs it for every call, and `Host` and `Origin` must be the page's own, so another page in your browser cannot use it. Role definitions open in an editor (Monaco, served from the binary: nothing is loaded from the internet) that shows what the server would say about the file as you type, with completion and hover for every key. An invite you ask for is shown once, in the page, and is not kept or logged. The same checks are available to any editor: `ash admin lsp` is a language server on stdin and stdout (name the file `<role>.toml`), and the judgement is always `ash-priv`'s own, the code that reads the file when a session opens. Point an editor that can run a language server command at `ash admin lsp` for the TOML files of your roles (not tried with a particular editor yet, only with the protocol and the page).
 
 **Delivering invites.** `ash-notify install` creates a unit that sends invites for `authd`, which never goes online itself. Enable the providers you want in `/etc/ash-notify/config.toml` (a provider with no table is refused, so an admin sets up only what is needed):
 
