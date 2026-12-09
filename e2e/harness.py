@@ -58,6 +58,26 @@ SLACK_TOKEN = "xoxb-e2e-slack-secret-4a9c"
 DISCORD_TOKEN = "e2e-discord-secret-7b1d"
 
 
+def landlock_available() -> bool:
+    """Whether the kernel has Landlock ABI 3 or newer, as the kernel says."""
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    return libc.syscall(444, None, 0, 1) >= 3  # landlock_create_ruleset(VERSION)
+
+
+def without_landlock(text: str) -> str:
+    """The role with its Landlock layer opted out, for a kernel that has none.
+    Its `[sandbox.landlock]` table, if it has one, is kept (TOML allows a table
+    once) and gets the opt-out; the paths in it are then unused."""
+    header = "[sandbox.landlock]"
+    if header + "\nenabled = false" in text:
+        return text  # a role that opts out by itself needs nothing
+    if header in text:
+        return text.replace(header, header + "\nenabled = false", 1)
+    return text.rstrip("\n") + "\n\n" + header + "\nenabled = false\n"
+
+
 def find_bin(name: str) -> str:
     if (d := os.environ.get("ASH_BIN_DIR")) and (Path(d) / name).exists():
         return str(Path(d) / name)
@@ -727,6 +747,16 @@ class Stack:
             self.spawn("authd", self.authd("start"), user="ash-auth")
             wait_for(lambda: tcp_open(self.authd_port), 30, "authd to listen")
             priv = [find_bin("ash-priv"), "start"]
+            if not landlock_available():
+                # Docker Desktop's VM kernel has none. ash-priv still refuses
+                # every role that has Landlock on: the roles below opt out.
+                print(
+                    "!! this kernel has no Landlock: ash-priv is started with "
+                    "--allow-missing-landlock and the roles opt out of it, so the "
+                    "Landlock tests are skipped",
+                    flush=True,
+                )
+                priv.append("--allow-missing-landlock")
             if os.environ.get("E2E_STRACE"):
                 # Debugging aid: the failed syscalls of ash-priv, with paths.
                 # Stopping the daemon kills it (strace is the process that
@@ -983,6 +1013,8 @@ level = "info"
 
     @staticmethod
     def install_role(text: str, name: str) -> None:
+        if not landlock_available():
+            text = without_landlock(text)
         path = Path("/etc/ash/roles") / f"{name}.toml"
         path.write_text(text)
         shutil.chown(path, "root", "root")

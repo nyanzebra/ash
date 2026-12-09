@@ -22,8 +22,14 @@ pub struct Host {
 impl Host {
     /// What is missing, as an operator reads it. Empty when all is there.
     pub fn missing(&self) -> Vec<String> {
+        self.missing_except(false)
+    }
+
+    /// The same, with Landlock not counted if the operator said it may be
+    /// missing (`--allow-missing-landlock`).
+    fn missing_except(&self, landlock_may_be_missing: bool) -> Vec<String> {
         let mut missing = vec![];
-        if self.landlock_abi < landlock::MIN_ABI_NUMBER {
+        if !landlock_may_be_missing && self.landlock_abi < landlock::MIN_ABI_NUMBER {
             missing.push(format!(
                 "Landlock ABI {} or newer (kernel 6.2+, built in and listed in `lsm=`), this host has {}",
                 landlock::MIN_ABI_NUMBER,
@@ -65,7 +71,16 @@ pub fn host() -> Host {
 
 /// Refuses a host that lacks a baseline layer.
 pub fn require(host: &Host) -> Result<()> {
-    let missing = host.missing();
+    require_except(host, false)
+}
+
+/// Like [`require`], for an operator who has said Landlock may be missing. That
+/// is **not** a degraded mode: a session of a role that has Landlock on still
+/// fails (the helper demands the ABI and refuses the session), only a role that
+/// opted out of it runs. The only layer that can be waived, because it is the
+/// one some kernels (a VM's, a container host's) are built without.
+pub fn require_except(host: &Host, landlock_may_be_missing: bool) -> Result<()> {
+    let missing = host.missing_except(landlock_may_be_missing);
     if missing.is_empty() {
         return Ok(());
     }
@@ -167,6 +182,29 @@ mod tests {
                 error.contains(word) && error.contains("cannot sandbox"),
                 "{error}"
             );
+        }
+    }
+
+    #[test]
+    fn landlock_alone_can_be_waived_and_nothing_else() {
+        let none = Host {
+            landlock_abi: 0,
+            seccomp: true,
+            namespaces: true,
+        };
+        assert!(require(&none).is_err());
+        require_except(&none, true).unwrap();
+        for host in [
+            Host {
+                seccomp: false,
+                ..none.clone()
+            },
+            Host {
+                namespaces: false,
+                ..none.clone()
+            },
+        ] {
+            assert!(require_except(&host, true).is_err(), "{host:?}");
         }
     }
 

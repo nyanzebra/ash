@@ -19,6 +19,7 @@ use tokio::net::UnixListener;
 const AUDIT_KEY: &str = "/etc/credstore/ash-priv.audit-key";
 
 #[derive(Debug, clap::Parser)]
+#[allow(clippy::large_enum_variant)] // parsed once, at start
 #[command(version, about = "ASH privileged helper: users, cgroups, filters and shells", long_about = None)]
 enum Args {
     Install,
@@ -54,6 +55,12 @@ enum Args {
         /// How many rotated audit files to keep (0 = all).
         #[arg(long, default_value_t = 50)]
         audit_keep: usize,
+        /// Start on a kernel without Landlock (a VM's or a container host's is
+        /// often built without it). Not a degraded mode: a session of a role
+        /// that has Landlock on is refused, only roles that opted out of it
+        /// (`[sandbox.landlock] enabled = false`) get shells. Logged and audited.
+        #[arg(long)]
+        allow_missing_landlock: bool,
     },
 }
 
@@ -103,6 +110,7 @@ async fn run() -> anyhow::Result<()> {
             audit_log,
             audit_max_bytes,
             audit_keep,
+            allow_missing_landlock,
         } => {
             // Refuses to start over audit files that hold no valid chained entry.
             // From here on everything that uses `log` goes through the same logger.
@@ -123,7 +131,14 @@ async fn run() -> anyhow::Result<()> {
             // cannot give them is not a host to run shells on. No degraded mode.
             let host = sandbox::probe::host();
             log::info!("host: {}", host.describe());
-            if let Err(err) = sandbox::probe::require(&host) {
+            if allow_missing_landlock
+                && host.landlock_abi < ash_priv::sandbox::landlock::MIN_ABI_NUMBER
+            {
+                log::warn!(
+                    "--allow-missing-landlock: this host has no Landlock, only roles that opt out of it get shells"
+                );
+            }
+            if let Err(err) = sandbox::probe::require_except(&host, allow_missing_landlock) {
                 // On record, so that "ash-priv does not start" has a reason.
                 let _ = audit_log::audit!(
                     AdminAction,
@@ -143,7 +158,10 @@ async fn run() -> anyhow::Result<()> {
                 principal = "ash-priv",
                 method = "ash-priv.start";
                 version = env!("CARGO_PKG_VERSION"),
-                host = host.describe()
+                host = host.describe(),
+                landlock_waived = (allow_missing_landlock
+                    && host.landlock_abi < ash_priv::sandbox::landlock::MIN_ABI_NUMBER)
+                    .to_string()
             )?;
             let server = Server::new(
                 Config {

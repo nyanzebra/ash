@@ -94,6 +94,14 @@ def host_landlock_abi() -> int:
     return max(abi, 0)
 
 
+def sandbox_pattern() -> str:
+    """What a session's `sandbox` audit field looks like on this host: without
+    Landlock the stack waives it and the roles opt out (`landlock:off`)."""
+    if host_landlock_abi() >= 3:
+        return r'"sandbox":"landlock:abi\d+,seccomp,mntns,pidns"'
+    return r'"sandbox":"seccomp,mntns,pidns,landlock:off"'
+
+
 def can_unshare(flag: int) -> bool:
     import ctypes
 
@@ -131,6 +139,9 @@ class HardeningTests(Base):
         log = self.s.priv_audit.read_text()
         self.assertIn("ash-priv.start", log)
         self.assertIn("landlock abi", log)
+        if host_landlock_abi() < 3:
+            # the stack waived it, and says so on the record
+            self.assertIn('"landlock_waived":"true"', log)
 
     # -- seccomp
     def test_01_the_filter_is_in_the_shell_and_the_privileges_are_gone(self):
@@ -260,7 +271,7 @@ class HardeningTests(Base):
         new = "\n".join(audit_lines(self.s.priv_audit)[before:])
         opened = [l for l in new.splitlines() if "session.open" in l and '"success"' in l]
         self.assertTrue(opened, new)
-        self.assertRegex(opened[-1], r'"sandbox":"landlock:abi\d+,seccomp,mntns,pidns"')
+        self.assertRegex(opened[-1], sandbox_pattern())
 
     # -- the schema
     def test_40_a_role_file_with_a_typo_in_the_sandbox_gets_no_shell_and_no_user(self):
