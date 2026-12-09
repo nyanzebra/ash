@@ -57,6 +57,16 @@ impl<'de> Deserialize<'de> for Size {
     }
 }
 
+/// What is wrong in a `[sandbox]` table, and where.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Problem {
+    /// The key it is about, from the top of the file: `sandbox.landlock.read`.
+    pub key: String,
+    /// Which item, when the key is a list.
+    pub index: Option<usize>,
+    pub message: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct SandboxConfig {
@@ -156,19 +166,37 @@ impl SandboxConfig {
     /// Everything that can be checked without touching the host. A role that
     /// does not pass is refused when it is defined, not when somebody connects.
     pub fn validate(&self) -> Result<()> {
-        let bad = |reason: String| Err(Error::Sandbox(reason));
+        match self.problems().into_iter().next() {
+            Some(problem) => Err(Error::Sandbox(problem.message)),
+            None => Ok(()),
+        }
+    }
+
+    /// Every problem [`validate`](Self::validate) would refuse for, each with
+    /// where in the file it is: the key (`sandbox.landlock.read`) and, for a
+    /// list, which item. An editor shows them all at once.
+    pub fn problems(&self) -> Vec<Problem> {
+        let mut found = vec![];
+        let mut add = |key: &str, index: Option<usize>, message: String| {
+            found.push(Problem {
+                key: key.to_owned(),
+                index,
+                message,
+            });
+        };
 
         for (list, paths) in [
             ("landlock.read", &self.landlock.read),
             ("landlock.write", &self.landlock.write),
             ("landlock.exec", &self.landlock.exec),
         ] {
+            let key = format!("sandbox.{list}");
             if paths.len() > MAX_PATHS {
-                return bad(format!("{list}: more than {MAX_PATHS} paths"));
+                add(&key, None, format!("{list}: more than {MAX_PATHS} paths"));
             }
-            for path in paths {
+            for (n, path) in paths.iter().enumerate() {
                 if let Err(reason) = check_path(path) {
-                    return bad(format!("{list}: {reason}"));
+                    add(&key, Some(n), format!("{list}: {reason}"));
                 }
             }
         }
@@ -178,36 +206,57 @@ impl SandboxConfig {
             ("seccomp.allow", &self.seccomp.allow),
         ] {
             if names.len() > MAX_NAMES {
-                return bad(format!("{list}: more than {MAX_NAMES} names"));
+                add(
+                    &format!("sandbox.{list}"),
+                    None,
+                    format!("{list}: more than {MAX_NAMES} names"),
+                );
             }
         }
-        for name in &self.seccomp.deny {
+        for (n, name) in self.seccomp.deny.iter().enumerate() {
             if seccomp::lookup(name).is_none() {
-                return bad(format!("seccomp.deny: unknown syscall `{name}`"));
-            }
-            if self.seccomp.allow.contains(name) {
-                return bad(format!("seccomp: `{name}` is both denied and allowed"));
+                add(
+                    "sandbox.seccomp.deny",
+                    Some(n),
+                    format!("seccomp.deny: unknown syscall `{name}`"),
+                );
+            } else if self.seccomp.allow.contains(name) {
+                add(
+                    "sandbox.seccomp.deny",
+                    Some(n),
+                    format!("seccomp: `{name}` is both denied and allowed"),
+                );
             }
         }
-        for name in &self.seccomp.allow {
+        for (n, name) in self.seccomp.allow.iter().enumerate() {
             if !seccomp::in_baseline(name) {
-                return bad(format!(
-                    "seccomp.allow: `{name}` is not in the baseline, there is nothing to allow"
-                ));
+                add(
+                    "sandbox.seccomp.allow",
+                    Some(n),
+                    format!(
+                        "seccomp.allow: `{name}` is not in the baseline, there is nothing to allow"
+                    ),
+                );
             }
         }
 
         if self.isolation.pid_namespace && !self.isolation.mount_namespace {
-            return bad(
+            add(
+                "sandbox.isolation.pid_namespace",
+                None,
                 "isolation: a PID namespace needs the mount namespace (its /proc is a mount)"
                     .to_owned(),
             );
         }
         let tmp = self.isolation.tmp_size.bytes();
         if !(1_000_000..=1_000_000_000_000).contains(&tmp) {
-            return bad("isolation.tmp_size: between 1M and 1T".to_owned());
+            add(
+                "sandbox.isolation.tmp_size",
+                None,
+                "isolation.tmp_size: between 1M and 1T".to_owned(),
+            );
         }
-        Ok(())
+        found
     }
 
     /// The opt-outs and relaxations, as they go in the audit record: what this
@@ -297,6 +346,47 @@ mod tests {
             assert!(config.landlock.enabled);
             assert_eq!(config.landlock.read, [PathBuf::from("/srv/data")]);
             assert!(config.seccomp.enabled);
+        }
+    }
+
+    mod problems {
+        use super::*;
+
+        fn problems(text: &str) -> Vec<Problem> {
+            toml::from_str::<SandboxConfig>(text).unwrap().problems()
+        }
+
+        #[test]
+        fn all_of_them_are_found_not_just_the_first() {
+            let found = problems(
+                "[landlock]\nread = [\"/ok\", \"rel\", \"/a/../b\"]\n[seccomp]\ndeny = [\"mounnt\"]\nallow = [\"read\"]\n",
+            );
+            let at: Vec<_> = found.iter().map(|p| (p.key.as_str(), p.index)).collect();
+            assert_eq!(
+                at,
+                [
+                    ("sandbox.landlock.read", Some(1)),
+                    ("sandbox.landlock.read", Some(2)),
+                    ("sandbox.seccomp.deny", Some(0)),
+                    ("sandbox.seccomp.allow", Some(0)),
+                ]
+            );
+        }
+
+        #[test]
+        fn validate_is_the_first_of_them_with_the_same_words() {
+            let text = "[landlock]\nwrite = [\"/srv/../x\"]\n";
+            let config: SandboxConfig = toml::from_str(text).unwrap();
+            let first = config.problems().remove(0).message;
+            assert_eq!(
+                config.validate().unwrap_err().to_string(),
+                format!("sandbox: {first}")
+            );
+        }
+
+        #[test]
+        fn a_clean_table_has_none() {
+            assert!(problems("[landlock]\nread = [\"/srv/data\"]\n").is_empty());
         }
     }
 

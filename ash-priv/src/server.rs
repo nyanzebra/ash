@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, os::fd::AsFd as _, path::PathBuf, sync::Arc, ti
 use access_control::{Permission, config::Rule, set_perms};
 use api::{
     AccountId, Role,
-    privileged::{AccountRole, DefineRole, Open, Request, Response, UnixUser},
+    privileged::{AccountRole, DefineRole, Open, Request, Response, RoleText, UnixUser},
     session::SessionId,
     term::Size,
 };
@@ -13,7 +13,7 @@ use log::{error, info, warn};
 use tokio::{net::UnixListener, sync::Mutex};
 
 use crate::{
-    Error, Result,
+    Error, Result, diagnose,
     filters::Filters,
     removal, rolefile,
     sandbox::{self, Layers, probe::Host, quota},
@@ -212,6 +212,10 @@ impl Server {
             (Request::DefineRole(define), Peer::Authd(_)) => {
                 self.define_role(&mut channel, define).await
             }
+            (Request::ReadRole(role), Peer::Authd(_)) => self.read_role(&mut channel, role).await,
+            (Request::CheckRole(check), Peer::Authd(_)) => {
+                Self::check_role(&mut channel, check).await
+            }
             _ => Err(Error::NotAllowed(peer)),
         };
         if let Err(err) = result {
@@ -349,6 +353,34 @@ impl Server {
                 Err(err)
             }
         }
+    }
+
+    /// Hands back the definition of a role, if its file is a trusted one.
+    /// Changes nothing, so there is nothing to put on record here.
+    async fn read_role(&self, channel: &mut Channel, role: Role) -> Result<()> {
+        let (dir, owner) = (self.config.roles_dir.clone(), self.config.role_owner_uid);
+        let template =
+            tokio::task::spawn_blocking(move || rolefile::read_text(&dir, &role, owner)).await??;
+        let _ = channel
+            .send(&Response::RoleText(RoleText { template }), None)
+            .await;
+        Ok(())
+    }
+
+    /// Says what is wrong with a definition, without storing it. This is the
+    /// same judgement `define_role` would pass, so an editor can show it live.
+    async fn check_role(channel: &mut Channel, check: DefineRole) -> Result<()> {
+        let DefineRole { role, template } = check;
+        if !role.is_valid() {
+            return Err(Error::InvalidRole(role));
+        }
+        let items = tokio::task::spawn_blocking(move || match std::str::from_utf8(&template) {
+            Ok(text) => Ok(diagnose::diagnose(text, &role)),
+            Err(_) => Err(Error::RoleNotUtf8),
+        })
+        .await??;
+        let _ = channel.send(&Response::Checked(items), None).await;
+        Ok(())
     }
 
     /// Deletes the users whose retention has run out, once an hour.

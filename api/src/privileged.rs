@@ -35,6 +35,12 @@ pub enum Request {
     /// a file when a session opens, and replaces the file only if it holds.
     #[tag(5)]
     DefineRole(DefineRole),
+    /// From `authd`: the definition of a role, as it is on disk.
+    #[tag(6)]
+    ReadRole(Role),
+    /// From `authd`: check a definition as `DefineRole` would, write nothing.
+    #[tag(7)]
+    CheckRole(DefineRole),
 }
 
 /// A role and its definition.
@@ -81,6 +87,20 @@ pub enum Response {
     /// Answer to [`Request::DefineRole`]: the file is in place.
     #[tag(5)]
     Defined,
+    /// Answer to [`Request::ReadRole`].
+    #[tag(6)]
+    RoleText(RoleText),
+    /// Answer to [`Request::CheckRole`].
+    #[tag(7)]
+    Checked(crate::role::Diagnostics),
+}
+
+/// The text of a role's file.
+#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
+pub struct RoleText {
+    /// At most 32 KiB, checked before anything is allocated.
+    #[bound(32768)]
+    pub template: Vec<u8>,
 }
 
 /// The id of the shell process, as `ash-priv` sees it.

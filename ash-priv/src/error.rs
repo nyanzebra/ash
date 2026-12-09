@@ -33,6 +33,9 @@ pub enum Error {
         source: toml::de::Error,
     },
 
+    #[error("{}: unknown key `{key}`", path.display())]
+    RoleKey { path: PathBuf, key: String },
+
     #[error("{} defines role '{found}'", path.display())]
     RoleMismatch { path: PathBuf, found: String },
 
@@ -129,6 +132,7 @@ impl Error {
             Error::NotAFile(_) | Error::UntrustedRoleFile { .. } => Refusal::UntrustedRoleFile,
             Error::RoleToml { .. }
             | Error::RoleMismatch { .. }
+            | Error::RoleKey { .. }
             | Error::RoleNotUtf8
             | Error::Sandbox(_)
             | Error::ShellNotAbsolute

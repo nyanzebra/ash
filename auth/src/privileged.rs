@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use api::{
     AccountId, Role,
     privileged::{AccountRole, DefineRole, Request, Response, UnixUser},
+    role,
 };
 
 use crate::error::PrivError;
@@ -66,6 +67,38 @@ impl AshPriv {
             (Response::Defined, _) => Ok(()),
             (Response::Refused(refusal), _) => Err(PrivError::Refused(refusal)),
             (other, _) => Err(PrivError::Unexpected(other)),
+        }
+    }
+
+    /// The stored definition of `role`.
+    pub(crate) async fn read_role(&self, role: Role) -> Result<Vec<u8>, PrivError> {
+        match self.ask(Request::ReadRole(role)).await? {
+            Response::RoleText(text) => Ok(text.template),
+            other => Err(PrivError::Unexpected(other)),
+        }
+    }
+
+    /// What is wrong with a definition, without storing it.
+    pub(crate) async fn check_role(
+        &self,
+        role: Role,
+        template: Vec<u8>,
+    ) -> Result<role::Diagnostics, PrivError> {
+        match self
+            .ask(Request::CheckRole(DefineRole { role, template }))
+            .await?
+        {
+            Response::Checked(items) => Ok(items),
+            other => Err(PrivError::Unexpected(other)),
+        }
+    }
+
+    async fn ask(&self, request: Request) -> Result<Response, PrivError> {
+        let mut channel = Calls::connect(&self.socket).await?;
+        channel.send(&request, None).await?;
+        match channel.recv().await? {
+            (Response::Refused(refusal), _) => Err(PrivError::Refused(refusal)),
+            (response, _) => Ok(response),
         }
     }
 

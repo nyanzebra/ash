@@ -178,6 +178,20 @@ fn fail(request: &Request, reason: Reason) -> Response {
                     result,
                 })
             }
+            role::Request::Get(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                role::Response::GetAck(role::GetAck {
+                    correlation_id,
+                    result,
+                })
+            }
+            role::Request::Validate(r) => {
+                let (correlation_id, result) = (r.correlation_id, Err(reason.clone()));
+                role::Response::ValidateAck(role::ValidateAck {
+                    correlation_id,
+                    result,
+                })
+            }
         }),
         Request::Session(request) => Response::Session(match request {
             session::Request::Auth(r) => {
@@ -290,6 +304,8 @@ fn name(request: &Request) -> &'static str {
         Request::Role(role::Request::Add(_)) => "Role.Add",
         Request::Role(role::Request::Remove(_)) => "Role.Remove",
         Request::Role(role::Request::List(_)) => "Role.List",
+        Request::Role(role::Request::Get(_)) => "Role.Get",
+        Request::Role(role::Request::Validate(_)) => "Role.Validate",
         Request::Session(session::Request::Auth(_)) => "Session.Auth",
         Request::Session(session::Request::Get(_)) => "Session.Get",
         Request::Session(session::Request::Revoke(_)) => "Session.Revoke",
@@ -309,7 +325,9 @@ fn is_read_only(request: &Request) -> bool {
     matches!(
         request,
         Request::Account(account::Request::Get(_) | account::Request::List(_))
-            | Request::Role(role::Request::List(_))
+            | Request::Role(
+                role::Request::List(_) | role::Request::Get(_) | role::Request::Validate(_),
+            )
             | Request::Session(session::Request::Get(_) | session::Request::List(_))
             | Request::Token(token::Request::List(_))
             | Request::Admin(admin::Request::List(_))
@@ -351,6 +369,12 @@ fn detail_of(request: &Request, caller: &Caller) -> Vec<(&'static str, String)> 
         Request::Role(role::Request::Add(r)) => pairs.push(("role", r.role.to_string())),
         Request::Role(role::Request::Remove(r)) => pairs.push(("role", r.role.to_string())),
         Request::Role(role::Request::List(_)) => {}
+        // The name and the size, never the text.
+        Request::Role(role::Request::Get(r)) => pairs.push(("role", r.role.to_string())),
+        Request::Role(role::Request::Validate(r)) => {
+            pairs.push(("role", r.role.to_string()));
+            pairs.push(("bytes", r.template.len().to_string()));
+        }
         Request::Session(session::Request::Get(r)) => {
             pairs.push(("account", r.account_id.to_string()))
         }
@@ -379,7 +403,8 @@ fn detail_of(request: &Request, caller: &Caller) -> Vec<(&'static str, String)> 
             pairs.push(("provider", r.kind.to_string()));
         }
         Request::Token(token::Request::List(_)) => {}
-        // The id names the invite, it is not the token (and a key with "token" in it would be redacted).
+        // The id names the invite, it is not the token (and a key with "token"
+        // in it would be redacted).
         Request::Token(token::Request::Revoke(r)) => pairs.push(("invite", r.id.to_string())),
         Request::Admin(admin::Request::Invite(r)) => pairs.push(("handle", r.handle.clone())),
         // Which provider, never where it leads, and never the token.
@@ -453,6 +478,12 @@ fn outcome_of(response: &Response) -> (AuditResult, Vec<(&'static str, String)>)
             role::Response::ListAck(r) => {
                 out(&r.result, |l| vec![("roles", l.roles.len().to_string())])
             }
+            role::Response::GetAck(r) => {
+                out(&r.result, |d| vec![("bytes", d.template.len().to_string())])
+            }
+            role::Response::ValidateAck(r) => {
+                out(&r.result, |d| vec![("problems", d.items.len().to_string())])
+            }
         },
         Response::Session(response) => match response {
             session::Response::AuthAck(r) => out(&r.result, |s| {
@@ -508,7 +539,9 @@ fn kind_of(request: &Request) -> Kind {
             admin::Request::Invite(_) | admin::Request::Deliver(_) | admin::Request::Revoke(_),
         ) => Kind::Admin,
         Request::Account(account::Request::Get(_) | account::Request::List(_))
-        | Request::Role(role::Request::List(_))
+        | Request::Role(
+            role::Request::List(_) | role::Request::Get(_) | role::Request::Validate(_),
+        )
         | Request::Session(session::Request::Get(_) | session::Request::List(_))
         | Request::Token(token::Request::List(_))
         | Request::Admin(admin::Request::List(_)) => Kind::Call,
@@ -744,7 +777,48 @@ async fn define_role(shared: &Shared, add: &role::Add) -> crate::Result<()> {
     }
 }
 
+/// `Role.Get` and `Role.Validate`: the definition lives in a file only
+/// `ash-priv` can read and judge, so it is asked. Nothing is changed.
+async fn read_role(shared: &Shared, request: Request) -> Response {
+    let Some(priv_ash) = shared.priv_ash.as_ref() else {
+        return fail(&request, reason(Error::DefinitionNeedsPriv));
+    };
+    let result = match request {
+        Request::Role(role::Request::Get(get)) => {
+            let work = priv_ash.read_role(get.role);
+            let answer = timeout(PRIV_TIMEOUT, work).await;
+            role::Response::GetAck(role::GetAck {
+                correlation_id: get.correlation_id,
+                result: flatten(answer).map(|template| role::Definition { template }),
+            })
+        }
+        Request::Role(role::Request::Validate(check)) => {
+            let work = priv_ash.check_role(check.role, check.template);
+            let answer = timeout(PRIV_TIMEOUT, work).await;
+            role::Response::ValidateAck(role::ValidateAck {
+                correlation_id: check.correlation_id,
+                result: flatten(answer),
+            })
+        }
+        other => return fail(&other, Reason::new("not a role read".to_owned())),
+    };
+    Response::Role(result)
+}
+
+fn flatten<T>(
+    answer: Result<Result<T, crate::error::PrivError>, tokio::time::error::Elapsed>,
+) -> Result<T, Reason> {
+    match answer {
+        Ok(done) => done.map_err(|err| reason(Error::from(err))),
+        Err(_) => Err(reason(Error::PrivTimeout)),
+    }
+}
+
 async fn execute(shared: &Shared, caller: &Caller, request: Request) -> Response {
+    // Answered by `ash-priv`, so before the store is locked.
+    if let Request::Role(role::Request::Get(_) | role::Request::Validate(_)) = &request {
+        return read_role(shared, request).await;
+    }
     if let Request::Role(role::Request::Add(add)) = &request
         && !add.template.is_empty()
         && let Err(err) = define_role(shared, add).await
@@ -841,6 +915,9 @@ async fn execute(shared: &Shared, caller: &Caller, request: Request) -> Response
                 correlation_id,
                 result: store.remove_role(&role).await.map_err(reason),
             }),
+            role::Request::Get(_) | role::Request::Validate(_) => {
+                unreachable!("answered before the store is locked")
+            }
             role::Request::List(role::List { correlation_id }) => {
                 role::Response::ListAck(role::ListAck {
                     correlation_id,
@@ -916,7 +993,8 @@ async fn execute(shared: &Shared, caller: &Caller, request: Request) -> Response
             }))
         }
         Request::Token(token::Request::Deliver(deliver)) => {
-            // Talking to a provider takes seconds, the store is not held for it.
+            // Talking to a provider takes seconds, the store is not held for
+            // it.
             drop(store);
             Response::Token(token::Response::DeliverAck(
                 deliver_invite(shared, deliver).await,
@@ -1112,7 +1190,8 @@ mod tests {
         AccountId, CorrelationId, PublicKey, Role,
         account::Account,
         privileged::{
-            AccountRole, DefineRole, Request as PrivRequest, Response as PrivResponse, UnixUser,
+            AccountRole, DefineRole, Request as PrivRequest, Response as PrivResponse, RoleText,
+            UnixUser,
         },
     };
     use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
@@ -1262,6 +1341,17 @@ mod tests {
                 };
                 let answer = match &request {
                     PrivRequest::DefineRole(_) => PrivResponse::Defined,
+                    PrivRequest::ReadRole(_) => PrivResponse::RoleText(RoleText {
+                        template: b"role = \"ops\"".to_vec(),
+                    }),
+                    PrivRequest::CheckRole(_) => PrivResponse::Checked(role::Diagnostics {
+                        items: vec![role::Diagnostic {
+                            severity: role::Severity::Error,
+                            start: 0,
+                            end: 4,
+                            message: "no".to_owned(),
+                        }],
+                    }),
                     _ => PrivResponse::Removed {
                         users: vec![UnixUser::from("ash-test")],
                     },
@@ -1330,6 +1420,83 @@ mod tests {
                 ack.result.clone().map_err(|r| r.as_ref().to_owned())
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    mod reading_roles {
+        use super::*;
+
+        fn get() -> Request {
+            Request::Role(role::Request::Get(role::Get {
+                correlation_id: CorrelationId::from(1),
+                role: Role::from("ops"),
+            }))
+        }
+
+        fn validate(template: &[u8]) -> Request {
+            Request::Role(role::Request::Validate(role::Validate {
+                correlation_id: CorrelationId::from(2),
+                role: Role::from("ops"),
+                template: template.to_vec(),
+            }))
+        }
+
+        #[tokio::test]
+        async fn a_definition_is_read_back_and_checked_through_ash_priv() {
+            let (dir, mut shared) = store().await;
+            let socket = dir.path().join("priv.sock");
+            let seen = fake_priv(&socket);
+            Arc::get_mut(&mut shared).unwrap().priv_ash = Some(AshPriv::new(socket));
+
+            match dispatch(&shared, &Caller::Local, get()).await {
+                Response::Role(role::Response::GetAck(ack)) => {
+                    assert_eq!(ack.result.unwrap().template, b"role = \"ops\"");
+                }
+                other => panic!("{other:?}"),
+            }
+            match dispatch(&shared, &Caller::Local, validate(b"x = 1")).await {
+                Response::Role(role::Response::ValidateAck(ack)) => {
+                    assert_eq!(ack.result.unwrap().items.len(), 1);
+                }
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(
+                *seen.lock().unwrap(),
+                [
+                    PrivRequest::ReadRole("ops".into()),
+                    PrivRequest::CheckRole(DefineRole {
+                        role: "ops".into(),
+                        template: b"x = 1".to_vec(),
+                    }),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn without_ash_priv_they_are_refused() {
+            let (_dir, shared) = store().await;
+            let get = dispatch(&shared, &Caller::Local, get()).await;
+            assert!(matches!(
+                get,
+                Response::Role(role::Response::GetAck(role::GetAck { result: Err(_), .. }))
+            ));
+            let check = dispatch(&shared, &Caller::Local, validate(b"")).await;
+            assert!(matches!(
+                check,
+                Response::Role(role::Response::ValidateAck(role::ValidateAck {
+                    result: Err(_),
+                    ..
+                }))
+            ));
+        }
+
+        #[test]
+        fn they_are_reads_and_need_an_admin() {
+            assert!(is_read_only(&get()));
+            assert!(is_read_only(&validate(b"")));
+            let anonymous = Caller::Anonymous { source: None };
+            assert!(!allowed(&anonymous, &get()));
+            assert!(!allowed(&anonymous, &validate(b"")));
         }
     }
 
@@ -2418,7 +2585,8 @@ mod tests {
                 assert_eq!(invite.root_ca, root);
                 assert_eq!(invite.authd, AUTHD);
 
-                // it is an administrator's token, redeemed for the handle it was made for
+                // it is an administrator's token, redeemed for the handle it
+                // was made for
                 let listed = shared.store.lock().await.list_tokens(None).tokens;
                 assert_eq!(
                     listed[0].target,
@@ -2455,7 +2623,8 @@ mod tests {
                         invite(&shared, &Caller::Local, handle, ntfy("carol-topic-1")).await;
                     assert!(result.is_err(), "{handle:?}");
                 }
-                // a provider that arrived over the wire is checked like any other
+                // a provider that arrived over the wire is checked like any
+                // other
                 let bad = Provider::Email {
                     address: "a@b.org\r\nBcc: x@y.org".into(),
                 };
@@ -2613,7 +2782,8 @@ mod tests {
             let (_dir, shared) = store().await;
             let id = add(&shared, vec![]).await;
 
-            // built by hand, not through `Provider::new`, as a hostile peer would
+            // built by hand, not through `Provider::new`, as a hostile peer
+            // would
             let sneaky = Provider::Ntfy {
                 topic: "../secret-topic-x".into(),
             };

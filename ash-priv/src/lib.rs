@@ -7,6 +7,7 @@
 mod error;
 pub use error::{Error, Result};
 
+pub mod diagnose;
 pub mod names;
 pub mod removal;
 pub mod rolefile;

@@ -49,6 +49,18 @@ fn default_shell() -> PathBuf {
 /// The file must be a regular file (not a symlink), owned by `owner_uid`
 /// (root in production) and not writable by group or others.
 pub fn load(dir: &Path, role: &Role, owner_uid: u32) -> Result<RoleConfig> {
+    let (text, path) = trusted_text(dir, role, owner_uid)?;
+    parse(&text, role, &path)
+}
+
+/// The text of the file of `role`, if it is one that would be trusted: the same
+/// checks as [`load`] makes, without the parsing. What an admin is shown is the
+/// policy that applies, never a file somebody else could have written.
+pub fn read_text(dir: &Path, role: &Role, owner_uid: u32) -> Result<Vec<u8>> {
+    trusted_text(dir, role, owner_uid).map(|(text, _)| text.into_bytes())
+}
+
+fn trusted_text(dir: &Path, role: &Role, owner_uid: u32) -> Result<(String, PathBuf)> {
     if !role.is_valid() {
         return Err(Error::InvalidRole(role.clone()));
     }
@@ -66,8 +78,7 @@ pub fn load(dir: &Path, role: &Role, owner_uid: u32) -> Result<RoleConfig> {
             owner: owner_uid,
         });
     }
-    let text = std::fs::read_to_string(&path)?;
-    parse(&text, role, &path)
+    Ok((std::fs::read_to_string(&path)?, path))
 }
 
 /// Writes `template` as the file of `role` in `dir`, once it passes every
@@ -114,12 +125,46 @@ pub fn delete(dir: &Path, role: &Role) -> Result<()> {
     }
 }
 
+/// What a definition has in it that nothing reads: the path of each key, as
+/// `cgroup.pid.max`. A role file is policy, and a typo in it (`[cgroup.pid]`
+/// for `[cgroup.pids]`) must not silently leave a limit out.
+/// `deny_unknown_fields` does that for the types here, and cannot for the ones
+/// in other crates (`cgroups`), so this asks the deserializer what it skipped.
+#[derive(Debug)]
+pub(crate) struct Read {
+    pub(crate) config: RoleConfig,
+    pub(crate) ignored: Vec<String>,
+}
+
+/// A path as a person writes it. `serde_ignored` marks an `Option` on the way
+/// with `?` (`cgroup.pids.?.max`), which is not a key.
+fn plain(path: &serde_ignored::Path<'_>) -> String {
+    path.to_string()
+        .split('.')
+        .filter(|segment| *segment != "?")
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+pub(crate) fn read(text: &str) -> std::result::Result<Read, toml::de::Error> {
+    let mut ignored = vec![];
+    let deserializer = toml::de::Deserializer::parse(text)?;
+    let config = serde_ignored::deserialize(deserializer, |path| ignored.push(plain(&path)))?;
+    Ok(Read { config, ignored })
+}
+
 /// Reads the text of the file at `path` as the definition of `role`.
-fn parse(text: &str, role: &Role, path: &Path) -> Result<RoleConfig> {
-    let config: RoleConfig = toml::from_str(text).map_err(|source| Error::RoleToml {
+pub(crate) fn parse(text: &str, role: &Role, path: &Path) -> Result<RoleConfig> {
+    let Read { config, ignored } = read(text).map_err(|source| Error::RoleToml {
         path: path.to_owned(),
         source,
     })?;
+    if let Some(key) = ignored.first() {
+        return Err(Error::RoleKey {
+            path: path.to_owned(),
+            key: key.clone(),
+        });
+    }
     if config.role != *role {
         return Err(Error::RoleMismatch {
             path: path.to_owned(),
@@ -182,6 +227,22 @@ denied_addresses = []
         assert!(load(dir.path(), &Role::from("ro"), me()).is_err());
         write(dir.path(), "ro.toml", GOOD, 0o644);
         assert!(load(dir.path(), &Role::from("ro"), me() + 1).is_err());
+    }
+
+    #[test]
+    fn read_text_applies_the_same_trust_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "ro.toml", GOOD, 0o644);
+        let role = Role::from("ro");
+        assert_eq!(read_text(dir.path(), &role, me()).unwrap(), GOOD.as_bytes());
+        assert!(read_text(dir.path(), &role, me() + 1).is_err());
+        write(dir.path(), "ro.toml", GOOD, 0o666);
+        assert!(read_text(dir.path(), &role, me()).is_err());
+
+        write(dir.path(), "real.toml", GOOD, 0o644);
+        std::os::unix::fs::symlink(dir.path().join("real.toml"), dir.path().join("ln.toml"))
+            .unwrap();
+        assert!(read_text(dir.path(), &Role::from("ln"), me()).is_err());
     }
 
     #[test]
@@ -340,6 +401,26 @@ mod example_tests {
         assert_eq!(config.acl.rules.len(), 1);
         assert_eq!(config.ebpf.network.denied_addresses.0.len(), 1);
     }
+}
+
+/// The templates, by name, for the tests of other modules.
+#[cfg(test)]
+pub(crate) fn template_sources() -> Vec<(&'static str, &'static str)> {
+    macro_rules! t {
+        ($($name:literal),* $(,)?) => {
+            vec![$(($name, include_str!(concat!("../../templates/roles/", $name, ".toml")))),*]
+        };
+    }
+    t!(
+        "read-only",
+        "developer",
+        "on-call",
+        "auditor",
+        "contractor",
+        "ci-runner",
+        "db-admin",
+        "locked-down",
+    )
 }
 
 /// `templates/roles/*.toml` are what people start from, so they must be roles
@@ -553,5 +634,58 @@ mod template_tests {
             assert_eq!(network.mode, NetworkMode::Whitelist, "{name}");
             assert!(network.allowed_addresses.0.len() >= 2, "{name}");
         }
+    }
+}
+
+/// A role file is policy: a key nothing reads is refused, including inside the
+/// types of other crates that do not deny unknown fields themselves.
+#[cfg(test)]
+mod unknown_key_tests {
+    use super::*;
+
+    const GOOD: &str =
+        "role = \"ro\"\n\n[acl]\nrules = []\n\n[cgroup]\n\n[ebpf.network]\ndenied_addresses = []\n";
+
+    fn refused(text: &str) -> String {
+        parse(text, &Role::from("ro"), Path::new("ro.toml"))
+            .err()
+            .expect("refused")
+            .to_string()
+    }
+
+    #[test]
+    fn a_typo_in_a_cgroup_table_is_refused_not_a_limit_left_out() {
+        // `[cgroup.pid]` for `[cgroup.pids]`: the cgroups crate ignores it
+        let text = GOOD.replace("[cgroup]", "[cgroup.pid]\nmax = 50");
+        let error = refused(&text);
+        assert!(
+            error.contains("unknown key") && error.contains("cgroup.pid"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn so_is_one_deep_inside_it() {
+        let text = GOOD.replace("[cgroup]", "[cgroup.pids]\nmaxx = 50");
+        assert!(refused(&text).contains("cgroup.pids.maxx"));
+    }
+
+    #[test]
+    fn and_in_the_acl_and_network_tables() {
+        assert!(
+            refused(&GOOD.replace("rules = []", "rules = []\nrulez = []")).contains("acl.rulez")
+        );
+        let text = GOOD.replace("denied_addresses = []", "denied_addresses = []\nextra = 1");
+        // this table refuses it by itself, with its own words and place
+        assert!(refused(&text).contains("unknown field `extra`"));
+    }
+
+    #[test]
+    fn what_is_spelled_right_is_still_accepted() {
+        let text = GOOD.replace(
+            "[cgroup]",
+            "[cgroup.pids]\nmax = 50\n\n[cgroup.memory]\nmax = \"256M\"",
+        );
+        assert!(parse(&text, &Role::from("ro"), Path::new("ro.toml")).is_ok());
     }
 }
