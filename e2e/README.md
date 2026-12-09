@@ -4,8 +4,11 @@ Runs the real binaries against each other: `authd`, `ash-priv`, `ashd` and the
 `ash` client, with real TLS, a real pty, real users, cgroups, eBPF and ACLs.
 Standard-library Python only (3.11+).
 
-> **Status:** both modes pass (34 tests, Docker Desktop on aarch64, kernel 7.0). Not covered: the
-> systemd units and `install`/`uninstall`, other kernels, GitHub's runners.
+> **Status:** `full` passes on Docker Desktop (aarch64, kernel 6.18): 62 tests, 48 run and 14 skipped.
+> The skips are what that kernel cannot show: **Landlock** (the VM kernel has none, so `ash-priv` runs
+> with `--allow-missing-landlock` and the roles opt out), **disk quotas** (no ext4 with `usrquota`), and
+> the delivery tests (`ash-notify` runs only in `cli` mode, where they pass). `cli` passes (22 tests).
+> Not covered: the systemd units and `install`/`uninstall`, other kernels, GitHub's runners.
 
 ## Run
 
