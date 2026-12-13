@@ -15,46 +15,9 @@ use std::{
     str::FromStr,
 };
 
-/// One way to reach an account. `Debug` shows the kind and not the value, so a
-/// stray `{:?}` does not put a person's address in a log.
-#[derive(Clone, Eq, Hash, PartialEq, broto::Encode, broto::Decode)]
-pub enum Provider {
-    Email { address: String },
-    Ntfy { topic: String },
-    Slack { user_id: String },
-    Discord { user_id: String },
-}
+pub use crate::generated::provider::*;
 
-/// What a [`Provider`] is, without the person it reaches.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-    strum::Display,
-    strum::EnumIter,
-    strum::EnumString,
-    strum::IntoStaticStr,
-    broto::Encode,
-    broto::Decode,
-)]
-#[strum(
-    serialize_all = "lowercase",
-    parse_err_ty = InvalidProvider,
-    parse_err_fn = unknown_kind
-)]
-pub enum Kind {
-    Email,
-    Ntfy,
-    Slack,
-    Discord,
-}
-
-fn unknown_kind(name: &str) -> InvalidProvider {
+pub(crate) fn unknown_kind(name: &str) -> InvalidProvider {
     InvalidProvider::UnknownKind(name.to_owned())
 }
 

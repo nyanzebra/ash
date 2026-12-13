@@ -10,10 +10,7 @@
 //! The invite is a bearer secret ([`Secret`]), and so is the address it goes
 //! to: neither is ever part of an error.
 
-pub use crate::generated::notify::{Deliver, Enabled, Handlers, Refusal, Request, Response};
-
-/// At most one provider of each kind is enabled.
-pub type Kinds = broto::Bounded<Vec<crate::provider::Kind>, 16>;
+pub use crate::generated::notify::{Deliver, Enabled, Handlers, Kinds, Refusal, Request, Response};
 
 /// The calls are written in `spec/notify.yaml`, and generated from it: what
 /// one asks, what it answers with, and the [`Refusal`] it answers with when it

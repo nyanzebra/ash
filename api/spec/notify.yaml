@@ -16,6 +16,17 @@ protocol:
 
 types:
   definitions:
+    - kind: Alias
+      name:
+        name: Kinds
+      doc: At most one provider of each kind is enabled.
+      type:
+        kind: Vec
+        bound: 16
+        of:
+          name: Kind
+          module: crate::provider
+
     - kind: Enum
       name:
         name: Refusal

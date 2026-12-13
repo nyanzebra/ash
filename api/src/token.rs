@@ -7,26 +7,6 @@ pub const PAGE_SIZE: usize = 100;
 /// What a page may hold when it is decoded, with room above [`PAGE_SIZE`].
 pub(crate) const MAX_PAGE: usize = 128;
 
-/// Names a token without being it: the first 8 bytes of the SHA-256 that
-/// `authd` keeps of the token, as 16 hex digits. Enough to tell tokens apart
-/// and to revoke one, useless for redeeming it.
-#[derive(
-    Copy,
-    Clone,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-    derive_more::Display,
-    derive_more::From,
-    broto::Encode,
-    broto::Decode,
-)]
-#[display("{_0:016x}")]
-pub struct TokenId(u64);
-
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
 #[error("a token id is 16 hex digits")]
 pub struct InvalidTokenId;

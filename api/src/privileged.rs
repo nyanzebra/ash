@@ -10,30 +10,10 @@
 //! environment: `ash-priv` decides all of those itself. The frames and the
 //! descriptor passing are the `ipc` crate's.
 
-use derive_more::{AsRef, Constructor, Display, From, Into};
-
 pub use crate::generated::privileged::*;
 
 /// What `authd` asks: users and role files. Generated from `spec/manage.yaml`.
 pub use crate::generated::manage;
-
-/// The name of a Unix user `ash-priv` manages.
-#[derive(
-    Clone,
-    Debug,
-    Eq,
-    Hash,
-    PartialEq,
-    Display,
-    AsRef,
-    Constructor,
-    From,
-    Into,
-    broto::Encode,
-    broto::Decode,
-)]
-#[from(String, &str)]
-pub struct UnixUser(#[as_ref(str)] String);
 
 #[cfg(test)]
 mod tests {

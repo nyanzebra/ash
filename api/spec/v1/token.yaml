@@ -14,6 +14,31 @@ protocol:
 
 types:
   definitions:
+    - kind: Tuple
+      name:
+        name: TokenId
+      derive:
+        - Clone
+        - Copy
+        - Debug
+        - Eq
+        - Hash
+        - Ord
+        - PartialEq
+        - PartialOrd
+        - derive_more::Display
+        - derive_more::From
+      attrs:
+        - '#[display("{_0:016x}")]'
+      types:
+        - type:
+            name: u64
+          vis: pub(crate)
+      doc: |-
+        Names a token without being it: the first 8 bytes of the SHA-256 that
+        `authd` keeps of the token, as 16 hex digits. Enough to tell tokens apart
+        and to revoke one, useless for redeeming it.
+
     - kind: Enum
       name:
         name: Target

@@ -1,28 +1,6 @@
-use derive_more::{Constructor, Display, From, FromStr, Into};
-
 use crate::Id;
 
 pub use crate::generated::v1::session::*;
-
-#[derive(
-    Copy,
-    Clone,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-    Constructor,
-    From,
-    Into,
-    Display,
-    FromStr,
-    broto::Encode,
-    broto::Decode,
-)]
-#[from(Id, u128)]
-pub struct SessionId(Id);
 
 impl SessionId {
     pub fn generate() -> Self {

@@ -1,0 +1,81 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/nyanzebra/broto-buff/main/schemas/spec-schema.json
+#
+# How a token reaches the person it is for: see `src/provider.rs`. Adding a
+# provider means adding a variant to both enums, at the end (the wire order is
+# the declaration order).
+
+types:
+  definitions:
+    - kind: Enum
+      name:
+        name: Provider
+      doc: |-
+        One way to reach an account. `Debug` is written by hand: it shows the kind and not the value, so a
+        stray `{:?}` does not put a person's address in a log.
+      derive:
+        - Clone
+        - Eq
+        - Hash
+        - PartialEq
+      variants:
+        - kind: Struct
+          name:
+            name: Email
+          fields:
+            - name: address
+              type:
+                kind: String
+        - kind: Struct
+          name:
+            name: Ntfy
+          fields:
+            - name: topic
+              type:
+                kind: String
+        - kind: Struct
+          name:
+            name: Slack
+          fields:
+            - name: user_id
+              type:
+                kind: String
+        - kind: Struct
+          name:
+            name: Discord
+          fields:
+            - name: user_id
+              type:
+                kind: String
+
+    - kind: Enum
+      name:
+        name: Kind
+      doc: What a [`Provider`] is, without the person it reaches.
+      derive:
+        - Clone
+        - Copy
+        - Debug
+        - Eq
+        - Hash
+        - Ord
+        - PartialEq
+        - PartialOrd
+        - strum::Display
+        - strum::EnumIter
+        - strum::EnumString
+        - strum::IntoStaticStr
+      attrs:
+        - '#[strum(serialize_all = "lowercase", parse_err_ty = crate::provider::InvalidProvider, parse_err_fn = crate::provider::unknown_kind)]'
+      variants:
+        - kind: Unit
+          name:
+            name: Email
+        - kind: Unit
+          name:
+            name: Ntfy
+        - kind: Unit
+          name:
+            name: Slack
+        - kind: Unit
+          name:
+            name: Discord

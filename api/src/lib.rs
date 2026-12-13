@@ -1,5 +1,3 @@
-use derive_more::{AsRef, Constructor, Display, From, FromStr, Into};
-
 /// The protocols, generated from `spec/` by `build.rs`.
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/generated.rs"));
@@ -26,46 +24,6 @@ pub use error::{Error, Result};
 /// The most roles an account has, or one request names.
 pub const MAX_ROLES: usize = 256;
 
-/// Roles, as many as [`MAX_ROLES`]: more is refused when it is decoded,
-/// before anything is allocated for it.
-pub type RoleList = broto::Bounded<Vec<Role>, MAX_ROLES>;
-
-#[derive(
-    Copy,
-    Clone,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-    Constructor,
-    From,
-    Into,
-    broto::Encode,
-    broto::Decode,
-)]
-pub struct Ttl(u64);
-
-#[derive(
-    Copy,
-    Clone,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-    Constructor,
-    From,
-    Into,
-    Display,
-    FromStr,
-    broto::Encode,
-    broto::Decode,
-)]
-pub struct Id(u128);
-
 impl Id {
     pub fn generate() -> Self {
         Self(id::id_generator())
@@ -84,87 +42,17 @@ impl From<[u8; size_of::<Id>()]> for Id {
     }
 }
 
-/// Names one request across everything that takes part in it. The server that
-/// answers a request makes it up, writes it on the audit records of the
-/// request (and of what that asks of other daemons) and sends it back with
-/// the response, so what was asked, what happened and what was answered can be
-/// put together, and an administrator can quote it.
-#[derive(
-    Copy,
-    Clone,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-    Constructor,
-    From,
-    Into,
-    Display,
-    FromStr,
-    broto::Encode,
-    broto::Decode,
-)]
-#[from(Id, u128)]
-pub struct RequestId(Id);
-
 impl RequestId {
     pub fn generate() -> Self {
         Self(Id::generate())
     }
 }
 
-#[derive(
-    Clone,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-    AsRef,
-    Constructor,
-    From,
-    Into,
-    Display,
-    broto::Encode,
-    broto::Decode,
-)]
-#[from(String, &str)]
-pub struct Role(#[as_ref(str)] String);
-
-#[derive(
-    Clone, Debug, Eq, PartialEq, AsRef, Constructor, From, Into, broto::Encode, broto::Decode,
-)]
-#[from(String, &str)]
-pub struct PublicKey(#[as_ref(str)] String);
-
-#[derive(
-    Clone, Debug, Eq, Hash, PartialEq, AsRef, Constructor, From, Into, broto::Encode, broto::Decode,
-)]
-#[from(String, &str)]
-pub struct Reason(#[as_ref(str)] String);
-
-/// A one-time enrolment token, a bearer secret: `Debug` does not show it.
-#[derive(
-    Clone, Eq, Hash, PartialEq, AsRef, Constructor, From, Into, broto::Encode, broto::Decode,
-)]
-#[from(String, &str)]
-pub struct Token(#[as_ref(str)] String);
-
 impl std::fmt::Debug for Token {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Token(<redacted>)")
     }
 }
-
-/// Text that must not reach a log, an error or a panic, such as an invite (it
-/// holds a token): `Debug` does not show it and there is no `Display`. Reading
-/// it is explicit, [`Secret::expose`].
-#[derive(Clone, Eq, PartialEq, From, broto::Encode, broto::Decode)]
-#[from(String, &str)]
-pub struct Secret(String);
 
 impl Secret {
     pub fn expose(&self) -> &str {
@@ -177,32 +65,6 @@ impl std::fmt::Debug for Secret {
         f.write_str("Secret(<redacted>)")
     }
 }
-
-#[derive(
-    Clone, Debug, Eq, PartialEq, AsRef, Constructor, From, Into, broto::Encode, broto::Decode,
-)]
-#[from(String, &str)]
-pub struct Cert(#[as_ref(str)] String);
-
-#[derive(
-    Copy,
-    Clone,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-    Constructor,
-    From,
-    Into,
-    Display,
-    FromStr,
-    broto::Encode,
-    broto::Decode,
-)]
-#[from(Id, u128)]
-pub struct AccountId(Id);
 
 impl AccountId {
     pub fn generate() -> Self {
@@ -221,26 +83,6 @@ impl From<AccountId> for [u8; size_of::<AccountId>()] {
         id.0.into()
     }
 }
-
-#[derive(
-    Copy,
-    Clone,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-    Constructor,
-    From,
-    Into,
-    Display,
-    FromStr,
-    broto::Encode,
-    broto::Decode,
-)]
-#[from(Id, u128)]
-pub struct AdminId(Id);
 
 impl AdminId {
     pub fn generate() -> Self {
@@ -262,7 +104,10 @@ impl From<AdminId> for [u8; size_of::<AdminId>()] {
 
 /// What a client asks: one request of one group. Generated, with the groups,
 /// from `spec/v1`.
-pub use generated::v1::{Request, Response};
+pub use generated::{
+    core::*,
+    v1::{Request, Response},
+};
 
 pub mod id {
     use std::sync::OnceLock;

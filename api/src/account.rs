@@ -1,8 +1,6 @@
-use broto::Bounded;
-
 use crate::{
     Role,
-    provider::{self, InvalidProvider, Kind, Provider},
+    provider::{self, InvalidProvider, Provider},
 };
 
 pub use crate::generated::v1::account::*;
@@ -13,9 +11,6 @@ pub const MAX_PROVIDERS: usize = 16;
 pub const PAGE_SIZE: usize = 100;
 /// What a page may hold when it is decoded, with room above [`PAGE_SIZE`].
 pub(crate) const MAX_PAGE: usize = 128;
-
-pub type Providers = Bounded<Vec<Provider>, MAX_PROVIDERS>;
-pub type Kinds = Bounded<Vec<Kind>, MAX_PROVIDERS>;
 
 impl Account {
     /// An account with these roles and providers, if there are no more than
@@ -38,7 +33,7 @@ mod tests {
     use futures::{executor::block_on, io::Cursor};
 
     use super::*;
-    use crate::{AccountId, RoleList};
+    use crate::{AccountId, RoleList, provider::Kind};
 
     fn roles(count: usize) -> Result<RoleList, broto::BoundExceeded> {
         (0..count)

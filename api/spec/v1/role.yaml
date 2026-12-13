@@ -14,6 +14,16 @@ protocol:
 
 types:
   definitions:
+    - kind: Alias
+      name:
+        name: Template
+      doc: A role definition (TOML).
+      type:
+        kind: Vec
+        bound: crate::role::MAX_TEMPLATE_LEN
+        of:
+          name: u8
+
     - kind: Enum
       name:
         name: Severity

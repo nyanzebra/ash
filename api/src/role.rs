@@ -1,5 +1,3 @@
-use broto::Bounded;
-
 pub use crate::generated::v1::role::*;
 
 /// The most a role definition can be, in bytes.
@@ -8,9 +6,6 @@ pub const MAX_TEMPLATE_LEN: usize = 32768;
 pub const MAX_DIAGNOSTICS: usize = 64;
 /// The most roles a host has.
 pub const MAX_ROLES_ON_HOST: usize = 1024;
-
-/// A role definition (TOML).
-pub type Template = Bounded<Vec<u8>, MAX_TEMPLATE_LEN>;
 
 #[cfg(test)]
 mod tests {
