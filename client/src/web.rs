@@ -33,12 +33,23 @@ use api::{
     provider::{Kind, Provider},
     token::{self, TokenId},
 };
+use axum::{
+    Router,
+    body::{Body, Bytes},
+    extract::State as AxState,
+    http::{HeaderMap, HeaderValue, StatusCode},
+    response::Response,
+};
 use clap::Args as ClapArgs;
+use hyper::server::conn::http1;
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
-    net::{TcpListener, TcpStream},
+    net::TcpListener,
     sync::{Mutex, Semaphore},
     time::timeout,
 };
@@ -184,20 +195,22 @@ impl From<anyhow::Error> for Fail {
     }
 }
 
+/// What a call is, once it has been admitted and its body read.
 struct Request {
     method: String,
     path: String,
     query: String,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
+    headers: HeaderMap,
+    body: Bytes,
+}
+
+fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name)?.to_str().ok()
 }
 
 impl Request {
     fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.as_str())
+        header(&self.headers, name)
     }
 
     fn json<T: for<'de> Deserialize<'de>>(&self) -> Result<T, Fail> {
@@ -212,168 +225,51 @@ impl Request {
     }
 
     fn param(&self, name: &str) -> Option<String> {
-        self.query.split('&').find_map(|pair| {
-            let (key, value) = pair.split_once('=')?;
-            (key == name).then(|| percent_decode(value))
-        })
+        serde_urlencoded::from_str::<Vec<(String, String)>>(&self.query)
+            .ok()?
+            .into_iter()
+            .find_map(|(key, value)| (key == name).then_some(value))
     }
-}
-
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        let hex = |b: u8| (b as char).to_digit(16);
-        match bytes[at] {
-            b'%' if at + 2 < bytes.len()
-                && hex(bytes[at + 1]).is_some()
-                && hex(bytes[at + 2]).is_some() =>
-            {
-                out.push((hex(bytes[at + 1]).unwrap() * 16 + hex(bytes[at + 2]).unwrap()) as u8);
-                at += 3;
-            }
-            b'+' => {
-                out.push(b' ');
-                at += 1;
-            }
-            byte => {
-                out.push(byte);
-                at += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// Reads a request: the head, then as much body as it says there is.
-async fn read_request<R: AsyncRead + Unpin>(stream: &mut R) -> Result<Request, Fail> {
-    let mut buffer = Vec::with_capacity(2048);
-    let (head, used) = loop {
-        let mut headers = [httparse::EMPTY_HEADER; 48];
-        let mut parsed = httparse::Request::new(&mut headers);
-        match parsed.parse(&buffer) {
-            Ok(httparse::Status::Complete(used)) => {
-                let headers: Vec<_> = parsed
-                    .headers
-                    .iter()
-                    .map(|h| {
-                        (
-                            h.name.to_ascii_lowercase(),
-                            String::from_utf8_lossy(h.value).trim().to_owned(),
-                        )
-                    })
-                    .collect();
-                let target = parsed.path.unwrap_or("/");
-                let (path, query) = target.split_once('?').unwrap_or((target, ""));
-                break (
-                    Request {
-                        method: parsed.method.unwrap_or("").to_owned(),
-                        path: path.to_owned(),
-                        query: query.to_owned(),
-                        headers,
-                        body: vec![],
-                    },
-                    used,
-                );
-            }
-            Ok(httparse::Status::Partial) => {}
-            Err(_) => return Err(fail(400, "not an HTTP request")),
-        }
-        if buffer.len() >= MAX_HEAD {
-            return Err(fail(431, "the request head is too large"));
-        }
-        let mut chunk = [0u8; 2048];
-        let n = stream
-            .read(&mut chunk)
-            .await
-            .map_err(|_| fail(400, "the connection broke"))?;
-        if n == 0 {
-            return Err(fail(400, "the request is not complete"));
-        }
-        buffer.extend_from_slice(&chunk[..n]);
-    };
-
-    let mut request = head;
-    if request.header("transfer-encoding").is_some() {
-        return Err(fail(400, "a body must say how long it is"));
-    }
-    let length = match request.header("content-length") {
-        None => 0,
-        Some(value) => value
-            .parse::<usize>()
-            .map_err(|_| fail(400, "bad Content-Length"))?,
-    };
-    if length > MAX_BODY {
-        return Err(fail(413, "the body is too large"));
-    }
-    let mut body = buffer.split_off(used.min(buffer.len()));
-    body.truncate(length);
-    while body.len() < length {
-        let mut chunk = vec![0u8; (length - body.len()).min(8192)];
-        let n = stream
-            .read(&mut chunk)
-            .await
-            .map_err(|_| fail(400, "the connection broke"))?;
-        if n == 0 {
-            return Err(fail(400, "the body is not complete"));
-        }
-        body.extend_from_slice(&chunk[..n]);
-    }
-    request.body = body;
-    Ok(request)
 }
 
 /// What every answer says about itself. The page may load its own files and
 /// nothing else, and may not be put in a frame.
-const SECURITY_HEADERS: &str = "Cache-Control: no-store\r\n\
-    X-Content-Type-Options: nosniff\r\n\
-    Referrer-Policy: no-referrer\r\n\
-    Cross-Origin-Opener-Policy: same-origin\r\n\
-    Cross-Origin-Resource-Policy: same-origin\r\n\
-    X-Frame-Options: DENY\r\n\
-    Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-    img-src 'self' data:; font-src 'self' data:; connect-src 'self'; worker-src 'self'; \
-    base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n";
+const SECURITY_HEADERS: [(&str, &str); 7] = [
+    ("cache-control", "no-store"),
+    ("x-content-type-options", "nosniff"),
+    ("referrer-policy", "no-referrer"),
+    ("cross-origin-opener-policy", "same-origin"),
+    ("cross-origin-resource-policy", "same-origin"),
+    ("x-frame-options", "DENY"),
+    (
+        "content-security-policy",
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+         img-src 'self' data:; font-src 'self' data:; connect-src 'self'; worker-src 'self'; \
+         base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    ),
+];
 
-fn reason(status: u16) -> &'static str {
-    match status {
-        200 => "OK",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        404 => "Not Found",
-        408 => "Request Timeout",
-        405 => "Method Not Allowed",
-        413 => "Content Too Large",
-        415 => "Unsupported Media Type",
-        422 => "Unprocessable Content",
-        431 => "Request Header Fields Too Large",
-        503 => "Service Unavailable",
-        _ => "Error",
+/// An answer, with what every answer says about itself.
+fn answer(status: u16, content_type: &str, gzip: bool, body: Vec<u8>) -> Response {
+    let mut response = Response::new(Body::from(body));
+    *response.status_mut() =
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(content_type) {
+        headers.insert("content-type", value);
     }
+    if gzip {
+        headers.insert("content-encoding", HeaderValue::from_static("gzip"));
+    }
+    for (name, value) in SECURITY_HEADERS {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    response
 }
 
-async fn respond<W: AsyncWrite + Unpin>(
-    stream: &mut W,
-    status: u16,
-    content_type: &str,
-    gzip: bool,
-    body: &[u8],
-) -> std::io::Result<()> {
-    let encoding = if gzip {
-        "Content-Encoding: gzip\r\n"
-    } else {
-        ""
-    };
-    let head = format!(
-        "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\n{encoding}Content-Length: {}\r\nConnection: close\r\n{SECURITY_HEADERS}\r\n",
-        reason(status),
-        body.len(),
-    );
-    stream.write_all(head.as_bytes()).await?;
-    stream.write_all(body).await?;
-    stream.flush().await
+fn refusal(fail: Fail) -> Response {
+    let body = json!({ "error": fail.message }).to_string();
+    answer(fail.status, "application/json", false, body.into_bytes())
 }
 
 fn content_type(path: &str) -> &'static str {
@@ -425,21 +321,25 @@ impl State {
     }
 
     /// Whether the request may be served at all, before what it asks for is
-    /// looked at.
-    fn admit(&self, request: &Request) -> Result<(), Fail> {
-        let host = request.header("host").unwrap_or("");
+    /// looked at (and before its body is read).
+    fn admit(&self, headers: &HeaderMap) -> Result<(), Fail> {
+        let host = header(headers, "host").unwrap_or("");
         if !self.hosts.iter().any(|h| h == host) {
             return Err(fail(403, "this is not the address of the server"));
         }
-        if let Some(origin) = request.header("origin")
+        if let Some(origin) = header(headers, "origin")
             && !self.hosts.iter().any(|h| origin == format!("http://{h}"))
         {
             return Err(fail(403, "a request from another origin"));
         }
-        if let Some(site) = request.header("sec-fetch-site")
+        if let Some(site) = header(headers, "sec-fetch-site")
             && !matches!(site, "same-origin" | "none")
         {
             return Err(fail(403, "a request from another site"));
+        }
+        let announced = header(headers, "content-length").and_then(|n| n.parse::<usize>().ok());
+        if announced.is_some_and(|n| n > MAX_BODY) {
+            return Err(fail(413, "the body is too large"));
         }
         Ok(())
     }
@@ -468,9 +368,6 @@ impl State {
                 value.to_string().into_bytes(),
             )
         };
-        if let Err(f) = self.admit(&request) {
-            return json(f.status, json!({ "error": f.message }));
-        }
         if let Some(path) = request.path.strip_prefix("/api/") {
             let result = match self.authenticate(&request) {
                 Ok(()) => self.api(path, &request).await,
@@ -827,35 +724,31 @@ struct InviteRequest {
     deliver: Option<String>,
 }
 
-async fn connection(state: Arc<State>, mut stream: TcpStream) {
-    let answered = timeout(WORK_TIME, async {
-        let request = match timeout(READ_TIME, read_request(&mut stream)).await {
-            Ok(Ok(request)) => request,
-            Ok(Err(f)) => {
-                let body = json!({ "error": f.message }).to_string();
-                return respond(
-                    &mut stream,
-                    f.status,
-                    "application/json",
-                    false,
-                    body.as_bytes(),
-                )
-                .await;
-            }
-            Err(_) => {
-                let body = json!({ "error": "the request did not arrive in time" }).to_string();
-                return respond(&mut stream, 408, "application/json", false, body.as_bytes()).await;
-            }
-        };
-        // the method and the path: no query, no body, no header
-        log::info!("{} {}", request.method, request.path);
-        let (status, kind, gzip, body) = state.serve(request).await;
-        respond(&mut stream, status, kind, gzip, &body).await
-    })
-    .await;
-    if let Ok(Err(err)) = answered {
-        log::debug!("the connection ended: {err}");
+/// The one handler: admitted by its head, then its body is read (to a limit),
+/// then it is answered.
+async fn handle(AxState(state): AxState<Arc<State>>, request: axum::extract::Request) -> Response {
+    let (parts, body) = request.into_parts();
+    if let Err(f) = state.admit(&parts.headers) {
+        return refusal(f);
     }
+    // the method and the path: no query, no body, no header
+    log::info!("{} {}", parts.method, parts.uri.path());
+    let body = match axum::body::to_bytes(body, MAX_BODY).await {
+        Ok(body) => body,
+        Err(err) if err.to_string().contains("length limit") => {
+            return refusal(fail(413, "the body is too large"));
+        }
+        Err(_) => return refusal(fail(400, "the body is not complete")),
+    };
+    let request = Request {
+        method: parts.method.to_string(),
+        path: parts.uri.path().to_owned(),
+        query: parts.uri.query().unwrap_or("").to_owned(),
+        headers: parts.headers,
+        body,
+    };
+    let (status, kind, gzip, body) = state.serve(request).await;
+    answer(status, kind, gzip, body)
 }
 
 /// Serves until interrupted.
@@ -886,6 +779,7 @@ async fn serve(
             state.remote.profile.name()
         );
     }
+    let app = Router::new().fallback(handle).with_state(state);
     let limit = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
         let (stream, _) = tokio::select! {
@@ -896,9 +790,19 @@ async fn serve(
         let Ok(permit) = limit.clone().acquire_owned().await else {
             return Ok(());
         };
-        let state = state.clone();
+        let service = TowerToHyperService::new(app.clone());
         tokio::spawn(async move {
-            connection(state, stream).await;
+            // one answer, then the connection closes; a head that is slow or
+            // too large is refused by hyper
+            let connection = http1::Builder::new()
+                .keep_alive(false)
+                .timer(TokioTimer::new())
+                .header_read_timeout(READ_TIME)
+                .max_buf_size(MAX_HEAD)
+                .serve_connection(TokioIo::new(stream), service);
+            if let Ok(Err(err)) = timeout(WORK_TIME, connection).await {
+                log::debug!("the connection ended: {err}");
+            }
             drop(permit);
         });
     }
@@ -907,6 +811,11 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    use tokio::{
+        io::{AsyncReadExt as _, AsyncWriteExt as _},
+        net::TcpStream,
+    };
 
     use super::*;
     use crate::profile::{Info, Profile};
@@ -984,16 +893,16 @@ mod tests {
                 assert!(
                     reply
                         .headers
-                        .contains("Content-Security-Policy: default-src 'none'")
+                        .contains("content-security-policy: default-src 'none'")
                 );
                 assert!(reply.headers.contains("frame-ancestors 'none'"));
-                assert!(reply.headers.contains("Cache-Control: no-store"));
-                assert!(reply.headers.contains("Connection: close"));
-                assert!(!reply.headers.contains("Access-Control"), "no CORS, ever");
+                assert!(reply.headers.contains("cache-control: no-store"));
+                assert!(reply.headers.contains("connection: close"));
+                assert!(!reply.headers.contains("access-control"), "no CORS, ever");
             }
             let editor = send(port, &get(port, "/monaco/vs/loader.js", "")).await;
             assert_eq!(editor.status, 200);
-            assert!(editor.headers.contains("Content-Encoding: gzip"));
+            assert!(editor.headers.contains("content-encoding: gzip"));
             assert_eq!(&editor.body[..2], [0x1f, 0x8b], "gzip as stored");
             assert_eq!(send(port, &get(port, "/nothing", "")).await.status, 404);
         }
@@ -1219,8 +1128,9 @@ mod tests {
             );
             assert_eq!(send(port, big.as_bytes()).await.status, 413);
 
+            // a body that is not sent with its length is read to the same limit
             let chunked = format!(
-                "POST /api/lsp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nTransfer-Encoding: chunked\r\n{}\r\n0\r\n\r\n",
+                "POST /api/lsp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n{}\r\n0\r\n\r\n",
                 bearer()
             );
             assert_eq!(send(port, chunked.as_bytes()).await.status, 400);
@@ -1291,8 +1201,16 @@ mod tests {
         assert!(!same("abc", "ab"));
         assert!(!same("", "a"));
         assert!(same("", ""));
-        assert_eq!(percent_decode("a%20b+c%zz%4"), "a b c%zz%4");
-        assert_eq!(percent_decode("%e2%82%ac"), "€");
+        let request = Request {
+            method: "GET".to_owned(),
+            path: "/".to_owned(),
+            query: "role=a%20b+c&amount=%e2%82%ac".to_owned(),
+            headers: HeaderMap::new(),
+            body: Bytes::new(),
+        };
+        assert_eq!(request.param("role").as_deref(), Some("a b c"));
+        assert_eq!(request.param("amount").as_deref(), Some("€"));
+        assert_eq!(request.param("missing"), None);
         let (a, b) = (new_secret().unwrap(), new_secret().unwrap());
         assert_eq!(a.len(), 64);
         assert_ne!(a, b);

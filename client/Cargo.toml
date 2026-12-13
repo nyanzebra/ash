@@ -8,16 +8,19 @@ repository.workspace = true
 api = { path = "../api", features = ["invite", "x509"] }
 
 anyhow = { workspace = true }
+axum = { workspace = true }
 broto = { workspace = true }
 clap = { workspace = true }
-httparse = "1"
 env_logger = { workspace = true }
 futures-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
 log = { workspace = true }
 rcgen = { workspace = true }
 rustls-pki-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+serde_urlencoded = { workspace = true }
 termion = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }

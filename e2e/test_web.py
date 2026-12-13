@@ -80,7 +80,8 @@ class WebTests(unittest.TestCase):
             decoded = json.loads(raw)
         except ValueError:
             decoded = raw
-        return reply.status, decoded, dict(reply.getheaders())
+        # HTTP names are case-insensitive: ask for them in lower case
+        return reply.status, decoded, {k.lower(): v for k, v in reply.getheaders()}
 
     def get(self, path, **kw):
         status, body, _ = self.call("GET", "/api/" + path, **kw)
@@ -105,7 +106,7 @@ class WebTests(unittest.TestCase):
         status, body, headers = self.call("GET", "/", token=False)
         self.assertEqual(status, 200)
         self.assertIn(b"ash admin", body)
-        self.assertIn("default-src 'none'", headers["Content-Security-Policy"])
+        self.assertIn("default-src 'none'", headers["content-security-policy"])
         self.assertEqual(self.call("GET", "/api/accounts", token=False)[0], 401)
         self.assertEqual(
             self.call("GET", "/api/accounts", headers={"Authorization": "Bearer x"})[0],
