@@ -1,17 +1,16 @@
 //! How a call is declared, once.
 //!
 //! A protocol is an enum with one variant for each call, and the attribute
-//! `#[calls]` says the rest: what a call answers with, how it is audited and
-//! who may make it.
+//! `#[calls]` says the rest: what a call answers with.
 //!
 //! ```ignore
 //! #[calls(Account, error = Reason)]
 //! pub enum Request {
 //!     /// Makes an account.
-//!     #[call(reply = AccountId, audit = Change, who = Admin)]
+//!     #[call(reply = AccountId)]
 //!     Add { account: Account },
 //!
-//!     #[call(reply = Page, audit = Read, who = Admin)]
+//!     #[call(reply = Page)]
 //!     List { after: Option<AccountId> },
 //! }
 //! ```
@@ -28,37 +27,10 @@
 
 use std::future::Future;
 
-/// What a call is, for the audit log.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Audit {
-    /// Proving who one is, with a token.
-    Authentication,
-    /// A change to what accounts and roles exist.
-    Change,
-    /// An action an administrator takes (invites, revocations).
-    Admin,
-    /// Only looks: written after the fact, and never refused for want of an
-    /// audit log.
-    Read,
-}
-
-/// Who may make a call.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Who {
-    /// Anybody, even without credentials. Administrators too.
-    Anyone,
-    /// `ashd`. Administrators too.
-    Server,
-    /// Administrators.
-    Admin,
-}
-
 /// One call of a protocol.
 pub trait Rpc: Sized {
     /// `Account.Add`: what the audit log and the errors call it.
     const NAME: &'static str;
-    const AUDIT: Audit;
-    const WHO: Who;
     /// What the connection carries: the top-level request and response.
     type Request;
     type Response;
@@ -214,27 +186,6 @@ mod tests {
         ]
         .into();
         assert_eq!(all.len(), 8);
-    }
-
-    #[test]
-    fn who_may_call_and_how_it_is_audited() {
-        assert_eq!(session::Auth::WHO, Who::Anyone);
-        assert_eq!(session::Auth::AUDIT, Audit::Authentication);
-        assert_eq!(session::Get::WHO, Who::Server);
-        assert_eq!(account::Add::AUDIT, Audit::Change);
-        assert_eq!(token::Generate::AUDIT, Audit::Admin);
-        // what only looks is never written before it runs
-        for audit in [
-            account::Get::AUDIT,
-            account::List::AUDIT,
-            role::Get::AUDIT,
-            role::Validate::AUDIT,
-            admin::List::AUDIT,
-            token::List::AUDIT,
-            session::List::AUDIT,
-        ] {
-            assert_eq!(audit, Audit::Read);
-        }
     }
 
     #[tokio::test]

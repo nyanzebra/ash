@@ -40,22 +40,22 @@ pub struct Diagnostics {
 pub enum Request {
     /// Makes a role, or replaces what it may do. An empty `template` means
     /// the role's file is already on the server.
-    #[call(reply = (), audit = Change, who = Admin)]
+    #[call(reply = ())]
     Add { role: Role, template: Template },
 
     /// Removes a role. Answers with the sessions that were revoked.
-    #[call(reply = Vec<SessionId>, audit = Change, who = Admin)]
+    #[call(reply = Vec<SessionId>)]
     Remove { role: Role },
 
-    #[call(reply = Bounded<Vec<Role>, MAX_ROLES_ON_HOST>, audit = Read, who = Admin)]
+    #[call(reply = Bounded<Vec<Role>, MAX_ROLES_ON_HOST>)]
     List {},
 
     /// The definition the server has for a role.
-    #[call(reply = Template, audit = Read, who = Admin)]
+    #[call(reply = Template)]
     Get { role: Role },
 
     /// What the server would say about a definition, changing nothing.
-    #[call(reply = Diagnostics, audit = Read, who = Admin)]
+    #[call(reply = Diagnostics)]
     Validate { role: Role, template: Template },
 }
 

@@ -79,17 +79,17 @@ pub struct Page {
 #[calls(Session, error = Reason)]
 pub enum Request {
     /// Redeems a token for a certificate for the key in `public_key`.
-    #[call(reply = Session, audit = Authentication, who = Anyone)]
+    #[call(reply = Session)]
     Auth { token: Token, public_key: PublicKey },
 
     /// The sessions of an account that are still good: `ashd` asks it.
-    #[call(reply = Vec<Session>, audit = Read, who = Server)]
+    #[call(reply = Vec<Session>)]
     Get { account_id: AccountId },
 
-    #[call(reply = (), audit = Admin, who = Admin)]
+    #[call(reply = ())]
     Revoke { session_id: SessionId },
 
-    #[call(reply = Page, audit = Read, who = Admin)]
+    #[call(reply = Page)]
     List {
         account_id: Option<AccountId>,
         role: Option<Role>,

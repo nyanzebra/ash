@@ -9,7 +9,7 @@ use std::{
 use api::{
     AdminId, Reason, Request, RequestId, Response,
     identity::x509::{self, Subject},
-    rpc::{Audit, Handler, Who},
+    rpc::Handler,
 };
 use audit_log::AuditResult;
 use broto::{Decode as _, Encode as _};
@@ -28,7 +28,7 @@ use tokio_util::compat::TokioAsyncWriteCompatExt as _;
 
 use crate::{
     Error,
-    calls::{Detail, Handle},
+    calls::{Audit, Detail, Handle, Who},
     notify::Notify,
     privileged::{AshPriv, Removal},
     store::Store,

@@ -13,17 +13,17 @@ pub struct AdminInfo {
 #[calls(Admin, error = Reason)]
 pub enum Request {
     /// A token that enrols a new administrator.
-    #[call(reply = Token, audit = Admin, who = Admin)]
+    #[call(reply = Token)]
     Invite { handle: String },
 
     /// The same, sent by the server to where `provider` leads: the
     /// administrator who asks never sees the token.
-    #[call(reply = (), audit = Admin, who = Admin)]
+    #[call(reply = ())]
     Deliver { handle: String, provider: Provider },
 
-    #[call(reply = Vec<AdminInfo>, audit = Read, who = Admin)]
+    #[call(reply = Vec<AdminInfo>)]
     List {},
 
-    #[call(reply = (), audit = Admin, who = Admin)]
+    #[call(reply = ())]
     Revoke { id: AdminId },
 }

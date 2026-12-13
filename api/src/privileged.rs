@@ -68,18 +68,18 @@ pub mod manage {
     pub enum Request {
         /// The account no longer exists: locks its users and kills their
         /// processes, homes are purged later.
-        #[call(reply = Vec<UnixUser>, audit = Change, who = Server)]
+        #[call(reply = Vec<UnixUser>)]
         RemoveAccount {
             request_id: RequestId,
             account_id: AccountId,
         },
 
         /// The role no longer exists, same for all its users.
-        #[call(reply = Vec<UnixUser>, audit = Change, who = Server)]
+        #[call(reply = Vec<UnixUser>)]
         RemoveRole { request_id: RequestId, role: Role },
 
         /// The account lost one role, same for the user of that role.
-        #[call(reply = Vec<UnixUser>, audit = Change, who = Server)]
+        #[call(reply = Vec<UnixUser>)]
         RemoveAccountRole {
             request_id: RequestId,
             account_id: AccountId,
@@ -87,7 +87,7 @@ pub mod manage {
         },
 
         /// Checks a definition and installs it as the file of the role.
-        #[call(reply = (), audit = Change, who = Server)]
+        #[call(reply = ())]
         DefineRole {
             request_id: RequestId,
             role: Role,
@@ -95,11 +95,11 @@ pub mod manage {
         },
 
         /// The text of the file of a role, if it is a trusted one.
-        #[call(reply = Template, audit = Read, who = Server)]
+        #[call(reply = Template)]
         ReadRole { request_id: RequestId, role: Role },
 
         /// What is wrong with a definition: nothing is stored.
-        #[call(reply = Diagnostics, audit = Read, who = Server)]
+        #[call(reply = Diagnostics)]
         CheckRole {
             request_id: RequestId,
             role: Role,

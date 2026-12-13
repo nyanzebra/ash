@@ -30,10 +30,38 @@ use crate::{
 /// Identifiers, for the audit log.
 pub(crate) type Detail = Vec<(&'static str, String)>;
 
+/// What a call is, for the audit log.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Audit {
+    /// Proving who one is, with a token.
+    Authentication,
+    /// A change to what accounts and roles exist.
+    Change,
+    /// An action an administrator takes (invites, revocations).
+    Admin,
+    /// Only looks: written after the fact, and never refused for want of an
+    /// audit log.
+    Read,
+}
+
+/// Who may make a call.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Who {
+    /// Anybody, even without credentials. Administrators too.
+    Anyone,
+    /// `ashd`. Administrators too.
+    Server,
+    /// Administrators.
+    Admin,
+}
+
 /// What the server does for one call.
 pub(crate) trait Handle:
     Rpc<Request = api::Request, Response = api::Response, Error = Reason, Reply: Send> + Send
 {
+    const AUDIT: Audit;
+    const WHO: Who;
+
     /// What the call is about: ids, names, counts.
     fn detail(&self) -> Detail;
 
@@ -89,6 +117,9 @@ where
 // ----------------------------------------------------------------- accounts
 
 impl Handle for account::Add {
+    const AUDIT: Audit = Audit::Change;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         // Which providers, never where they lead: an address is a person's
         // data and the audit log is not the place for it.
@@ -111,6 +142,9 @@ impl Handle for account::Add {
 }
 
 impl Handle for account::AddRoles {
+    const AUDIT: Audit = Audit::Change;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         vec![
             ("account", self.account_id.to_string()),
@@ -127,6 +161,9 @@ impl Handle for account::AddRoles {
 }
 
 impl Handle for account::Get {
+    const AUDIT: Audit = Audit::Read;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         vec![("account", self.id.to_string())]
     }
@@ -137,6 +174,9 @@ impl Handle for account::Get {
 }
 
 impl Handle for account::Remove {
+    const AUDIT: Audit = Audit::Change;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         vec![("account", self.id.to_string())]
     }
@@ -155,6 +195,9 @@ impl Handle for account::Remove {
 }
 
 impl Handle for account::RemoveRoles {
+    const AUDIT: Audit = Audit::Change;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         vec![
             ("account", self.account_id.to_string()),
@@ -178,6 +221,9 @@ impl Handle for account::RemoveRoles {
 }
 
 impl Handle for account::AddProviders {
+    const AUDIT: Audit = Audit::Change;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         vec![
             ("account", self.account_id.to_string()),
@@ -196,6 +242,9 @@ impl Handle for account::AddProviders {
 }
 
 impl Handle for account::RemoveProviders {
+    const AUDIT: Audit = Audit::Change;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         vec![
             ("account", self.account_id.to_string()),
@@ -211,6 +260,9 @@ impl Handle for account::RemoveProviders {
 }
 
 impl Handle for account::List {
+    const AUDIT: Audit = Audit::Read;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         vec![]
     }
@@ -227,6 +279,9 @@ impl Handle for account::List {
 // ------------------------------------------------------------------- admins
 
 impl Handle for admin::Invite {
+    const AUDIT: Audit = Audit::Admin;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         vec![("handle", self.handle.clone())]
     }
@@ -237,6 +292,9 @@ impl Handle for admin::Invite {
 }
 
 impl Handle for admin::Deliver {
+    const AUDIT: Audit = Audit::Admin;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         // Which provider, never where it leads, and never the token.
         vec![
@@ -257,6 +315,9 @@ impl Handle for admin::Deliver {
 }
 
 impl Handle for admin::List {
+    const AUDIT: Audit = Audit::Read;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         vec![]
     }
@@ -267,6 +328,9 @@ impl Handle for admin::List {
 }
 
 impl Handle for admin::Revoke {
+    const AUDIT: Audit = Audit::Admin;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         vec![("admin", self.id.to_string())]
     }
@@ -281,6 +345,9 @@ impl Handle for admin::Revoke {
 // -------------------------------------------------------------------- roles
 
 impl Handle for role::Add {
+    const AUDIT: Audit = Audit::Change;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         vec![("role", self.role.to_string())]
     }
@@ -302,6 +369,9 @@ impl Handle for role::Add {
 }
 
 impl Handle for role::Remove {
+    const AUDIT: Audit = Audit::Change;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         vec![("role", self.role.to_string())]
     }
@@ -320,6 +390,9 @@ impl Handle for role::Remove {
 }
 
 impl Handle for role::List {
+    const AUDIT: Audit = Audit::Read;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         vec![]
     }
@@ -337,6 +410,9 @@ impl Handle for role::List {
 }
 
 impl Handle for role::Get {
+    const AUDIT: Audit = Audit::Read;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         // The name, never the text.
         vec![("role", self.role.to_string())]
@@ -358,6 +434,9 @@ impl Handle for role::Get {
 }
 
 impl Handle for role::Validate {
+    const AUDIT: Audit = Audit::Read;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         vec![
             ("role", self.role.to_string()),
@@ -382,6 +461,9 @@ impl Handle for role::Validate {
 // ----------------------------------------------------------------- sessions
 
 impl Handle for session::Auth {
+    const AUDIT: Audit = Audit::Authentication;
+    const WHO: Who = Who::Anyone;
+
     fn detail(&self) -> Detail {
         vec![]
     }
@@ -405,6 +487,9 @@ impl Handle for session::Auth {
 }
 
 impl Handle for session::Get {
+    const AUDIT: Audit = Audit::Read;
+    const WHO: Who = Who::Server;
+
     fn detail(&self) -> Detail {
         vec![("account", self.account_id.to_string())]
     }
@@ -420,6 +505,9 @@ impl Handle for session::Get {
 }
 
 impl Handle for session::Revoke {
+    const AUDIT: Audit = Audit::Admin;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         vec![("session", self.session_id.to_string())]
     }
@@ -430,6 +518,9 @@ impl Handle for session::Revoke {
 }
 
 impl Handle for session::List {
+    const AUDIT: Audit = Audit::Read;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         let mut detail = vec![];
         if let Some(account) = &self.account_id {
@@ -457,6 +548,9 @@ impl Handle for session::List {
 // ------------------------------------------------------------------- tokens
 
 impl Handle for token::Generate {
+    const AUDIT: Audit = Audit::Admin;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         vec![
             ("account", self.account_id.to_string()),
@@ -476,6 +570,9 @@ impl Handle for token::Generate {
 }
 
 impl Handle for token::Deliver {
+    const AUDIT: Audit = Audit::Admin;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         // Which provider, never where it leads, and never the token.
         vec![
@@ -503,6 +600,9 @@ impl Handle for token::Deliver {
 }
 
 impl Handle for token::List {
+    const AUDIT: Audit = Audit::Read;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         vec![]
     }
@@ -517,6 +617,9 @@ impl Handle for token::List {
 }
 
 impl Handle for token::Revoke {
+    const AUDIT: Audit = Audit::Admin;
+    const WHO: Who = Who::Admin;
+
     fn detail(&self) -> Detail {
         // The id names the invite, it is not the token (and a key with "token"
         // in it would be redacted).

@@ -4,10 +4,10 @@
 //! #[calls(Account, error = Reason)]
 //! pub enum Request {
 //!     /// Makes an account.
-//!     #[call(reply = AccountId, audit = Change, who = Admin)]
+//!     #[call(reply = AccountId)]
 //!     Add { account: Account },
 //!
-//!     #[call(reply = Page, audit = Read, who = Admin)]
+//!     #[call(reply = Page)]
 //!     List { after: Option<AccountId> },
 //! }
 //! ```
@@ -18,8 +18,8 @@
 //! * the `Request` enum, whose variants hold those structs,
 //! * the `Response` enum, whose variants hold what each call answers with
 //!   (`Result<reply, error>`),
-//! * an `Rpc` impl for each call (its name, how it is audited, who may make it,
-//!   and how it is put into and found in a request and a response),
+//! * an `Rpc` impl for each call (its name, and how it is put into and found in
+//!   a request and a response),
 //! * `Handlers`, the trait of whatever can answer every call, and
 //!   `Request::dispatch`, which hands a request to the handler for its call.
 //!
@@ -56,13 +56,10 @@ struct Group {
     place: Place,
 }
 
-/// One call: a variant with what it answers with, how it is audited, who may
-/// make it.
+/// One call: a variant, and what it answers with.
 struct Call<'a> {
     variant: &'a Variant,
     reply: Type,
-    audit: Ident,
-    who: Ident,
 }
 
 fn group(args: TokenStream) -> syn::Result<Group> {
@@ -111,19 +108,15 @@ fn call(variant: &Variant) -> syn::Result<Call<'_>> {
         .ok_or_else(|| {
             Error::new_spanned(
                 variant,
-                "a call says what it answers with and who may make it: `#[call(reply = .., audit = .., who = ..)]`",
+                "a call says what it answers with: `#[call(reply = ..)]`",
             )
         })?;
-    let (mut reply, mut audit, mut who) = (None, None, None);
+    let mut reply = None;
     attr.parse_nested_meta(|meta| {
         if meta.path.is_ident("reply") {
             reply = Some(meta.value()?.parse::<Type>()?);
-        } else if meta.path.is_ident("audit") {
-            audit = Some(meta.value()?.parse::<Ident>()?);
-        } else if meta.path.is_ident("who") {
-            who = Some(meta.value()?.parse::<Ident>()?);
         } else {
-            return Err(meta.error("expected `reply`, `audit` or `who`"));
+            return Err(meta.error("expected `reply`"));
         }
         Ok(())
     })?;
@@ -131,8 +124,6 @@ fn call(variant: &Variant) -> syn::Result<Call<'_>> {
     Ok(Call {
         variant,
         reply: reply.ok_or_else(|| missing("reply"))?,
-        audit: audit.ok_or_else(|| missing("audit"))?,
-        who: who.ok_or_else(|| missing("who"))?,
     })
 }
 
@@ -212,7 +203,6 @@ fn expand(args: TokenStream, item: &ItemEnum) -> syn::Result<TokenStream2> {
 
     let impls = calls.iter().map(|call| {
         let (name, reply) = (&call.variant.ident, &call.reply);
-        let (audit, who) = (&call.audit, &call.who);
         let full_name = format!("{group_name}.{name}");
         let unwrap = match &group.place {
             Place::Alone => quote! { response },
@@ -226,8 +216,6 @@ fn expand(args: TokenStream, item: &ItemEnum) -> syn::Result<TokenStream2> {
         quote! {
             impl crate::rpc::Rpc for #name {
                 const NAME: &'static str = #full_name;
-                const AUDIT: crate::rpc::Audit = crate::rpc::Audit::#audit;
-                const WHO: crate::rpc::Who = crate::rpc::Who::#who;
                 type Request = #top_request;
                 type Response = #top_response;
                 type Reply = #reply;

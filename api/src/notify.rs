@@ -19,7 +19,7 @@ pub type Kinds = broto::Bounded<Vec<crate::provider::Kind>, 16>;
 pub enum Request {
     /// Sends an invite to the person a provider reaches. The invite and the
     /// address are secrets: neither is ever part of an error.
-    #[call(reply = (), audit = Admin, who = Server)]
+    #[call(reply = ())]
     Deliver {
         request_id: RequestId,
         provider: Provider,
@@ -29,7 +29,7 @@ pub enum Request {
     },
 
     /// Which kinds of provider are set up.
-    #[call(reply = Kinds, audit = Read, who = Server)]
+    #[call(reply = Kinds)]
     Enabled { request_id: RequestId },
 }
 

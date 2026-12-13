@@ -78,7 +78,7 @@ pub struct Page {
 #[calls(Token, error = Reason)]
 pub enum Request {
     /// A token for an account to enrol a certificate for a role.
-    #[call(reply = Token, audit = Admin, who = Admin)]
+    #[call(reply = Token)]
     Generate {
         account_id: AccountId,
         role: Role,
@@ -88,7 +88,7 @@ pub enum Request {
 
     /// The same, sent by the server through a provider of the account: the
     /// administrator never sees the token.
-    #[call(reply = (), audit = Admin, who = Admin)]
+    #[call(reply = ())]
     Deliver {
         account_id: AccountId,
         role: Role,
@@ -97,11 +97,11 @@ pub enum Request {
         kind: Kind,
     },
 
-    #[call(reply = Page, audit = Read, who = Admin)]
+    #[call(reply = Page)]
     List { after: Option<TokenId> },
 
     /// Cancels an unredeemed token by its id.
-    #[call(reply = (), audit = Admin, who = Admin)]
+    #[call(reply = ())]
     Revoke { id: TokenId },
 }
 

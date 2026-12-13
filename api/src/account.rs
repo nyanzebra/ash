@@ -64,39 +64,39 @@ pub struct Page {
 pub enum Request {
     /// Makes an account, and a certificate authority for each role that has
     /// none yet.
-    #[call(reply = AccountId, audit = Change, who = Admin)]
+    #[call(reply = AccountId)]
     Add { account: Account },
 
-    #[call(reply = (), audit = Change, who = Admin)]
+    #[call(reply = ())]
     AddRoles {
         account_id: AccountId,
         roles: RoleList,
     },
 
-    #[call(reply = Account, audit = Read, who = Admin)]
+    #[call(reply = Account)]
     Get { id: AccountId },
 
     /// Removes an account. Answers with the sessions that were revoked.
-    #[call(reply = Vec<SessionId>, audit = Change, who = Admin)]
+    #[call(reply = Vec<SessionId>)]
     Remove { id: AccountId },
 
-    #[call(reply = Vec<SessionId>, audit = Change, who = Admin)]
+    #[call(reply = Vec<SessionId>)]
     RemoveRoles {
         account_id: AccountId,
         roles: RoleList,
     },
 
     /// Sets providers: one of the same kind is replaced.
-    #[call(reply = (), audit = Change, who = Admin)]
+    #[call(reply = ())]
     AddProviders {
         account_id: AccountId,
         providers: Providers,
     },
 
-    #[call(reply = (), audit = Change, who = Admin)]
+    #[call(reply = ())]
     RemoveProviders { account_id: AccountId, kinds: Kinds },
 
-    #[call(reply = Page, audit = Read, who = Admin)]
+    #[call(reply = Page)]
     List { after: Option<AccountId> },
 }
 
