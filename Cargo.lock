@@ -694,7 +694,7 @@ dependencies = [
 [[package]]
 name = "broto-buff"
 version = "0.1.0"
-source = "git+https://github.com/nyanzebra/broto-buff.git?rev=6319ee35744d79031c1b4635184ad0321740a455#6319ee35744d79031c1b4635184ad0321740a455"
+source = "git+https://github.com/nyanzebra/broto-buff.git?rev=dfb44ba4431b14ac9e2b39c9f44a1f663c4fcfb1#dfb44ba4431b14ac9e2b39c9f44a1f663c4fcfb1"
 dependencies = [
  "schemars",
  "serde",
