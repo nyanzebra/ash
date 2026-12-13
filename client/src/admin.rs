@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use api::{
-    AccountId, AdminId, Role, Ttl, account, admin,
+    Role, Ttl, account, admin,
     identity::x509::{self, Subject},
     provider::{Kind, Provider},
     role, session, token,
@@ -615,6 +615,7 @@ fn import(root: &Path, name: Option<&str>, authd: &str, dir: &Path) -> Result<()
 mod tests {
     use std::os::unix::fs::MetadataExt as _;
 
+    use api::{AccountId, AdminId};
     use clap::Parser as _;
 
     use super::*;
