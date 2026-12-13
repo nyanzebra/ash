@@ -3,75 +3,75 @@
 # What a role definition and the problems found in it are: see `src/lib.rs`.
 
 types:
-  definitions:
-    - kind: Alias
-      name:
-        name: Template
-      doc: A role definition (TOML).
-      type:
-        kind: Vec
-        bound: crate::MAX_TEMPLATE_LEN
-        of:
-          name: u8
-
-    - kind: Enum
-      name:
-        name: Severity
-      derive:
-        - Clone
-        - Copy
-        - Debug
-        - Eq
-        - PartialEq
-      variants:
-        - kind: Unit
+    definitions:
+        - kind: Alias
           name:
-            name: Error
-          doc: The server would refuse the definition.
-        - kind: Unit
+              name: Template
+          doc: A role definition (TOML).
+          type:
+              kind: Vec
+              bound: crate::MAX_TEMPLATE_LEN
+              of:
+                  name: u8
+
+        - kind: Enum
           name:
-            name: Warning
-          doc: It would be accepted, and something is probably not meant.
+              name: Severity
+          derive:
+              - Clone
+              - Copy
+              - Debug
+              - Eq
+              - PartialEq
+          variants:
+              - kind: Unit
+                name:
+                    name: Error
+                doc: The server would refuse the definition.
+              - kind: Unit
+                name:
+                    name: Warning
+                doc: It would be accepted, and something is probably not meant.
 
-    - kind: Struct
-      name:
-        name: Diagnostic
-      doc: |-
-        What is wrong with a definition, and where: a byte range of the text
-        (UTF-8 offsets, `start <= end <= len`).
-      derive:
-        - Clone
-        - Debug
-        - Eq
-        - PartialEq
-      fields:
-        - name: severity
-          type:
-            name: Severity
-        - name: start
-          type:
-            name: u32
-        - name: end
-          type:
-            name: u32
-        - name: message
-          type:
-            kind: String
-
-    - kind: Struct
-      name:
-        name: Diagnostics
-      doc: Every problem of a definition, in the order of the text.
-      derive:
-        - Clone
-        - Debug
-        - Default
-        - Eq
-        - PartialEq
-      fields:
-        - name: items
-          type:
-            kind: Vec
-            bound: crate::MAX_DIAGNOSTICS
-            of:
+        - kind: Struct
+          name:
               name: Diagnostic
+          doc: |-
+              What is wrong with a definition, and where: a byte range of the text
+              (UTF-8 offsets, `start <= end <= len`).
+          derive:
+              - Clone
+              - Debug
+              - Eq
+              - PartialEq
+          fields:
+              - name: severity
+                type:
+                    name: Severity
+              - name: start
+                type:
+                    name: u32
+              - name: end
+                type:
+                    name: u32
+              - name: message
+                type:
+                    kind: String
+
+        - kind: Struct
+          name:
+              name: Diagnostics
+          doc: Every problem of a definition, in the order of the text.
+          derive:
+              - Clone
+              - Debug
+              - Default
+              - Eq
+              - PartialEq
+          fields:
+              - name: items
+                type:
+                    kind: Vec
+                    bound: crate::MAX_DIAGNOSTICS
+                    of:
+                        name: Diagnostic

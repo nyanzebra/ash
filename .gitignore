@@ -34,3 +34,6 @@ target
 
 # Python bytecode (e2e suite)
 __pycache__/
+
+# Credentials made by a local test run
+/admin-creds/
