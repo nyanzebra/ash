@@ -204,7 +204,7 @@ impl Server {
         let result = match (request, peer) {
             (Request::Open(open), Peer::Ashd(_)) => self.clone().open(open, &mut channel).await,
             (Request::Manage(call), Peer::Authd(_)) => {
-                let response = Response::Manage(self.manage(call).await);
+                let response = self.manage(call).await;
                 let _ = channel.send(&response, None).await;
                 Ok(())
             }
@@ -218,11 +218,11 @@ impl Server {
 
     /// Answers one call of `authd`. A failure is the refusal inside the answer
     /// to that call.
-    async fn manage(self: Arc<Self>, call: manage::Request) -> manage::Response {
+    async fn manage(self: Arc<Self>, call: manage::Request) -> Response {
         use manage::Request as Ask;
-        fn answer<T: Call<Response = manage::Response, Error = Refusal>>(
+        fn answer<T: Call<Response = Response, Error = Refusal>>(
             result: Result<T::Reply>,
-        ) -> manage::Response {
+        ) -> Response {
             T::respond(result.map_err(|err| {
                 warn!("{} failed: {err}", T::NAME);
                 err.refusal()

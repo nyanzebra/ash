@@ -685,9 +685,7 @@ mod tests {
                     }
                 };
                 log.lock().unwrap().push(request);
-                _ = channel
-                    .send(&api::privileged::Response::Manage(answer), None)
-                    .await;
+                _ = channel.send(&answer, None).await;
             }
         });
         seen
@@ -725,21 +723,17 @@ mod tests {
         assert_eq!(
             *seen.lock().unwrap(),
             [
-                PrivRequest::Manage(
-                    manage::RemoveAccountRole {
-                        request_id: roles_request,
-                        account_id: id,
-                        role: "admin".into(),
-                    }
-                    .request()
-                ),
-                PrivRequest::Manage(
-                    manage::RemoveAccount {
-                        request_id: remove_request,
-                        account_id: id,
-                    }
-                    .request()
-                ),
+                manage::RemoveAccountRole {
+                    request_id: roles_request,
+                    account_id: id,
+                    role: "admin".into(),
+                }
+                .request(),
+                manage::RemoveAccount {
+                    request_id: remove_request,
+                    account_id: id,
+                }
+                .request(),
             ]
         );
         // and it is on the record
@@ -778,21 +772,17 @@ mod tests {
             assert_eq!(
                 *seen.lock().unwrap(),
                 [
-                    PrivRequest::Manage(
-                        manage::ReadRole {
-                            request_id: read,
-                            role: "ops".into(),
-                        }
-                        .request()
-                    ),
-                    PrivRequest::Manage(
-                        manage::CheckRole {
-                            request_id: check,
-                            role: "ops".into(),
-                            template: template(b"x = 1"),
-                        }
-                        .request()
-                    ),
+                    manage::ReadRole {
+                        request_id: read,
+                        role: "ops".into(),
+                    }
+                    .request(),
+                    manage::CheckRole {
+                        request_id: check,
+                        role: "ops".into(),
+                        template: template(b"x = 1"),
+                    }
+                    .request(),
                 ]
             );
         }
@@ -825,14 +815,12 @@ mod tests {
             assert_eq!(result, Ok(()));
             assert_eq!(
                 *seen.lock().unwrap(),
-                [PrivRequest::Manage(
-                    manage::DefineRole {
-                        request_id: id,
-                        role: "ops".into(),
-                        template: template(b"role = \"ops\""),
-                    }
-                    .request()
-                )]
+                [manage::DefineRole {
+                    request_id: id,
+                    role: "ops".into(),
+                    template: template(b"role = \"ops\""),
+                }
+                .request()]
             );
             assert!(shared.store.lock().await.has_role(&Role::from("ops")));
         }

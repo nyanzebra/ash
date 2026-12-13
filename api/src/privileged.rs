@@ -152,28 +152,22 @@ mod tests {
         let id = RequestId::from(2u128);
         for request in [
             Request::Open(open()),
-            Request::Manage(
-                manage::RemoveAccount {
-                    request_id: id,
-                    account_id: AccountId::from(7u128),
-                }
-                .request(),
-            ),
-            Request::Manage(
-                manage::RemoveRole {
-                    request_id: id,
-                    role: "ro".into(),
-                }
-                .request(),
-            ),
-            Request::Manage(
-                manage::DefineRole {
-                    request_id: id,
-                    role: "ro".into(),
-                    template: b"role = \"ro\"".to_vec().try_into().unwrap(),
-                }
-                .request(),
-            ),
+            manage::RemoveAccount {
+                request_id: id,
+                account_id: AccountId::from(7u128),
+            }
+            .request(),
+            manage::RemoveRole {
+                request_id: id,
+                role: "ro".into(),
+            }
+            .request(),
+            manage::DefineRole {
+                request_id: id,
+                role: "ro".into(),
+                template: b"role = \"ro\"".to_vec().try_into().unwrap(),
+            }
+            .request(),
         ] {
             assert_eq!(roundtrip(request.clone()).await, request);
         }
@@ -185,12 +179,9 @@ mod tests {
             Response::Opened { pid: Pid::new(5) },
             Response::Exited { status: 137 },
             Response::Refused(Refusal::UnknownRole),
-            Response::Manage(manage::RemoveRole::respond(Ok(vec![
-                "ash-1".into(),
-                "ash-2".into(),
-            ]))),
-            Response::Manage(manage::DefineRole::respond(Ok(()))),
-            Response::Manage(manage::ReadRole::respond(Err(Refusal::UntrustedRoleFile))),
+            manage::RemoveRole::respond(Ok(vec!["ash-1".into(), "ash-2".into()])),
+            manage::DefineRole::respond(Ok(())),
+            manage::ReadRole::respond(Err(Refusal::UntrustedRoleFile)),
         ] {
             assert_eq!(roundtrip(response.clone()).await, response);
         }
@@ -214,5 +205,6 @@ mod tests {
         let answer = manage::RemoveRole::respond(Ok(vec![]));
         assert!(manage::RemoveRole::reply(answer.clone()).is_some());
         assert!(manage::RemoveAccount::reply(answer).is_none());
+        assert!(manage::RemoveRole::reply(Response::Exited { status: 0 }).is_none());
     }
 }

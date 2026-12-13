@@ -38,18 +38,15 @@ impl AshPriv {
     /// Makes one call: one connection is one request.
     pub(crate) async fn call<T>(&self, call: T) -> Result<T::Reply, PrivError>
     where
-        T: Call<Request = manage::Request, Response = manage::Response, Error = Refusal>,
+        T: Call<Request = Request, Response = Response, Error = Refusal>,
     {
         let mut channel = Calls::connect(&self.socket).await?;
-        channel.send(&Request::Manage(call.request()), None).await?;
+        channel.send(&call.request(), None).await?;
         let (response, _) = channel.recv().await?;
-        match response {
-            Response::Manage(answer) => match T::reply(answer.clone()) {
-                Some(done) => done.map_err(PrivError::Refused),
-                None => Err(PrivError::Unexpected(Response::Manage(answer))),
-            },
-            Response::Refused(refusal) => Err(PrivError::Refused(refusal)),
-            other => Err(PrivError::Unexpected(other)),
+        match (&response, T::reply(response.clone())) {
+            (_, Some(answer)) => answer.map_err(PrivError::Refused),
+            (Response::Refused(refusal), None) => Err(PrivError::Refused(*refusal)),
+            (_, None) => Err(PrivError::Unexpected(response)),
         }
     }
 
@@ -121,7 +118,7 @@ mod tests {
     }
 
     fn removed(users: Vec<UnixUser>) -> Response {
-        Response::Manage(manage::RemoveRole::respond(Ok(users)))
+        manage::RemoveRole::respond(Ok(users))
     }
 
     #[tokio::test]
@@ -136,13 +133,11 @@ mod tests {
         );
         assert_eq!(
             task.await.unwrap(),
-            Request::Manage(
-                manage::RemoveRole {
-                    request_id: id(),
-                    role: "ro".into()
-                }
-                .request()
-            )
+            manage::RemoveRole {
+                request_id: id(),
+                role: "ro".into()
+            }
+            .request()
         );
     }
 
@@ -176,10 +171,7 @@ mod tests {
     #[tokio::test]
     async fn the_answer_to_another_call_is_an_error_too() {
         let dir = tempfile::tempdir().unwrap();
-        let (socket, _task) = serve(
-            dir.path(),
-            Response::Manage(manage::DefineRole::respond(Ok(()))),
-        );
+        let (socket, _task) = serve(dir.path(), manage::DefineRole::respond(Ok(())));
         let removal = Removal::Role(Role::from("ro"));
         let err = AshPriv::new(socket)
             .remove(&removal, id())
@@ -191,10 +183,7 @@ mod tests {
     #[tokio::test]
     async fn a_definition_is_sent_and_confirmed() {
         let dir = tempfile::tempdir().unwrap();
-        let (socket, task) = serve(
-            dir.path(),
-            Response::Manage(manage::DefineRole::respond(Ok(()))),
-        );
+        let (socket, task) = serve(dir.path(), manage::DefineRole::respond(Ok(())));
         let template: Template = b"role = \"ro\"".to_vec().try_into().unwrap();
         AshPriv::new(socket)
             .call(manage::DefineRole {
@@ -206,14 +195,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             task.await.unwrap(),
-            Request::Manage(
-                manage::DefineRole {
-                    request_id: id(),
-                    role: "ro".into(),
-                    template,
-                }
-                .request()
-            )
+            manage::DefineRole {
+                request_id: id(),
+                role: "ro".into(),
+                template,
+            }
+            .request()
         );
     }
 
@@ -222,7 +209,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (socket, _task) = serve(
             dir.path(),
-            Response::Manage(manage::DefineRole::respond(Err(Refusal::InvalidRoleFile))),
+            manage::DefineRole::respond(Err(Refusal::InvalidRoleFile)),
         );
         let err = AshPriv::new(socket)
             .call(manage::DefineRole {

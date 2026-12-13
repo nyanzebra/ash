@@ -12,7 +12,7 @@ use std::future::Future;
 use api::{
     AccountId, Reason, Role, Secret, account, admin,
     invite::Invite,
-    privileged::{Refusal, manage},
+    privileged::{self, Refusal, manage},
     provider::{Kind, Provider},
     role,
     rpc::Call,
@@ -101,7 +101,7 @@ fn revoked(sessions: &[session::SessionId]) -> Detail {
 /// Asks `ash-priv`, which gives up on a call after a while.
 async fn ask_priv<T>(ctx: &Ctx<'_>, call: T) -> crate::Result<T::Reply>
 where
-    T: Call<Request = manage::Request, Response = manage::Response, Error = Refusal>,
+    T: Call<Request = privileged::Request, Response = privileged::Response, Error = Refusal>,
 {
     let priv_ash = ctx
         .shared

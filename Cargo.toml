@@ -43,7 +43,7 @@ aya = "0.14"
 aya-ebpf = "0.2"
 aya-log-ebpf = "0.2"
 broto = { git = "https://github.com/nyanzebra/broto.git", rev = "08fd42a30cb71652516fc313fa6b31cb27228b8c", default-features = false, features = ["async"] }
-broto-buff = { git = "https://github.com/nyanzebra/broto-buff.git", rev = "a5042f80ff92cec39a627b323c163622a1909d98" }
+broto-buff = { git = "https://github.com/nyanzebra/broto-buff.git", rev = "7045963a6598b692f132a39ad0752e65b356e158" }
 cgroups = {
   git = "https://github.com/nyanzebra/cgroups.git",
   rev = "3367cfca8c8b52df1f022e4ec283c141f3b4fad8",

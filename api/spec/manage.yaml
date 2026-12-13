@@ -9,6 +9,8 @@ group: Manage
 error:
   module: crate::privileged
   name: Refusal
+parent:
+  module: crate::privileged
 
 calls:
   - name: RemoveAccount
