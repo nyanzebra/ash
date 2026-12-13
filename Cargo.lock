@@ -87,6 +87,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 name = "api"
 version = "0.1.0"
 dependencies = [
+ "api-macros",
  "base64 0.22.1",
  "broto",
  "derive_more",
@@ -102,6 +103,15 @@ dependencies = [
  "tokio-util",
  "uuid",
  "x509-parser",
+]
+
+[[package]]
+name = "api-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

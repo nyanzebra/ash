@@ -3,6 +3,7 @@ resolver = "3"
 members = [
   "access-control",
   "api",
+  "api-macros",
   "ash-priv",
   "auth",
   "client",

@@ -8,6 +8,7 @@ repository.workspace = true
 name = "api"
 
 [dependencies]
+api-macros = { path = "../api-macros" }
 broto = { workspace = true, features = ["async"] }
 derive_more = {
   workspace = true,

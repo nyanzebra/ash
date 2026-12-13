@@ -1,6 +1,6 @@
 use broto::Bounded;
 
-use crate::{Reason, Role, rpc::rpc, session::SessionId};
+use crate::{Reason, Role, rpc::calls, session::SessionId};
 
 /// The most a role definition can be, in bytes.
 pub const MAX_TEMPLATE_LEN: usize = 32768;
@@ -36,19 +36,27 @@ pub struct Diagnostics {
     pub items: Bounded<Vec<Diagnostic>, MAX_DIAGNOSTICS>,
 }
 
-rpc! {
-    Role, Reason {
-        /// Makes a role, or replaces what it may do. An empty `template` means
-        /// the role's file is already on the server.
-        Add { role: Role, template: Template } -> (), Change, Admin;
-        /// Removes a role. Answers with the sessions that were revoked.
-        Remove { role: Role } -> Vec<SessionId>, Change, Admin;
-        List {} -> Bounded<Vec<Role>, MAX_ROLES_ON_HOST>, Read, Admin;
-        /// The definition the server has for a role.
-        Get { role: Role } -> Template, Read, Admin;
-        /// What the server would say about a definition, changing nothing.
-        Validate { role: Role, template: Template } -> Diagnostics, Read, Admin;
-    }
+#[calls(Role, error = Reason)]
+pub enum Request {
+    /// Makes a role, or replaces what it may do. An empty `template` means
+    /// the role's file is already on the server.
+    #[call(reply = (), audit = Change, who = Admin)]
+    Add { role: Role, template: Template },
+
+    /// Removes a role. Answers with the sessions that were revoked.
+    #[call(reply = Vec<SessionId>, audit = Change, who = Admin)]
+    Remove { role: Role },
+
+    #[call(reply = Bounded<Vec<Role>, MAX_ROLES_ON_HOST>, audit = Read, who = Admin)]
+    List {},
+
+    /// The definition the server has for a role.
+    #[call(reply = Template, audit = Read, who = Admin)]
+    Get { role: Role },
+
+    /// What the server would say about a definition, changing nothing.
+    #[call(reply = Diagnostics, audit = Read, who = Admin)]
+    Validate { role: Role, template: Template },
 }
 
 #[cfg(test)]

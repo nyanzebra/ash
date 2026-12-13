@@ -10,25 +10,27 @@
 //! The invite is a bearer secret ([`Secret`]), and so is the address it goes
 //! to: neither is ever part of an error.
 
-use crate::{RequestId, Secret, provider::Provider, rpc::rpc};
+use crate::{RequestId, Secret, provider::Provider, rpc::calls};
 
 /// At most one provider of each kind is enabled.
 pub type Kinds = broto::Bounded<Vec<crate::provider::Kind>, 16>;
 
-rpc! {
-    only Notify, Refusal {
-        /// Sends an invite to the person a provider reaches. The invite and the
-        /// address are secrets: neither is ever part of an error.
-        Deliver {
-            request_id: RequestId,
-            provider: Provider,
-            invite: Secret,
-            expires_at: u64,
-            fingerprint: String,
-        } -> (), Admin, Server;
-        /// Which kinds of provider are set up.
-        Enabled { request_id: RequestId } -> Kinds, Read, Server;
-    }
+#[calls(Notify, error = Refusal, alone)]
+pub enum Request {
+    /// Sends an invite to the person a provider reaches. The invite and the
+    /// address are secrets: neither is ever part of an error.
+    #[call(reply = (), audit = Admin, who = Server)]
+    Deliver {
+        request_id: RequestId,
+        provider: Provider,
+        invite: Secret,
+        expires_at: u64,
+        fingerprint: String,
+    },
+
+    /// Which kinds of provider are set up.
+    #[call(reply = Kinds, audit = Read, who = Server)]
+    Enabled { request_id: RequestId },
 }
 
 #[derive(

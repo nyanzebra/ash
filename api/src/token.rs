@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use broto::Bounded;
 
-use super::{AccountId, Reason, Role, Token, Ttl, provider::Kind, rpc::rpc};
+use super::{AccountId, Reason, Role, Token, Ttl, provider::Kind, rpc::calls};
 
 /// The most tokens one [`List`] answers with.
 pub const PAGE_SIZE: usize = 100;
@@ -75,28 +75,34 @@ pub struct Page {
     pub next: Option<TokenId>,
 }
 
-rpc! {
-    Token, Reason {
-        /// A token for an account to enrol a certificate for a role.
-        Generate {
-            account_id: AccountId,
-            role: Role,
-            ttl: Ttl,
-            additional_device: bool,
-        } -> Token, Admin, Admin;
-        /// The same, sent by the server through a provider of the account: the
-        /// administrator never sees the token.
-        Deliver {
-            account_id: AccountId,
-            role: Role,
-            ttl: Ttl,
-            additional_device: bool,
-            kind: Kind,
-        } -> (), Admin, Admin;
-        List { after: Option<TokenId> } -> Page, Read, Admin;
-        /// Cancels an unredeemed token by its id.
-        Revoke { id: TokenId } -> (), Admin, Admin;
-    }
+#[calls(Token, error = Reason)]
+pub enum Request {
+    /// A token for an account to enrol a certificate for a role.
+    #[call(reply = Token, audit = Admin, who = Admin)]
+    Generate {
+        account_id: AccountId,
+        role: Role,
+        ttl: Ttl,
+        additional_device: bool,
+    },
+
+    /// The same, sent by the server through a provider of the account: the
+    /// administrator never sees the token.
+    #[call(reply = (), audit = Admin, who = Admin)]
+    Deliver {
+        account_id: AccountId,
+        role: Role,
+        ttl: Ttl,
+        additional_device: bool,
+        kind: Kind,
+    },
+
+    #[call(reply = Page, audit = Read, who = Admin)]
+    List { after: Option<TokenId> },
+
+    /// Cancels an unredeemed token by its id.
+    #[call(reply = (), audit = Admin, who = Admin)]
+    Revoke { id: TokenId },
 }
 
 #[cfg(test)]

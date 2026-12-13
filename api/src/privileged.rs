@@ -61,29 +61,50 @@ pub mod manage {
         AccountId, RequestId, Role,
         privileged::{Refusal, UnixUser},
         role::{Diagnostics, Template},
-        rpc::rpc,
+        rpc::calls,
     };
 
-    rpc! {
-        Manage in privileged, Refusal {
-            /// The account no longer exists: locks its users and kills their
-            /// processes, homes are purged later.
-            RemoveAccount { request_id: RequestId, account_id: AccountId } -> Vec<UnixUser>, Change, Server;
-            /// The role no longer exists, same for all its users.
-            RemoveRole { request_id: RequestId, role: Role } -> Vec<UnixUser>, Change, Server;
-            /// The account lost one role, same for the user of that role.
-            RemoveAccountRole {
-                request_id: RequestId,
-                account_id: AccountId,
-                role: Role,
-            } -> Vec<UnixUser>, Change, Server;
-            /// Checks a definition and installs it as the file of the role.
-            DefineRole { request_id: RequestId, role: Role, template: Template } -> (), Change, Server;
-            /// The text of the file of a role, if it is a trusted one.
-            ReadRole { request_id: RequestId, role: Role } -> Template, Read, Server;
-            /// What is wrong with a definition: nothing is stored.
-            CheckRole { request_id: RequestId, role: Role, template: Template } -> Diagnostics, Read, Server;
-        }
+    #[calls(Manage, error = Refusal, module = privileged)]
+    pub enum Request {
+        /// The account no longer exists: locks its users and kills their
+        /// processes, homes are purged later.
+        #[call(reply = Vec<UnixUser>, audit = Change, who = Server)]
+        RemoveAccount {
+            request_id: RequestId,
+            account_id: AccountId,
+        },
+
+        /// The role no longer exists, same for all its users.
+        #[call(reply = Vec<UnixUser>, audit = Change, who = Server)]
+        RemoveRole { request_id: RequestId, role: Role },
+
+        /// The account lost one role, same for the user of that role.
+        #[call(reply = Vec<UnixUser>, audit = Change, who = Server)]
+        RemoveAccountRole {
+            request_id: RequestId,
+            account_id: AccountId,
+            role: Role,
+        },
+
+        /// Checks a definition and installs it as the file of the role.
+        #[call(reply = (), audit = Change, who = Server)]
+        DefineRole {
+            request_id: RequestId,
+            role: Role,
+            template: Template,
+        },
+
+        /// The text of the file of a role, if it is a trusted one.
+        #[call(reply = Template, audit = Read, who = Server)]
+        ReadRole { request_id: RequestId, role: Role },
+
+        /// What is wrong with a definition: nothing is stored.
+        #[call(reply = Diagnostics, audit = Read, who = Server)]
+        CheckRole {
+            request_id: RequestId,
+            role: Role,
+            template: Template,
+        },
     }
 }
 

@@ -3,7 +3,7 @@ use broto::Bounded;
 use crate::{
     AccountId, Reason, Role, RoleList,
     provider::{self, InvalidProvider, Kind, Provider},
-    rpc::rpc,
+    rpc::calls,
     session::SessionId,
 };
 
@@ -60,21 +60,44 @@ pub struct Page {
     pub next: Option<AccountId>,
 }
 
-rpc! {
-    Account, Reason {
-        /// Makes an account, and a certificate authority for each role that has
-        /// none yet.
-        Add { account: Account } -> AccountId, Change, Admin;
-        AddRoles { account_id: AccountId, roles: RoleList } -> (), Change, Admin;
-        Get { id: AccountId } -> Account, Read, Admin;
-        /// Removes an account. Answers with the sessions that were revoked.
-        Remove { id: AccountId } -> Vec<SessionId>, Change, Admin;
-        RemoveRoles { account_id: AccountId, roles: RoleList } -> Vec<SessionId>, Change, Admin;
-        /// Sets providers: one of the same kind is replaced.
-        AddProviders { account_id: AccountId, providers: Providers } -> (), Change, Admin;
-        RemoveProviders { account_id: AccountId, kinds: Kinds } -> (), Change, Admin;
-        List { after: Option<AccountId> } -> Page, Read, Admin;
-    }
+#[calls(Account, error = Reason)]
+pub enum Request {
+    /// Makes an account, and a certificate authority for each role that has
+    /// none yet.
+    #[call(reply = AccountId, audit = Change, who = Admin)]
+    Add { account: Account },
+
+    #[call(reply = (), audit = Change, who = Admin)]
+    AddRoles {
+        account_id: AccountId,
+        roles: RoleList,
+    },
+
+    #[call(reply = Account, audit = Read, who = Admin)]
+    Get { id: AccountId },
+
+    /// Removes an account. Answers with the sessions that were revoked.
+    #[call(reply = Vec<SessionId>, audit = Change, who = Admin)]
+    Remove { id: AccountId },
+
+    #[call(reply = Vec<SessionId>, audit = Change, who = Admin)]
+    RemoveRoles {
+        account_id: AccountId,
+        roles: RoleList,
+    },
+
+    /// Sets providers: one of the same kind is replaced.
+    #[call(reply = (), audit = Change, who = Admin)]
+    AddProviders {
+        account_id: AccountId,
+        providers: Providers,
+    },
+
+    #[call(reply = (), audit = Change, who = Admin)]
+    RemoveProviders { account_id: AccountId, kinds: Kinds },
+
+    #[call(reply = Page, audit = Read, who = Admin)]
+    List { after: Option<AccountId> },
 }
 
 #[cfg(test)]

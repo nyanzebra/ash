@@ -2,7 +2,7 @@ use derive_more::{Constructor, Display, From, FromStr, Into};
 
 use broto::Bounded;
 
-use crate::{AccountId, Cert, Id, PublicKey, Reason, Role, Token, Ttl, rpc::rpc};
+use crate::{AccountId, Cert, Id, PublicKey, Reason, Role, Token, Ttl, rpc::calls};
 
 #[derive(
     Copy,
@@ -76,17 +76,23 @@ pub struct Page {
     pub next: Option<SessionId>,
 }
 
-rpc! {
-    Session, Reason {
-        /// Redeems a token for a certificate for the key in `public_key`.
-        Auth { token: Token, public_key: PublicKey } -> Session, Authentication, Anyone;
-        /// The sessions of an account that are still good: `ashd` asks it.
-        Get { account_id: AccountId } -> Vec<Session>, Read, Server;
-        Revoke { session_id: SessionId } -> (), Admin, Admin;
-        List {
-            account_id: Option<AccountId>,
-            role: Option<Role>,
-            after: Option<SessionId>,
-        } -> Page, Read, Admin;
-    }
+#[calls(Session, error = Reason)]
+pub enum Request {
+    /// Redeems a token for a certificate for the key in `public_key`.
+    #[call(reply = Session, audit = Authentication, who = Anyone)]
+    Auth { token: Token, public_key: PublicKey },
+
+    /// The sessions of an account that are still good: `ashd` asks it.
+    #[call(reply = Vec<Session>, audit = Read, who = Server)]
+    Get { account_id: AccountId },
+
+    #[call(reply = (), audit = Admin, who = Admin)]
+    Revoke { session_id: SessionId },
+
+    #[call(reply = Page, audit = Read, who = Admin)]
+    List {
+        account_id: Option<AccountId>,
+        role: Option<Role>,
+        after: Option<SessionId>,
+    },
 }
