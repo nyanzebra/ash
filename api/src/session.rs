@@ -1,6 +1,4 @@
-use std::fmt::Display;
-
-use derive_more::{Constructor, From, Into};
+use derive_more::{Constructor, Display, From, FromStr, Into};
 
 use crate::{AccountId, Cert, CorrelationId, Id, PublicKey, Role, Token, Ttl};
 
@@ -16,9 +14,12 @@ use crate::{AccountId, Cert, CorrelationId, Id, PublicKey, Role, Token, Ttl};
     Constructor,
     From,
     Into,
+    Display,
+    FromStr,
     broto::Encode,
     broto::Decode,
 )]
+#[from(Id, u128)]
 pub struct SessionId(Id);
 
 impl SessionId {
@@ -36,12 +37,6 @@ impl From<SessionId> for [u8; size_of::<SessionId>()] {
 impl From<[u8; size_of::<SessionId>()]> for SessionId {
     fn from(bytes: [u8; size_of::<SessionId>()]) -> Self {
         Self(Id::from(bytes))
-    }
-}
-
-impl Display for SessionId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
     }
 }
 

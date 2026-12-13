@@ -27,13 +27,35 @@ pub enum Provider {
 
 /// What a [`Provider`] is, without the person it reaches.
 #[derive(
-    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, broto::Encode, broto::Decode,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    strum::Display,
+    strum::EnumIter,
+    strum::EnumString,
+    strum::IntoStaticStr,
+    broto::Encode,
+    broto::Decode,
+)]
+#[strum(
+    serialize_all = "lowercase",
+    parse_err_ty = InvalidProvider,
+    parse_err_fn = unknown_kind
 )]
 pub enum Kind {
     Email,
     Ntfy,
     Slack,
     Discord,
+}
+
+fn unknown_kind(name: &str) -> InvalidProvider {
+    InvalidProvider::UnknownKind(name.to_owned())
 }
 
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
@@ -53,32 +75,8 @@ pub enum InvalidProvider {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Email, Kind::Ntfy, Kind::Slack, Kind::Discord];
-
     pub fn name(self) -> &'static str {
-        match self {
-            Kind::Email => "email",
-            Kind::Ntfy => "ntfy",
-            Kind::Slack => "slack",
-            Kind::Discord => "discord",
-        }
-    }
-}
-
-impl Display for Kind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
-impl FromStr for Kind {
-    type Err = InvalidProvider;
-
-    fn from_str(name: &str) -> Result<Self, Self::Err> {
-        Kind::ALL
-            .into_iter()
-            .find(|kind| kind.name() == name)
-            .ok_or_else(|| InvalidProvider::UnknownKind(name.to_owned()))
+        self.into()
     }
 }
 
@@ -389,7 +387,7 @@ mod tests {
 
         #[test]
         fn every_kind_round_trips_through_its_name() {
-            for kind in Kind::ALL {
+            for kind in <Kind as strum::IntoEnumIterator>::iter() {
                 assert_eq!(kind.name().parse::<Kind>().unwrap(), kind);
             }
         }

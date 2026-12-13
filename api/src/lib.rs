@@ -1,6 +1,4 @@
-use std::fmt::Display;
-
-use derive_more::{AsRef, Constructor, From, Into};
+use derive_more::{AsRef, Constructor, Display, From, FromStr, Into};
 
 pub mod account;
 pub mod admin;
@@ -48,6 +46,8 @@ pub struct Ttl(u64);
     Constructor,
     From,
     Into,
+    Display,
+    FromStr,
     broto::Encode,
     broto::Decode,
 )]
@@ -71,12 +71,6 @@ impl From<[u8; size_of::<Id>()]> for Id {
     }
 }
 
-impl Display for Id {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
 #[derive(
     Copy,
     Clone,
@@ -89,20 +83,17 @@ impl Display for Id {
     Constructor,
     From,
     Into,
+    Display,
+    FromStr,
     broto::Encode,
     broto::Decode,
 )]
+#[from(Id, u128)]
 pub struct CorrelationId(Id);
 
 impl CorrelationId {
     pub fn generate() -> Self {
         Self(Id::generate())
-    }
-}
-
-impl From<u128> for CorrelationId {
-    fn from(value: u128) -> Self {
-        value.to_be_bytes().into()
     }
 }
 
@@ -118,12 +109,6 @@ impl From<CorrelationId> for [u8; size_of::<CorrelationId>()] {
     }
 }
 
-impl Display for CorrelationId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
 #[derive(
     Clone,
     Debug,
@@ -136,17 +121,12 @@ impl Display for CorrelationId {
     Constructor,
     From,
     Into,
+    Display,
     broto::Encode,
     broto::Decode,
 )]
 #[from(String, &str)]
 pub struct Role(#[as_ref(str)] String);
-
-impl Display for Role {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
 
 #[derive(
     Clone, Debug, Eq, PartialEq, AsRef, Constructor, From, Into, broto::Encode, broto::Decode,
@@ -210,26 +190,17 @@ pub struct Cert(#[as_ref(str)] String);
     Constructor,
     From,
     Into,
+    Display,
+    FromStr,
     broto::Encode,
     broto::Decode,
 )]
+#[from(Id, u128)]
 pub struct AccountId(Id);
-
-impl Display for AccountId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
 
 impl AccountId {
     pub fn generate() -> Self {
         Self(Id::generate())
-    }
-}
-
-impl From<u128> for AccountId {
-    fn from(value: u128) -> Self {
-        value.to_be_bytes().into()
     }
 }
 
@@ -257,26 +228,17 @@ impl From<AccountId> for [u8; size_of::<AccountId>()] {
     Constructor,
     From,
     Into,
+    Display,
+    FromStr,
     broto::Encode,
     broto::Decode,
 )]
+#[from(Id, u128)]
 pub struct AdminId(Id);
-
-impl Display for AdminId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
 
 impl AdminId {
     pub fn generate() -> Self {
         Self(Id::generate())
-    }
-}
-
-impl From<u128> for AdminId {
-    fn from(value: u128) -> Self {
-        value.to_be_bytes().into()
     }
 }
 

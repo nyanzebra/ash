@@ -1,4 +1,4 @@
-use std::{fmt, str::FromStr};
+use std::str::FromStr;
 
 use super::{AccountId, CorrelationId, Role, Token, Ttl, provider::Kind};
 
@@ -9,21 +9,21 @@ pub const PAGE_SIZE: usize = 100;
 /// `authd` keeps of the token, as 16 hex digits. Enough to tell tokens apart
 /// and to revoke one, useless for redeeming it.
 #[derive(
-    Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, broto::Encode, broto::Decode,
+    Copy,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    derive_more::Display,
+    derive_more::From,
+    broto::Encode,
+    broto::Decode,
 )]
+#[display("{_0:016x}")]
 pub struct TokenId(u64);
-
-impl From<u64> for TokenId {
-    fn from(id: u64) -> Self {
-        Self(id)
-    }
-}
-
-impl fmt::Display for TokenId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:016x}", self.0)
-    }
-}
 
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
 #[error("a token id is 16 hex digits")]

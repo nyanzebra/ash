@@ -29,9 +29,8 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow};
 use api::{
-    AccountId, AdminId, Role, Ttl, account,
+    Role, Ttl, account,
     provider::{Kind, Provider},
-    session::SessionId,
     token::{self, TokenId},
 };
 use clap::Args as ClapArgs;
@@ -554,7 +553,7 @@ impl State {
             "sessions" if get => {
                 let account = request.param("account").filter(|a| !a.is_empty());
                 let named = request.param("role").filter(|r| !r.is_empty());
-                let account = account.as_deref().map(account_id).transpose()?;
+                let account = account.as_deref().map(id).transpose()?;
                 let named = named.map(role).transpose()?;
                 let sessions = remote.sessions(account, named).await?;
                 Ok(json!(
@@ -596,27 +595,27 @@ impl State {
             }
             "account-remove" => {
                 let body: Id = request.json()?;
-                let revoked = remote.remove_account(account_id(&body.id)?).await?;
+                let revoked = remote.remove_account(id(&body.id)?).await?;
                 Ok(json!({ "revoked_sessions": revoked.len() }))
             }
             "account-roles-add" => {
                 let body: AccountRoles = request.json()?;
                 remote
-                    .add_account_roles(account_id(&body.id)?, roles(body.roles)?)
+                    .add_account_roles(id(&body.id)?, roles(body.roles)?)
                     .await?;
                 Ok(json!({}))
             }
             "account-roles-remove" => {
                 let body: AccountRoles = request.json()?;
                 let revoked = remote
-                    .remove_account_roles(account_id(&body.id)?, roles(body.roles)?)
+                    .remove_account_roles(id(&body.id)?, roles(body.roles)?)
                     .await?;
                 Ok(json!({ "revoked_sessions": revoked.len() }))
             }
             "account-providers-add" => {
                 let body: AccountProviders = request.json()?;
                 remote
-                    .add_account_providers(account_id(&body.id)?, providers(&body.providers)?)
+                    .add_account_providers(id(&body.id)?, providers(&body.providers)?)
                     .await?;
                 Ok(json!({}))
             }
@@ -628,7 +627,7 @@ impl State {
                     .map(|k| k.parse::<Kind>().map_err(|e| fail(400, e.to_string())))
                     .collect::<Result<Vec<_>, _>>()?;
                 remote
-                    .remove_account_providers(account_id(&body.id)?, kinds)
+                    .remove_account_providers(id(&body.id)?, kinds)
                     .await?;
                 Ok(json!({}))
             }
@@ -645,7 +644,7 @@ impl State {
             }
             "token" => {
                 let body: TokenRequest = request.json()?;
-                let (account, role) = (account_id(&body.account)?, role(body.role)?);
+                let (account, role) = (id(&body.account)?, role(body.role)?);
                 let ttl = Ttl::from(body.ttl.unwrap_or(DEFAULT_CERT_TTL_SECS));
                 match body.deliver {
                     Some(kind) => {
@@ -695,14 +694,12 @@ impl State {
             }
             "admin-revoke" => {
                 let body: Id = request.json()?;
-                remote.revoke_admin(AdminId::from(id(&body.id)?)).await?;
+                remote.revoke_admin(id(&body.id)?).await?;
                 Ok(json!({}))
             }
             "session-revoke" => {
                 let body: Id = request.json()?;
-                remote
-                    .revoke_session(SessionId::from(id(&body.id)?))
-                    .await?;
+                remote.revoke_session(id(&body.id)?).await?;
                 Ok(json!({}))
             }
             _ => Err(fail(404, "no such call")),
@@ -737,12 +734,8 @@ fn token_json(entry: &token::Entry) -> Value {
     })
 }
 
-fn id(text: &str) -> Result<api::Id, Fail> {
+fn id<T: std::str::FromStr>(text: &str) -> Result<T, Fail> {
     parse_id(text).map_err(|e| fail(400, e.to_string()))
-}
-
-fn account_id(text: &str) -> Result<AccountId, Fail> {
-    id(text).map(AccountId::from)
 }
 
 fn role(name: String) -> Result<Role, Fail> {

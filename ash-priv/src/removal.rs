@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-use api::{AccountId, Role, identity::parse_id};
+use api::{AccountId, Role};
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
@@ -45,7 +45,7 @@ pub fn parse_passwd(passwd: &str, policy: &Policy) -> Vec<Managed> {
             let (name, _, uid, _, gecos) = (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
             let uid: u32 = uid.parse().ok()?;
             let (account, role) = gecos.strip_prefix("ash ")?.split_once('/')?;
-            let (account, role) = (AccountId::from(parse_id(account)?), Role::from(role));
+            let (account, role) = (account.parse::<AccountId>().ok()?, Role::from(role));
             // The label must be the canonical one, "007" is not account 7.
             let ours = policy.contains(uid)
                 && name == names::user_name(account, &role)

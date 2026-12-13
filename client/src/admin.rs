@@ -4,6 +4,7 @@ use std::{
     fs,
     io::Write as _,
     path::{Path, PathBuf},
+    str::FromStr,
     time::SystemTime,
 };
 
@@ -251,12 +252,10 @@ pub(crate) async fn connect(profile: &Profile, info: &Info) -> Result<Connection
     Connection::open(&info.authd, &connector).await
 }
 
-pub(crate) fn parse_id(text: &str) -> Result<api::Id> {
-    api::identity::parse_id(text).ok_or_else(|| anyhow!("`{text}` is not an id (a decimal number)"))
-}
-
-fn account_id(text: &str) -> Result<AccountId> {
-    Ok(AccountId::from(parse_id(text)?))
+/// Any of the ids: the decimal number that `Display` writes.
+pub(crate) fn parse_id<T: FromStr>(text: &str) -> Result<T> {
+    text.parse()
+        .map_err(|_| anyhow!("`{text}` is not an id (a decimal number)"))
 }
 
 pub(crate) fn parse_roles(roles: Vec<String>) -> Result<Vec<Role>> {
@@ -311,18 +310,18 @@ async fn execute(remote: &Remote, command: Command) -> Result<()> {
             println!("account {}", remote.add_account(account).await?);
         }
         Command::AccountRemove { id } => {
-            let revoked = remote.remove_account(account_id(&id)?).await?;
+            let revoked = remote.remove_account(parse_id(&id)?).await?;
             println!("removed; revoked sessions: {}", sessions_list(&revoked));
         }
         Command::AccountRolesAdd { id, roles } => {
             remote
-                .add_account_roles(account_id(&id)?, parse_roles(roles)?)
+                .add_account_roles(parse_id(&id)?, parse_roles(roles)?)
                 .await?;
             println!("roles added");
         }
         Command::AccountRolesRemove { id, roles } => {
             let revoked = remote
-                .remove_account_roles(account_id(&id)?, parse_roles(roles)?)
+                .remove_account_roles(parse_id(&id)?, parse_roles(roles)?)
                 .await?;
             println!(
                 "roles removed; revoked sessions: {}",
@@ -331,13 +330,13 @@ async fn execute(remote: &Remote, command: Command) -> Result<()> {
         }
         Command::AccountProvidersAdd { id, providers } => {
             remote
-                .add_account_providers(account_id(&id)?, providers)
+                .add_account_providers(parse_id(&id)?, providers)
                 .await?;
             println!("providers set");
         }
         Command::AccountProvidersRemove { id, kinds } => {
             remote
-                .remove_account_providers(account_id(&id)?, kinds)
+                .remove_account_providers(parse_id(&id)?, kinds)
                 .await?;
             println!("providers removed");
         }
@@ -380,7 +379,7 @@ async fn execute(remote: &Remote, command: Command) -> Result<()> {
         } => {
             remote
                 .deliver_token(
-                    account_id(&account)?,
+                    parse_id(&account)?,
                     parse_role(role)?,
                     Ttl::from(ttl),
                     additional_device,
@@ -403,7 +402,7 @@ async fn execute(remote: &Remote, command: Command) -> Result<()> {
         } => {
             let token = remote
                 .token(
-                    account_id(&account)?,
+                    parse_id(&account)?,
                     parse_role(role)?,
                     Ttl::from(ttl),
                     additional_device,
@@ -464,11 +463,11 @@ async fn execute(remote: &Remote, command: Command) -> Result<()> {
         Command::Accounts => print!("{}", accounts_table(&remote.accounts().await?)),
         Command::Admins => print!("{}", admins_table(&remote.admins().await?)),
         Command::AdminRevoke { id } => {
-            remote.revoke_admin(AdminId::from(parse_id(&id)?)).await?;
+            remote.revoke_admin(parse_id(&id)?).await?;
             println!("admin revoked");
         }
         Command::Sessions { account, role } => {
-            let account = account.as_deref().map(account_id).transpose()?;
+            let account = account.as_deref().map(parse_id).transpose()?;
             let role = role.map(parse_role).transpose()?;
             println!("{:<40} {:<40} {:<24} EXPIRES", "SESSION", "ACCOUNT", "ROLE");
             for s in &remote.sessions(account, role).await? {
@@ -482,9 +481,7 @@ async fn execute(remote: &Remote, command: Command) -> Result<()> {
             }
         }
         Command::SessionRevoke { id } => {
-            remote
-                .revoke_session(session::SessionId::from(parse_id(&id)?))
-                .await?;
+            remote.revoke_session(parse_id(&id)?).await?;
             println!("session revoked");
         }
     }
@@ -686,9 +683,10 @@ mod tests {
 
     #[test]
     fn ids_and_roles_are_validated() {
-        assert_eq!(parse_id("42").unwrap(), api::Id::from(42u128));
-        assert!(parse_id("x").is_err());
-        assert!(parse_id("-1").is_err());
+        assert_eq!(parse_id::<api::Id>("42").unwrap(), api::Id::from(42u128));
+        assert!(parse_id::<api::Id>("x").is_err());
+        assert!(parse_id::<api::Id>("-1").is_err());
+        assert!(parse_id::<AccountId>("7").is_ok());
         assert!(parse_role("ro".to_owned()).is_ok());
         assert!(parse_role("../etc".to_owned()).is_err());
         assert!(parse_role("RO".to_owned()).is_err());

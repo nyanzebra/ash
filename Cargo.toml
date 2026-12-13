@@ -54,6 +54,7 @@ daemon = {
 }
 dashmap = "6"
 derive_more = "2"
+strum = { version = "0.27", features = ["derive"] }
 env_logger = "0.11"
 exacl = "0.13"
 fjall = "3.1"

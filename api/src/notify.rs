@@ -47,7 +47,7 @@ pub enum Response {
     #[tag(2)]
     Enabled {
         correlation_id: CorrelationId,
-        /// At most one per kind, so at most [`Kind::ALL`].
+        /// At most one per kind, so at most one of each [`Kind`].
         #[bound(16)]
         kinds: Vec<Kind>,
     },

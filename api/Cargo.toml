@@ -11,9 +11,10 @@ name = "api"
 broto = { workspace = true, features = ["async"] }
 derive_more = {
   workspace = true,
-  features = ["as_ref", "constructor", "display", "from", "into"]
+  features = ["as_ref", "constructor", "display", "from", "from_str", "into"]
 }
 futures-util = { workspace = true }
+strum = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util"] }
 tokio-util = { workspace = true, features = ["compat"] }

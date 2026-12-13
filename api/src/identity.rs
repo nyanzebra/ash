@@ -3,7 +3,7 @@
 //! authd writes these into the URI SANs of every leaf certificate and `ashd`
 //! reads them back, so both sides must agree on the exact spelling.
 
-use crate::{AccountId, Id, Role, session::SessionId};
+use crate::{AccountId, Role, session::SessionId};
 
 pub const URN_ROLE: &str = "urn:ash:role:";
 pub const URN_ACCOUNT: &str = "urn:ash:account:";
@@ -53,14 +53,10 @@ pub fn admin_uri(admin_id: crate::AdminId) -> String {
     format!("{URN_ADMIN}{admin_id}")
 }
 
-/// Parses the decimal form that `Display` writes for ids.
-pub fn parse_id(s: &str) -> Option<Id> {
-    s.parse::<u128>().ok().map(Id::from)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Id;
 
     #[test]
     fn role_name_validation() {
@@ -86,8 +82,8 @@ mod tests {
     #[test]
     fn id_roundtrip() {
         let id = Id::from(0x1234_5678_9abc_def0_u128);
-        assert_eq!(parse_id(&id.to_string()), Some(id));
-        assert_eq!(parse_id("nope"), None);
-        assert_eq!(parse_id(""), None);
+        assert_eq!(id.to_string().parse(), Ok(id));
+        assert!("nope".parse::<Id>().is_err());
+        assert!("".parse::<Id>().is_err());
     }
 }

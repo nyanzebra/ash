@@ -16,7 +16,6 @@ pub use error::{Claim, Error};
 
 use super::{
     ADMIN_CA_COMMON_NAME, URN_ACCOUNT, URN_ADMIN, URN_ROLE, URN_SESSION, intermediate_common_name,
-    parse_id,
 };
 use crate::{AccountId, AdminId, Role, session::SessionId};
 
@@ -107,12 +106,12 @@ where
         .next()
         .and_then(|cn| cn.as_str().ok())
         .map(str::to_owned);
-    let id = |value: &Option<String>, claim: Claim| {
+    fn id<T: std::str::FromStr>(value: &Option<String>, claim: Claim) -> Result<T, Error> {
         value
             .as_deref()
-            .and_then(parse_id)
+            .and_then(|text| text.parse().ok())
             .ok_or(Error::InvalidId(claim))
-    };
+    }
 
     let subject = match (&role, &account, &session, &admin) {
         (None, None, None, Some(_)) => {
@@ -120,7 +119,7 @@ where
                 return Err(Error::NotFromAdminCa);
             }
             Subject::Admin {
-                admin_id: AdminId::from(id(&admin, Claim::Admin)?),
+                admin_id: id(&admin, Claim::Admin)?,
             }
         }
         (Some(_), Some(_), Some(_), None) => {
@@ -134,8 +133,8 @@ where
             }
             Subject::Session {
                 role,
-                account_id: AccountId::from(id(&account, Claim::Account)?),
-                session_id: SessionId::from(id(&session, Claim::Session)?),
+                account_id: id(&account, Claim::Account)?,
+                session_id: id(&session, Claim::Session)?,
             }
         }
         _ => return Err(Error::IncompleteIdentity),

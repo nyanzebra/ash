@@ -30,7 +30,7 @@ fn key(id: SessionId) -> [u8; size_of::<SessionId>()] {
 }
 
 fn parse(s: &str) -> Option<Id> {
-    api::identity::parse_id(s)
+    s.parse().ok()
 }
 
 impl SessionLog {
