@@ -87,22 +87,41 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 name = "api"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "ash-role",
+ "ash-types",
  "broto",
  "broto-buff",
  "derive_more",
  "futures",
- "futures-util",
- "rcgen",
- "serde",
- "serde_json",
- "strum",
  "thiserror",
- "time",
  "tokio",
- "tokio-util",
- "uuid",
- "x509-parser",
+ "yaml_serde",
+]
+
+[[package]]
+name = "api-notify"
+version = "0.1.0"
+dependencies = [
+ "ash-types",
+ "broto",
+ "broto-buff",
+ "futures",
+ "thiserror",
+ "yaml_serde",
+]
+
+[[package]]
+name = "api-priv"
+version = "0.1.0"
+dependencies = [
+ "ash-role",
+ "ash-term",
+ "ash-types",
+ "broto",
+ "broto-buff",
+ "derive_more",
+ "thiserror",
+ "tokio",
  "yaml_serde",
 ]
 
@@ -112,9 +131,15 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "api",
+ "ash-identity",
+ "ash-invite",
+ "ash-role",
+ "ash-term",
+ "ash-types",
  "axum",
  "base64 0.22.1",
  "broto",
+ "broto-buff",
  "clap",
  "env_logger",
  "futures-util",
@@ -137,6 +162,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ash-identity"
+version = "0.1.0"
+dependencies = [
+ "ash-types",
+ "derive_more",
+ "rcgen",
+ "thiserror",
+ "time",
+ "x509-parser",
+]
+
+[[package]]
+name = "ash-invite"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "ash-log"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -153,9 +200,11 @@ name = "ash-notify"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "api",
+ "api-notify",
+ "ash-types",
  "audit-log",
  "aws-lc-rs",
+ "broto-buff",
  "clap",
  "daemon",
  "ipc",
@@ -179,9 +228,13 @@ version = "0.1.0"
 dependencies = [
  "access-control",
  "anyhow",
- "api",
+ "api-priv",
+ "ash-role",
+ "ash-term",
+ "ash-types",
  "audit-log",
  "aws-lc-rs",
+ "broto-buff",
  "cgroups",
  "clap",
  "daemon",
@@ -204,13 +257,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "ash-role"
+version = "0.1.0"
+dependencies = [
+ "broto",
+ "broto-buff",
+ "yaml_serde",
+]
+
+[[package]]
+name = "ash-term"
+version = "0.1.0"
+dependencies = [
+ "broto",
+ "broto-buff",
+ "futures-util",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "yaml_serde",
+]
+
+[[package]]
+name = "ash-types"
+version = "0.1.0"
+dependencies = [
+ "broto",
+ "broto-buff",
+ "derive_more",
+ "futures",
+ "strum",
+ "thiserror",
+ "uuid",
+ "yaml_serde",
+]
+
+[[package]]
 name = "ashd"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "api",
+ "api-priv",
+ "ash-identity",
+ "ash-term",
+ "ash-types",
  "audit-log",
  "broto",
+ "broto-buff",
  "clap",
  "daemon",
  "futures-util",
@@ -300,9 +394,16 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "api",
+ "api-notify",
+ "api-priv",
+ "ash-identity",
+ "ash-invite",
+ "ash-role",
+ "ash-types",
  "audit-log",
  "aws-lc-rs",
  "broto",
+ "broto-buff",
  "clap",
  "daemon",
  "derive_more",
@@ -2697,7 +2798,6 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.3",
  "js-sys",
- "serde_core",
  "wasm-bindgen",
 ]
 

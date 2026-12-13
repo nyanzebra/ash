@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use api::PublicKey;
+use ash_types::PublicKey;
 use aws_lc_rs::digest::{SHA256, digest};
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
 use rustls_pki_types::{CertificateDer, pem::PemObject as _};
@@ -121,10 +121,10 @@ mod tests {
         let ders: Vec<_> = CertificateDer::pem_slice_iter(chain.as_bytes())
             .collect::<Result<_, _>>()
             .unwrap();
-        let claims = api::identity::x509::claims(&ders).unwrap();
+        let claims = ash_identity::x509::claims(&ders).unwrap();
         assert!(matches!(
             claims.subject,
-            api::identity::x509::Subject::Admin { .. }
+            ash_identity::x509::Subject::Admin { .. }
         ));
 
         // second run refuses, and changes nothing

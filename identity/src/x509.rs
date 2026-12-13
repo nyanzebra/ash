@@ -17,7 +17,7 @@ pub use error::{Claim, Error};
 use super::{
     ADMIN_CA_COMMON_NAME, URN_ACCOUNT, URN_ADMIN, URN_ROLE, URN_SESSION, intermediate_common_name,
 };
-use crate::{AccountId, AdminId, Role, session::SessionId};
+use ash_types::{AccountId, AdminId, Role, SessionId};
 
 /// What a certificate says its holder is.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -268,7 +268,7 @@ mod tests {
         assert_eq!(
             claims.subject,
             Subject::Admin {
-                admin_id: AdminId::from(crate::Id::from(42u128))
+                admin_id: AdminId::from(ash_types::Id::from(42u128))
             }
         );
     }

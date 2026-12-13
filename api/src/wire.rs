@@ -2,7 +2,7 @@
 //! response with the id of the request it answers, tagged with the version of
 //! the protocol it speaks.
 
-use crate::RequestId;
+use ash_types::RequestId;
 
 pub use crate::generated::wire::*;
 

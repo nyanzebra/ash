@@ -5,7 +5,13 @@ edition.workspace = true
 repository.workspace = true
 
 [dependencies]
-api = { path = "../api", features = ["invite", "x509"] }
+api = { path = "../api" }
+ash-identity = { path = "../identity" }
+ash-invite = { path = "../invite" }
+ash-role = { path = "../role" }
+ash-term = { path = "../term" }
+ash-types = { path = "../types" }
+broto-buff = { workspace = true }
 
 anyhow = { workspace = true }
 axum = { workspace = true }

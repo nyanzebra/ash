@@ -27,7 +27,8 @@ use std::{
     time::Duration,
 };
 
-use api::{privileged::Pid, term::Size};
+use api_priv::Pid;
+use ash_term::Size;
 use nix::{
     fcntl::{FcntlArg, FdFlag, OFlag, fcntl},
     pty::{Winsize, openpty},

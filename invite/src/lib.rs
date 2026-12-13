@@ -4,7 +4,7 @@
 //! `ash-invite:v1:<base64url-no-padding(json)>`. It carries the one-time token,
 //! which is a bearer secret, so it is only ever read from a file, stdin or a
 //! prompt, never from the command line. `authd` builds it, `ash` reads it, and
-//! `ash-notify` carries it as an opaque [`Secret`](crate::Secret).
+//! `ash-notify` carries it as an opaque `Secret`.
 //!
 //! This is the format only. What makes an invite acceptable (a reachable
 //! `authd`, a real root CA, not expired) is for whoever is about to use it.

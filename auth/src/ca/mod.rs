@@ -4,7 +4,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use api::{AccountId, AdminId, PublicKey, Role, Ttl, identity, session::SessionId};
+use ash_identity as identity;
+use ash_types::{AccountId, AdminId, PublicKey, Role, SessionId, Ttl};
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, CertificateSigningRequestParams,
     DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose,

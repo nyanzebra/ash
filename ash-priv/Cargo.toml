@@ -14,7 +14,11 @@ path = "src/lib.rs"
 
 [dependencies]
 access-control = { path = "../access-control" }
-api = { path = "../api" }
+api-priv = { path = "../api-priv" }
+ash-role = { path = "../role" }
+ash-term = { path = "../term" }
+ash-types = { path = "../types" }
+broto-buff = { workspace = true }
 audit-log = { path = "../log" }
 ebpf = { path = "../ebpf" }
 ipc = { path = "../ipc" }

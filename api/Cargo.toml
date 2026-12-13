@@ -3,33 +3,18 @@ name = "api"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
+description = "The protocol between the clients, authd and ashd."
 
 [lib]
 name = "api"
 
 [dependencies]
+ash-role = { path = "../role" }
+ash-types = { path = "../types" }
 broto = { workspace = true, features = ["async"] }
-# The generated `Call` and `Handler` impls name its traits, so it is also a
-# normal dependency, not only a build one.
 broto-buff = { workspace = true }
-derive_more = {
-  workspace = true,
-  features = ["as_ref", "constructor", "display", "from", "from_str", "into"]
-}
-futures-util = { workspace = true }
-strum = { workspace = true }
+derive_more = { workspace = true, features = ["from"] }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["io-util"] }
-tokio-util = { workspace = true, features = ["compat"] }
-uuid = { workspace = true, features = ["serde", "v4"] }
-
-# Reading the claims out of certificates, for `authd` and `ashd`.
-x509-parser = { workspace = true, optional = true }
-
-# The invite: built by `authd`, read by `ash`.
-base64 = { version = "0.22", optional = true }
-serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
 
 [build-dependencies]
 broto-buff = { workspace = true }
@@ -37,11 +22,4 @@ yaml_serde = "0.10"
 
 [dev-dependencies]
 futures = "0.3"
-rcgen = { workspace = true }
-time = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
-x509-parser = { workspace = true }
-
-[features]
-invite = ["dep:base64", "dep:serde", "dep:serde_json"]
-x509 = ["dep:x509-parser"]

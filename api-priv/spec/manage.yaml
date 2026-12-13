@@ -7,10 +7,10 @@
 # The first half of each call's name: "Manage.RemoveAccount".
 group: Manage
 error:
-  module: crate::privileged
+  module: crate
   name: Refusal
 parent:
-  module: crate::privileged
+  module: crate
 protocol:
   derive: &common
     - Clone
@@ -27,16 +27,16 @@ calls:
       - name: request_id
         type:
           name: RequestId
-          module: crate
+          module: ash_types
       - name: account_id
         type:
           name: AccountId
-          module: crate
+          module: ash_types
     reply:
       kind: Vec
       of:
         name: UnixUser
-        module: crate::privileged
+        module: crate
     derive: *common
 
   - name: RemoveRole
@@ -45,16 +45,16 @@ calls:
       - name: request_id
         type:
           name: RequestId
-          module: crate
+          module: ash_types
       - name: role
         type:
           name: Role
-          module: crate
+          module: ash_types
     reply:
       kind: Vec
       of:
         name: UnixUser
-        module: crate::privileged
+        module: crate
     derive: *common
 
   - name: RemoveAccountRole
@@ -63,20 +63,20 @@ calls:
       - name: request_id
         type:
           name: RequestId
-          module: crate
+          module: ash_types
       - name: account_id
         type:
           name: AccountId
-          module: crate
+          module: ash_types
       - name: role
         type:
           name: Role
-          module: crate
+          module: ash_types
     reply:
       kind: Vec
       of:
         name: UnixUser
-        module: crate::privileged
+        module: crate
     derive: *common
 
   - name: DefineRole
@@ -85,15 +85,15 @@ calls:
       - name: request_id
         type:
           name: RequestId
-          module: crate
+          module: ash_types
       - name: role
         type:
           name: Role
-          module: crate
+          module: ash_types
       - name: template
         type:
           name: Template
-          module: crate::role
+          module: ash_role
     reply:
       kind: Unit
     derive: *common
@@ -104,14 +104,14 @@ calls:
       - name: request_id
         type:
           name: RequestId
-          module: crate
+          module: ash_types
       - name: role
         type:
           name: Role
-          module: crate
+          module: ash_types
     reply:
       name: Template
-      module: crate::role
+      module: ash_role
     derive: *common
 
   - name: CheckRole
@@ -120,16 +120,16 @@ calls:
       - name: request_id
         type:
           name: RequestId
-          module: crate
+          module: ash_types
       - name: role
         type:
           name: Role
-          module: crate
+          module: ash_types
       - name: template
         type:
           name: Template
-          module: crate::role
+          module: ash_role
     reply:
       name: Diagnostics
-      module: crate::role
+      module: ash_role
     derive: *common

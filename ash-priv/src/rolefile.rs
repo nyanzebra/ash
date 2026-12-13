@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use api::Role;
+use ash_types::Role;
 use serde::{Deserialize, Deserializer};
 
 use crate::{Error, Result, sandbox::SandboxConfig};

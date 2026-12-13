@@ -9,7 +9,7 @@ use std::{
     process::Command,
 };
 
-use api::{AccountId, Role};
+use ash_types::{AccountId, Role};
 use nix::unistd::{Gid, Group, Uid, User};
 
 use crate::{Error, Result, names};

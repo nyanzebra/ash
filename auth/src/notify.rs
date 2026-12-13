@@ -4,12 +4,9 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use api::{
-    RequestId, Secret,
-    notify::{Deliver, Refusal, Request, Response},
-    provider::Provider,
-    rpc::Call as _,
-};
+use api_notify::{Deliver, Refusal, Request, Response};
+use ash_types::{RequestId, Secret, provider::Provider};
+use broto_buff::Call as _;
 
 /// `ash-notify` gives a provider 10 seconds, this leaves room for it.
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -89,7 +86,7 @@ impl Notify {
 mod tests {
     use std::path::Path;
 
-    use api::provider::Kind;
+    use ash_types::provider::Kind;
     use tokio::{net::UnixListener, task::JoinHandle};
 
     use super::*;

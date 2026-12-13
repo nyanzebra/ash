@@ -3,11 +3,9 @@
 
 use std::path::PathBuf;
 
-use api::{
-    AccountId, RequestId, Role,
-    privileged::{Refusal, Request, Response, UnixUser, manage},
-    rpc::Call,
-};
+use api_priv::{Refusal, Request, Response, UnixUser, manage};
+use ash_types::{AccountId, RequestId, Role};
+use broto_buff::Call;
 
 use crate::error::PrivError;
 
@@ -94,7 +92,7 @@ impl AshPriv {
 mod tests {
     use std::path::Path;
 
-    use api::role::Template;
+    use ash_role::Template;
     use tokio::{net::UnixListener, task::JoinHandle};
 
     use super::*;

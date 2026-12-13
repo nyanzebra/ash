@@ -1,0 +1,15 @@
+[package]
+name = "ash-invite"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+description = "The invite: what an admin hands a new user so they can enrol."
+
+[lib]
+name = "ash_invite"
+
+[dependencies]
+base64 = "0.22"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

@@ -1,0 +1,22 @@
+[package]
+name = "api-notify"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+description = "The protocol between authd and ash-notify."
+
+[lib]
+name = "api_notify"
+
+[dependencies]
+ash-types = { path = "../types" }
+broto = { workspace = true, features = ["async"] }
+broto-buff = { workspace = true }
+thiserror = { workspace = true }
+
+[build-dependencies]
+broto-buff = { workspace = true }
+yaml_serde = "0.10"
+
+[dev-dependencies]
+futures = "0.3"

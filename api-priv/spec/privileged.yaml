@@ -21,23 +21,23 @@ types:
             `ash-priv` makes of it.
           type:
             name: RequestId
-            module: crate
+            module: ash_types
         - name: account_id
           type:
             name: AccountId
-            module: crate
+            module: ash_types
         - name: role
           type:
             name: Role
-            module: crate
+            module: ash_types
         - name: session_id
           type:
             name: SessionId
-            module: crate::session
+            module: ash_types
         - name: size
           type:
             name: Size
-            module: crate::term
+            module: ash_term
 
     - kind: Tuple
       name:
@@ -161,7 +161,7 @@ requests:
       tag: 2
       types:
         - name: Request
-          module: crate::privileged::manage
+          module: crate::manage
   derive: *common
 
 responses:
@@ -204,5 +204,5 @@ responses:
       tag: 4
       types:
         - name: Response
-          module: crate::privileged::manage
+          module: crate::manage
   derive: *common

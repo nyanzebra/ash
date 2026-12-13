@@ -2,7 +2,7 @@
 
 use std::{os::fd::OwnedFd, path::PathBuf};
 
-use api::privileged::{Open, Pid, Request, Response};
+use api_priv::{Open, Pid, Request, Response};
 
 use crate::error::OpenError;
 
@@ -61,7 +61,9 @@ impl Lease {
 mod tests {
     use std::{os::fd::AsFd as _, path::Path};
 
-    use api::{AccountId, RequestId, privileged::Refusal, session::SessionId, term::Size};
+    use api_priv::Refusal;
+    use ash_term::Size;
+    use ash_types::{AccountId, RequestId, SessionId};
     use tokio::{net::UnixListener, task::JoinHandle};
 
     use super::*;

@@ -11,10 +11,8 @@
 
 use std::time::Duration;
 
-use api::{
-    notify::Refusal,
-    provider::{Kind, Provider},
-};
+use api_notify::Refusal;
+use ash_types::{provider::Kind, provider::Provider};
 use lettre::{
     Address, Message as Mail, SmtpTransport, Transport as _,
     message::{Mailbox, header::ContentType},

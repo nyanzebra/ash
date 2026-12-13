@@ -5,7 +5,7 @@
 # The first half of each call's name: "Notify.Deliver".
 group: Notify
 error:
-  module: crate::notify
+  module: crate
   name: Refusal
 protocol:
   derive: &common
@@ -25,7 +25,7 @@ types:
         bound: 16
         of:
           name: Kind
-          module: crate::provider
+          module: ash_types::provider
 
     - kind: Enum
       name:
@@ -86,15 +86,15 @@ calls:
       - name: request_id
         type:
           name: RequestId
-          module: crate
+          module: ash_types
       - name: provider
         type:
           name: Provider
-          module: crate::provider
+          module: ash_types::provider
       - name: invite
         type:
           name: Secret
-          module: crate
+          module: ash_types
       - name: expires_at
         type:
           name: u64
@@ -111,10 +111,10 @@ calls:
       - name: request_id
         type:
           name: RequestId
-          module: crate
+          module: ash_types
     reply:
       kind: Vec
       bound: 16
       of:
         name: Kind
-        module: crate::provider
+        module: ash_types::provider

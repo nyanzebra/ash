@@ -28,12 +28,8 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow};
-use api::{
-    Role, RoleList, Ttl, account, admin,
-    provider::{self, Kind, Provider},
-    role, session,
-    token::{self, TokenId},
-};
+use api::{account, admin, role, session, token, token::TokenId};
+use ash_types::{Role, RoleList, Ttl, provider, provider::Kind, provider::Provider};
 use axum::{
     Router,
     body::{Body, Bytes},
@@ -195,8 +191,8 @@ impl From<broto::BoundExceeded> for Fail {
     }
 }
 
-impl From<api::provider::InvalidProvider> for Fail {
-    fn from(err: api::provider::InvalidProvider) -> Self {
+impl From<ash_types::provider::InvalidProvider> for Fail {
+    fn from(err: ash_types::provider::InvalidProvider) -> Self {
         fail(422, err.to_string())
     }
 }
@@ -653,7 +649,7 @@ impl State {
     }
 
     /// The invite for the page to show once.
-    fn invite_json(&self, ashd: Option<String>, token: api::Token) -> Result<Value, Fail> {
+    fn invite_json(&self, ashd: Option<String>, token: ash_types::Token) -> Result<Value, Fail> {
         let invite = make_invite(
             &self.remote.profile,
             &self.remote.info,
@@ -702,7 +698,7 @@ fn providers(texts: &[String]) -> Result<Vec<Provider>, Fail> {
         .iter()
         .map(|text| {
             text.parse()
-                .map_err(|e: api::provider::InvalidProvider| fail(400, e.to_string()))
+                .map_err(|e: ash_types::provider::InvalidProvider| fail(400, e.to_string()))
         })
         .collect()
 }

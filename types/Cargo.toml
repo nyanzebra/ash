@@ -1,0 +1,26 @@
+[package]
+name = "ash-types"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+description = "The values every ASH protocol is made of: ids, roles, tokens, providers."
+
+[lib]
+name = "ash_types"
+
+[dependencies]
+broto = { workspace = true, features = ["async"] }
+derive_more = {
+  workspace = true,
+  features = ["as_ref", "constructor", "display", "from", "from_str", "into"]
+}
+strum = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+
+[build-dependencies]
+broto-buff = { workspace = true }
+yaml_serde = "0.10"
+
+[dev-dependencies]
+futures = "0.3"

@@ -1,4 +1,4 @@
-use api::invite::{PREFIX, VERSION};
+use ash_invite::{PREFIX, VERSION};
 
 #[derive(Debug, thiserror::Error)]
 pub enum InviteError {
@@ -41,9 +41,9 @@ pub enum Disconnect {
     Internal,
 }
 
-impl From<api::invite::DecodeError> for InviteError {
-    fn from(error: api::invite::DecodeError) -> Self {
-        use api::invite::DecodeError;
+impl From<ash_invite::DecodeError> for InviteError {
+    fn from(error: ash_invite::DecodeError) -> Self {
+        use ash_invite::DecodeError;
         match error {
             DecodeError::Prefix => InviteError::Prefix,
             DecodeError::Version(version) => InviteError::Version(version),

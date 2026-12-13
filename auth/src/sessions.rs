@@ -1,9 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
-use api::{
-    AccountId, Role,
-    session::{Entry, Session, SessionId},
-};
+use api::{session::Entry, session::Session};
+use ash_types::{AccountId, Role, SessionId};
 
 /// What a listing is narrowed to.
 #[derive(Default)]
@@ -198,13 +196,13 @@ impl Sessions {
 
 #[cfg(test)]
 mod tests {
-    use api::{Cert, Ttl};
+    use ash_types::{Cert, Ttl};
 
     use super::*;
 
     fn session(id: u128, role: &str, ttl: u64) -> Session {
         Session {
-            id: SessionId::from(api::Id::from(id)),
+            id: SessionId::from(ash_types::Id::from(id)),
             role: Role::from(role),
             cert: Cert::from(String::new()),
             ttl: Ttl::from(ttl),
@@ -212,7 +210,7 @@ mod tests {
     }
 
     fn account(id: u128) -> AccountId {
-        AccountId::from(api::Id::from(id))
+        AccountId::from(ash_types::Id::from(id))
     }
 
     #[test]

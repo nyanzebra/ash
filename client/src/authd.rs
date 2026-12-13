@@ -12,7 +12,8 @@ use tokio::net::TcpStream;
 use tokio_rustls::{TlsConnector, client::TlsStream};
 use tokio_util::compat::{Compat, TokioAsyncReadCompatExt as _};
 
-use api::{RequestId, rpc::Call};
+use ash_types::RequestId;
+use broto_buff::Call;
 
 use crate::tls;
 
@@ -53,7 +54,7 @@ impl Connection {
     /// Makes one call. A refusal is an error that carries the request id.
     pub async fn call<T>(&mut self, call: T) -> Result<T::Reply>
     where
-        T: Call<Request = api::Request, Response = api::Response, Error = api::Reason>,
+        T: Call<Request = api::Request, Response = api::Response, Error = ash_types::Reason>,
     {
         let (request_id, response) = self.send(call.request()).await?;
         match T::reply(response).ok_or_else(unexpected)? {
@@ -64,7 +65,7 @@ impl Connection {
 }
 
 /// An authd refusal as an error.
-pub fn refused(reason: api::Reason, request_id: RequestId) -> anyhow::Error {
+pub fn refused(reason: ash_types::Reason, request_id: RequestId) -> anyhow::Error {
     anyhow!(
         "authd refused the request: {} (request {request_id})",
         String::from(reason)

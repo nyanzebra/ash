@@ -1,24 +1,4 @@
-use crate::Id;
-
 pub use crate::generated::v1::session::*;
-
-impl SessionId {
-    pub fn generate() -> Self {
-        Self(Id::generate())
-    }
-}
-
-impl From<SessionId> for [u8; size_of::<SessionId>()] {
-    fn from(id: SessionId) -> Self {
-        id.0.into()
-    }
-}
-
-impl From<[u8; size_of::<SessionId>()]> for SessionId {
-    fn from(bytes: [u8; size_of::<SessionId>()]) -> Self {
-        Self(Id::from(bytes))
-    }
-}
 
 /// The most sessions one listing answers with.
 pub const PAGE_SIZE: usize = 100;

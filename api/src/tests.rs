@@ -1,0 +1,153 @@
+//! How the calls are found again in what is sent, and where they are
+//! answered: each group is dispatched to its own handler.
+
+use std::collections::BTreeSet;
+
+use ash_types::{
+    AccountId, AdminId, Reason, RequestId, Role, SessionId, Token, Ttl, provider::Kind,
+};
+use broto_buff::{Call, Handler};
+
+use crate::{account, admin, role, session, token, token::TokenId, wire};
+
+/// Answers every call with an error that says which call it was.
+struct Names;
+
+impl<T: Call<Error = Reason>> Handler<T> for Names {
+    // `async fn` would not say that the future is `Send`
+    #[allow(clippy::manual_async_fn)]
+    fn call(&self, _: T) -> impl std::future::Future<Output = Result<T::Reply, Reason>> + Send {
+        async { Err(Reason::new(T::NAME.to_owned())) }
+    }
+}
+
+/// One call of every group, to see that each is found again where it was put.
+fn samples() -> Vec<crate::Request> {
+    let (account_id, role) = (AccountId::from(1u128), Role::from("ops"));
+    vec![
+        account::Get { id: account_id }.request(),
+        account::List { after: None }.request(),
+        admin::List {}.request(),
+        admin::Revoke {
+            id: AdminId::from(2u128),
+        }
+        .request(),
+        role::List {}.request(),
+        role::Get { role: role.clone() }.request(),
+        session::Revoke {
+            session_id: SessionId::from(3u128),
+        }
+        .request(),
+        token::Revoke {
+            id: TokenId::from(4u64),
+        }
+        .request(),
+        token::Generate {
+            account_id,
+            role,
+            ttl: Ttl::from(60),
+            additional_device: true,
+        }
+        .request(),
+        token::Deliver {
+            account_id,
+            role: Role::from("ops"),
+            ttl: Ttl::from(60),
+            additional_device: false,
+            kind: Kind::Ntfy,
+        }
+        .request(),
+    ]
+}
+
+#[tokio::test]
+async fn every_call_is_handed_to_its_own_handler_and_answered_in_kind() {
+    for request in samples() {
+        let response = request.clone().dispatch(&Names).await;
+        // the answer is the error for the call that was made: what the
+        // handler said is its name, and the kind of response matches
+        let said = match (&request, &response) {
+            (crate::Request::Account(_), crate::Response::Account(_))
+            | (crate::Request::Admin(_), crate::Response::Admin(_))
+            | (crate::Request::Role(_), crate::Response::Role(_))
+            | (crate::Request::Session(_), crate::Response::Session(_))
+            | (crate::Request::Token(_), crate::Response::Token(_)) => format!("{response:?}"),
+            other => panic!("{other:?}"),
+        };
+        assert!(said.contains("Err("), "{said}");
+    }
+    let get = account::Get {
+        id: AccountId::from(1u128),
+    };
+    let response = crate::Request::Account(account::Request::Get(get.clone()))
+        .dispatch(&Names)
+        .await;
+    assert_eq!(
+        account::Get::reply(response),
+        Some(Err(Reason::new("Account.Get".to_owned())))
+    );
+}
+
+#[test]
+fn a_call_is_found_again_in_its_answer_and_only_there() {
+    let answer = account::Get::respond(Err(Reason::new("no".to_owned())));
+    assert!(account::Get::reply(answer.clone()).is_some());
+    assert!(account::Remove::reply(answer).is_none());
+    assert!(account::Get::reply(role::List::respond(Ok(vec![].try_into().unwrap()))).is_none());
+}
+
+#[test]
+fn what_the_audit_log_calls_a_call_is_its_group_and_its_name() {
+    let names = [
+        account::Add::NAME,
+        account::List::NAME,
+        admin::Deliver::NAME,
+        role::Validate::NAME,
+        session::Auth::NAME,
+        token::Revoke::NAME,
+    ];
+    assert_eq!(
+        names,
+        [
+            "Account.Add",
+            "Account.List",
+            "Admin.Deliver",
+            "Role.Validate",
+            "Session.Auth",
+            "Token.Revoke"
+        ]
+    );
+    // and no two calls are called the same
+    let all: BTreeSet<_> = [
+        account::Add::NAME,
+        account::AddRoles::NAME,
+        account::Get::NAME,
+        account::Remove::NAME,
+        account::RemoveRoles::NAME,
+        account::AddProviders::NAME,
+        account::RemoveProviders::NAME,
+        account::List::NAME,
+    ]
+    .into();
+    assert_eq!(all.len(), 8);
+}
+
+#[tokio::test]
+async fn the_envelope_carries_the_request_id_back() {
+    let id = RequestId::from(42u128);
+    let response = token::Generate::respond(Ok(Token::from("t")));
+    let sent = wire::Response::new(id, response.clone());
+
+    let mut bytes = Vec::new();
+    broto::Encode::encode(&sent, &mut bytes).await.unwrap();
+    let back = <wire::Response as broto::Decode>::decode(&mut bytes.as_slice())
+        .await
+        .unwrap();
+    assert_eq!(back.into_parts(), (id, response));
+
+    // a request carries none: the server makes it up
+    let request = wire::Request::from(account::List { after: None }.request());
+    let mut bytes = Vec::new();
+    broto::Encode::encode(&request, &mut bytes).await.unwrap();
+    assert!(!bytes.is_empty());
+}

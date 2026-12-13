@@ -45,14 +45,10 @@ pub(crate) fn acceptor(paths: &Paths) -> crate::Result<TlsAcceptor> {
 mod tests {
     use std::sync::Arc;
 
-    use api::{
-        PublicKey, Role, Token, account,
-        account::Account,
-        admin,
-        rpc::Call as _,
-        session::{self, SessionId},
-    };
+    use api::{account, account::Account, admin, session};
+    use ash_types::{PublicKey, Role, SessionId, Token};
     use broto::{Decode as _, Encode as _};
+    use broto_buff::Call as _;
     use futures_util::io::AsyncReadExt as _;
     use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
     use tokio::{
@@ -213,7 +209,7 @@ mod tests {
                 api::token::Generate {
                     account_id,
                     role: Role::from("ro"),
-                    ttl: api::Ttl::from(3600),
+                    ttl: ash_types::Ttl::from(3600),
                     additional_device: false,
                 }
                 .request(),
@@ -237,10 +233,10 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         assert_eq!(ders.len(), 2);
-        let claims = api::identity::x509::claims(&ders).unwrap();
+        let claims = ash_identity::x509::claims(&ders).unwrap();
         assert!(matches!(
             claims.subject,
-            api::identity::x509::Subject::Session { role, account_id: a, .. }
+            ash_identity::x509::Subject::Session { role, account_id: a, .. }
                 if role == Role::from("ro") && a == account_id
         ));
     }

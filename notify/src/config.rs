@@ -156,7 +156,9 @@ impl Email {
                 "tls = \"none\" is only for a mail server on this machine",
             ));
         }
-        if api::provider::Provider::new(api::provider::Kind::Email, self.from.as_str()).is_err() {
+        if ash_types::provider::Provider::new(ash_types::provider::Kind::Email, self.from.as_str())
+            .is_err()
+        {
             return Err(bad("from is not a valid email address"));
         }
         match (&self.username, &self.password_credential) {

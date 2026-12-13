@@ -1,0 +1,16 @@
+[package]
+name = "ash-role"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+description = "What a role definition is: its text, the problems found in it, and its schema."
+
+[lib]
+name = "ash_role"
+
+[dependencies]
+broto = { workspace = true, features = ["async"] }
+
+[build-dependencies]
+broto-buff = { workspace = true }
+yaml_serde = "0.10"

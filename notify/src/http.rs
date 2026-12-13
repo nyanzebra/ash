@@ -28,7 +28,7 @@ pub(crate) fn agent() -> Agent {
         .into()
 }
 
-use api::notify::Refusal;
+use api_notify::Refusal;
 use serde_json::Value;
 
 /// What a service answered: its status and its JSON body (`Null` if it had

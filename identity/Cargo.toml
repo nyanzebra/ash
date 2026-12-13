@@ -1,0 +1,19 @@
+[package]
+name = "ash-identity"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+description = "How an ASH identity is carried in a client certificate, and read back out of it."
+
+[lib]
+name = "ash_identity"
+
+[dependencies]
+ash-types = { path = "../types" }
+derive_more = { workspace = true, features = ["display"] }
+thiserror = { workspace = true }
+x509-parser = { workspace = true }
+
+[dev-dependencies]
+rcgen = { workspace = true }
+time = { workspace = true }

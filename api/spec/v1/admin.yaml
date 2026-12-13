@@ -3,7 +3,7 @@
 # The first half of each call's name: "Admin.Invite".
 group: Admin
 error:
-  module: crate
+  module: ash_types
   name: Reason
 protocol:
   derive: &common
@@ -23,7 +23,7 @@ types:
         - name: id
           type:
             name: AdminId
-            module: crate
+            module: ash_types
         - name: handle
           type:
             kind: String
@@ -44,7 +44,7 @@ calls:
           kind: String
     reply:
       name: Token
-      module: crate
+      module: ash_types
     derive: *common
 
   - name: Deliver
@@ -58,7 +58,7 @@ calls:
       - name: provider
         type:
           name: Provider
-          module: crate::provider
+          module: ash_types::provider
     reply:
       kind: Unit
     derive: *common
@@ -75,7 +75,7 @@ calls:
       - name: id
         type:
           name: AdminId
-          module: crate
+          module: ash_types
     reply:
       kind: Unit
     derive: *common

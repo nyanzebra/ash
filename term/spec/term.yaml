@@ -5,6 +5,16 @@
 
 types:
   definitions:
+    - kind: Alias
+      name:
+        name: Bytes
+      doc: 'Terminal bytes, at most [`MAX_PAYLOAD`] of them: on the wire a `u16` length, then the bytes.'
+      type:
+        kind: Vec
+        bound: crate::MAX_PAYLOAD
+        of:
+          name: u8
+
     - kind: Struct
       name:
         name: Size
@@ -53,7 +63,6 @@ requests:
       tag: 2
       types:
         - name: Bytes
-          module: crate::term
 
     - kind: Tuple
       name:
@@ -80,7 +89,6 @@ responses:
       tag: 2
       types:
         - name: Bytes
-          module: crate::term
 
     - kind: Struct
       name:

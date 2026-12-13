@@ -12,13 +12,10 @@
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
-use api::{
-    RequestId,
-    notify::{Deliver, Enabled, Refusal, Request, Response},
-    provider::{Kind, Provider},
-    rpc::Call as _,
-};
+use api_notify::{Deliver, Enabled, Refusal, Request, Response};
+use ash_types::{RequestId, provider::Kind, provider::Provider};
 use aws_lc_rs::digest::{SHA256, digest};
+use broto_buff::Call as _;
 use log::{error, warn};
 use tokio::net::{UnixListener, UnixStream};
 
@@ -125,7 +122,7 @@ impl Couriers {
         Ok(Self::new(couriers))
     }
 
-    fn kinds(&self) -> api::notify::Kinds {
+    fn kinds(&self) -> api_notify::Kinds {
         self.couriers
             .keys()
             .copied()
@@ -313,7 +310,7 @@ fn audit(
 mod tests {
     use std::sync::Mutex;
 
-    use api::Secret;
+    use ash_types::Secret;
 
     use super::*;
 

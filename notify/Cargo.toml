@@ -19,7 +19,9 @@ default = ["email"]
 email = ["dep:lettre"]
 
 [dependencies]
-api = { path = "../api" }
+api-notify = { path = "../api-notify" }
+ash-types = { path = "../types" }
+broto-buff = { workspace = true }
 audit-log = { path = "../log" }
 ipc = { path = "../ipc" }
 

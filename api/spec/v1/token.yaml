@@ -3,7 +3,7 @@
 # The first half of each call's name: "Token.Generate".
 group: Token
 error:
-  module: crate
+  module: ash_types
   name: Reason
 protocol:
   derive: &common
@@ -53,11 +53,11 @@ types:
             - name: account_id
               type:
                 name: AccountId
-                module: crate
+                module: ash_types
             - name: role
               type:
                 name: Role
-                module: crate
+                module: ash_types
         - kind: Struct
           name:
             name: Admin
@@ -119,21 +119,21 @@ calls:
       - name: account_id
         type:
           name: AccountId
-          module: crate
+          module: ash_types
       - name: role
         type:
           name: Role
-          module: crate
+          module: ash_types
       - name: ttl
         type:
           name: Ttl
-          module: crate
+          module: ash_types
       - name: additional_device
         type:
           name: bool
     reply:
       name: Token
-      module: crate
+      module: ash_types
     derive: *common
 
   - name: Deliver
@@ -144,22 +144,22 @@ calls:
       - name: account_id
         type:
           name: AccountId
-          module: crate
+          module: ash_types
       - name: role
         type:
           name: Role
-          module: crate
+          module: ash_types
       - name: ttl
         type:
           name: Ttl
-          module: crate
+          module: ash_types
       - name: additional_device
         type:
           name: bool
       - name: kind
         type:
           name: Kind
-          module: crate::provider
+          module: ash_types::provider
     reply:
       kind: Unit
     derive: *common

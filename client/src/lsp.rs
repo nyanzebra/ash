@@ -6,15 +6,14 @@
 //! The judgement is not made here: every check goes to authd and from there
 //! to `ash-priv`, which is what reads the file when a session opens. What is
 //! here is the protocol, the positions, and completion and hover from the
-//! schema of the file (`api::role::schema`).
+//! schema of the file (`ash_role::schema`).
 
 use std::collections::{BTreeSet, HashMap};
 
 use anyhow::{Result, anyhow, ensure};
-use api::{
-    Role,
-    role::{self, Diagnostic, Severity, schema},
-};
+use api::role;
+use ash_role::{Diagnostic, Severity, schema};
+use ash_types::Role;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
@@ -33,11 +32,11 @@ const DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// Where the judgement of a definition comes from.
 pub(crate) trait Backend {
-    async fn check(&self, role: Role, text: Vec<u8>) -> Result<role::Diagnostics>;
+    async fn check(&self, role: Role, text: Vec<u8>) -> Result<ash_role::Diagnostics>;
 }
 
 impl Backend for Remote {
-    async fn check(&self, role: Role, text: Vec<u8>) -> Result<role::Diagnostics> {
+    async fn check(&self, role: Role, text: Vec<u8>) -> Result<ash_role::Diagnostics> {
         self.call(role::Validate {
             role,
             template: text.try_into()?,
@@ -47,7 +46,7 @@ impl Backend for Remote {
 }
 
 impl<T: Backend> Backend for std::sync::Arc<T> {
-    async fn check(&self, role: Role, text: Vec<u8>) -> Result<role::Diagnostics> {
+    async fn check(&self, role: Role, text: Vec<u8>) -> Result<ash_role::Diagnostics> {
         (**self).check(role, text).await
     }
 }
@@ -271,12 +270,12 @@ impl<B: Backend> Server<B> {
                 "message": message,
             })]
         };
-        if text.len() > role::MAX_TEMPLATE_LEN {
+        if text.len() > ash_role::MAX_TEMPLATE_LEN {
             return one(
                 1,
                 &format!(
                     "a role definition is at most {} bytes, this is {}",
-                    role::MAX_TEMPLATE_LEN,
+                    ash_role::MAX_TEMPLATE_LEN,
                     text.len()
                 ),
             );
@@ -584,11 +583,11 @@ mod tests {
     }
 
     impl Backend for &Fake {
-        async fn check(&self, role: Role, text: Vec<u8>) -> Result<role::Diagnostics> {
+        async fn check(&self, role: Role, text: Vec<u8>) -> Result<ash_role::Diagnostics> {
             let text = String::from_utf8(text).unwrap();
             self.asked.lock().unwrap().push((role.to_string(), text));
             match &self.answer {
-                Ok(items) => Ok(role::Diagnostics {
+                Ok(items) => Ok(ash_role::Diagnostics {
                     items: items.clone().try_into().unwrap(),
                 }),
                 Err(message) => Err(anyhow!("{message}")),
@@ -743,7 +742,7 @@ mod tests {
         async fn an_oversized_text_is_not_sent() {
             let fake = Fake::saying(vec![]);
             let mut server = Server::new(&fake);
-            let big = "#".repeat(role::MAX_TEMPLATE_LEN + 1);
+            let big = "#".repeat(ash_role::MAX_TEMPLATE_LEN + 1);
             server.handle(open("file:///ops.toml", &big)).await;
             let out = server.flush().await;
             assert_eq!(out[0]["params"]["diagnostics"][0]["severity"], 1);

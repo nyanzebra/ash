@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-use api::{AccountId, Role};
+use ash_types::{AccountId, Role};
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,

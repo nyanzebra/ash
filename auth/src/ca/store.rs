@@ -1,6 +1,6 @@
 use std::{collections::HashMap, path::Path};
 
-use api::Role;
+use ash_types::Role;
 
 use super::{AdminCA, IntermediateCA, Paths, RootCA, ServerCert, intermediates, validate_role};
 

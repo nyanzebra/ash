@@ -17,7 +17,6 @@ use std::{
     time::Duration,
 };
 
-use api::term::Size;
 use ash_priv::{
     sandbox::{
         Layers, Namespaces,
@@ -26,6 +25,7 @@ use ash_priv::{
     },
     session::{self, Plan, Spawned},
 };
+use ash_term::Size;
 use nix::unistd::{Gid, Uid};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_ash-priv");

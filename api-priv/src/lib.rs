@@ -10,18 +10,24 @@
 //! environment: `ash-priv` decides all of those itself. The frames and the
 //! descriptor passing are the `ipc` crate's.
 
-pub use crate::generated::privileged::*;
+/// The types and calls, generated from `spec/` by `build.rs`.
+mod generated {
+    include!(concat!(env!("OUT_DIR"), "/generated.rs"));
+}
+
+pub use generated::privileged::*;
 
 /// What `authd` asks: users and role files. Generated from `spec/manage.yaml`.
-pub use crate::generated::manage;
+pub use generated::manage;
 
 #[cfg(test)]
 mod tests {
     use broto::Encode as _;
 
     use super::*;
-    use crate::rpc::Call as _;
-    use crate::{AccountId, RequestId, session::SessionId, term::Size};
+    use ash_term::Size;
+    use ash_types::{AccountId, RequestId, SessionId};
+    use broto_buff::Call as _;
 
     async fn roundtrip<T>(value: T) -> T
     where

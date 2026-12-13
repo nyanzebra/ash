@@ -35,7 +35,7 @@ responses:
           doc: Made up by the server for this request, see `RequestId`.
           type:
             name: RequestId
-            module: crate
+            module: ash_types
         - name: response
           type:
             name: Response

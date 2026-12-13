@@ -7,10 +7,8 @@
 //! only `ok` says whether it worked. The message stays in the workspace's
 //! history and exports, which is harmless once the invite is used or expired.
 
-use api::{
-    notify::Refusal,
-    provider::{Kind, Provider},
-};
+use api_notify::Refusal;
+use ash_types::{provider::Kind, provider::Provider};
 use serde_json::json;
 use ureq::Agent;
 

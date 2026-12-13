@@ -5,10 +5,10 @@ use tokio_rustls::rustls;
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
     #[error("Account('{0:?}') not found")]
-    AccountNotFound(api::AccountId),
+    AccountNotFound(ash_types::AccountId),
 
     #[error("Account('{0:?}') does not have role '{1}'")]
-    AccountNoRole(api::AccountId, api::Role),
+    AccountNoRole(ash_types::AccountId, ash_types::Role),
 
     #[error("Daemon err: '{0}'")]
     Daemon(#[from] daemon::Error),
@@ -16,14 +16,11 @@ pub(crate) enum Error {
     #[error("IO err: '{0}'")]
     Io(#[from] std::io::Error),
 
-    #[error("Proto err: '{0}'")]
-    Proto(#[from] api::Error),
-
     #[error("Token clock skew due to: '{0}'")]
     TokenClockSkew(#[from] SystemTimeError),
 
     #[error("Admin('{0}') not found")]
-    AdminNotFound(api::AdminId),
+    AdminNotFound(ash_types::AdminId),
 
     #[error("The last active admin can not be revoked")]
     LastAdmin,
@@ -81,13 +78,13 @@ pub(crate) enum Error {
     InvalidToken,
 
     #[error("Invalid role: '{0}'")]
-    InvalidRole(api::Role),
+    InvalidRole(ash_types::Role),
 
     #[error("{0}")]
-    InvalidProvider(#[from] api::provider::InvalidProvider),
+    InvalidProvider(#[from] ash_types::provider::InvalidProvider),
 
     #[error("the account has no {0} provider")]
-    NoProvider(api::provider::Kind),
+    NoProvider(ash_types::provider::Kind),
 
     #[error("delivering invites is not set up (authd needs --public-authd)")]
     DeliveryNotConfigured,
@@ -149,10 +146,10 @@ pub(crate) enum PrivError {
     Ipc(#[from] ipc::Error),
 
     #[error("ash-priv refused: {0}")]
-    Refused(api::privileged::Refusal),
+    Refused(api_priv::Refusal),
 
     #[error("unexpected answer from ash-priv: {0:?}")]
-    Unexpected(api::privileged::Response),
+    Unexpected(api_priv::Response),
 }
 
 /// What was found corrupt in storage.

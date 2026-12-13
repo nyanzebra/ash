@@ -1,9 +1,7 @@
 use std::sync::Arc;
 
-use api::{
-    AccountId, Cert, Id, Role, Ttl,
-    session::{Session, SessionId},
-};
+use api::session::Session;
+use ash_types::{AccountId, Cert, Id, Role, SessionId, Ttl};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 

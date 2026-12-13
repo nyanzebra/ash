@@ -3,10 +3,8 @@
 use std::{io, time::SystemTime};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use api::{
-    identity::x509::{self, Claims, Subject},
-    term::Size,
-};
+use ash_identity::{x509, x509::Claims, x509::Subject};
+use ash_term::Size;
 use clap::Args as ClapArgs;
 use termion::raw::IntoRawMode as _;
 use tokio::{
@@ -81,7 +79,7 @@ const ERROR_STATUS: u8 = 255;
 /// exactly that role, with more than a minute left.
 pub fn load_session(profile: &Profile, role: &str, now: SystemTime) -> Result<(Identity, Claims)> {
     // The role becomes a file name: only well formed roles get that far.
-    if !api::Role::from(role).is_valid() {
+    if !ash_types::Role::from(role).is_valid() {
         bail!("`{role}` is not a valid role name");
     }
     if !profile.path(&format!("{role}.crt")).is_file() {
@@ -146,27 +144,27 @@ where
     O: AsyncWrite + Send + Unpin + 'static,
 {
     let (mut from_server, mut to_server) = tokio::io::split(stream);
-    api::term::write(
+    ash_term::write(
         &mut to_server,
-        &api::term::Client::Hello {
-            version: api::term::VERSION,
+        &ash_term::Client::Hello {
+            version: ash_term::VERSION,
             size,
         },
     )
     .await?;
-    match api::term::read(&mut from_server).await? {
-        Some(api::term::Server::Ready) => {}
-        Some(api::term::Server::Error(reason)) => return Ok(Outcome::Error(reason)),
+    match ash_term::read(&mut from_server).await? {
+        Some(ash_term::Server::Ready) => {}
+        Some(ash_term::Server::Error(reason)) => return Ok(Outcome::Error(reason)),
         Some(_) => bail!("the server answered with something unexpected"),
         None => bail!("the server closed the connection without answering"),
     }
     let _guard = ready()?;
 
     // One task owns the write side, the others send it frames.
-    let (frames, mut queue) = mpsc::channel::<api::term::Client>(32);
+    let (frames, mut queue) = mpsc::channel::<ash_term::Client>(32);
     let mut writer = tokio::spawn(async move {
         while let Some(frame) = queue.recv().await {
-            if api::term::write(&mut to_server, &frame).await.is_err() {
+            if ash_term::write(&mut to_server, &frame).await.is_err() {
                 return Outcome::Closed(Disconnect::ConnectionError);
             }
         }
@@ -180,7 +178,7 @@ where
             match input.read(&mut buffer).await {
                 Ok(0) => return Outcome::Closed(Disconnect::EndOfInput),
                 Ok(n) => {
-                    let data = api::term::Client::Data(buffer[..n].into());
+                    let data = ash_term::Client::Data(ash_term::chunk(&buffer[..n]));
                     if keys.send(data).await.is_err() {
                         return Outcome::Closed(Disconnect::ConnectionError);
                     }
@@ -192,7 +190,7 @@ where
 
     let mut window = tokio::spawn(async move {
         while let Some(size) = resizes.recv().await {
-            if frames.send(api::term::Client::Resize(size)).await.is_err() {
+            if frames.send(ash_term::Client::Resize(size)).await.is_err() {
                 break;
             }
         }
@@ -201,15 +199,15 @@ where
 
     let mut screen = tokio::spawn(async move {
         loop {
-            match api::term::read(&mut from_server).await {
-                Ok(Some(api::term::Server::Data(data))) => {
+            match ash_term::read(&mut from_server).await {
+                Ok(Some(ash_term::Server::Data(data))) => {
                     if output.write_all(&data).await.is_err() || output.flush().await.is_err() {
                         return Outcome::Closed(Disconnect::TerminalUnwritable);
                     }
                 }
-                Ok(Some(api::term::Server::Exit { status })) => return Outcome::Exit(status),
-                Ok(Some(api::term::Server::Error(reason))) => return Outcome::Error(reason),
-                Ok(Some(api::term::Server::Ready)) => {
+                Ok(Some(ash_term::Server::Exit { status })) => return Outcome::Exit(status),
+                Ok(Some(ash_term::Server::Error(reason))) => return Outcome::Error(reason),
+                Ok(Some(ash_term::Server::Ready)) => {
                     return Outcome::Closed(Disconnect::ProtocolError);
                 }
                 Ok(None) => return Outcome::Closed(Disconnect::ClosedByServer),
@@ -275,7 +273,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use api::term::{Client, Server, read, write};
+    use ash_term::{Client, Server, read, write};
     use tokio::io::duplex;
 
     use super::*;
@@ -328,7 +326,7 @@ mod tests {
         assert_eq!(
             read::<_, Client>(&mut rig.server).await.unwrap(),
             Some(Client::Hello {
-                version: api::term::VERSION,
+                version: ash_term::VERSION,
                 size: Size { rows: 24, cols: 80 }
             })
         );
@@ -343,7 +341,7 @@ mod tests {
         rig.keys.write_all(b"ls\r").await.unwrap();
         assert_eq!(
             read::<_, Client>(&mut rig.server).await.unwrap(),
-            Some(Client::Data(b"ls\r".as_slice().into()))
+            Some(Client::Data(ash_term::chunk(b"ls\r")))
         );
 
         rig.resize
@@ -361,12 +359,9 @@ mod tests {
             }))
         );
 
-        write(
-            &mut rig.server,
-            &Server::Data(b"file\r\n".as_slice().into()),
-        )
-        .await
-        .unwrap();
+        write(&mut rig.server, &Server::Data(ash_term::chunk(b"file\r\n")))
+            .await
+            .unwrap();
         let mut shown = [0u8; 6];
         rig.screen.read_exact(&mut shown).await.unwrap();
         assert_eq!(&shown, b"file\r\n");
@@ -438,7 +433,7 @@ mod tests {
     async fn an_answer_that_is_not_ready_is_an_error() {
         let mut rig = rig();
         read::<_, Client>(&mut rig.server).await.unwrap();
-        write(&mut rig.server, &Server::Data(vec![1].into()))
+        write(&mut rig.server, &Server::Data(ash_term::chunk(&[1])))
             .await
             .unwrap();
         assert!(rig.outcome.await.unwrap().is_err());

@@ -1,15 +1,12 @@
 use std::{collections::BTreeMap, os::fd::AsFd as _, path::PathBuf, sync::Arc, time::Duration};
 
 use access_control::{Permission, config::Rule, set_perms};
-use api::{
-    AccountId, RequestId, Role,
-    privileged::{Open, Refusal, Request, Response, UnixUser, manage},
-    role::{Diagnostics, Template},
-    rpc::Call,
-    session::SessionId,
-    term::Size,
-};
+use api_priv::{Open, Refusal, Request, Response, UnixUser, manage};
+use ash_role::{Diagnostics, Template};
+use ash_term::Size;
+use ash_types::{AccountId, RequestId, Role, SessionId};
 use audit_log::AuditResult;
+use broto_buff::Call;
 use cgroups::interface::v2::Cgroup;
 use log::{error, info, warn};
 use tokio::{net::UnixListener, sync::Mutex};
@@ -791,7 +788,7 @@ mod tests {
 
     #[test]
     fn only_what_is_safe_is_shown() {
-        use api::privileged::Refusal;
+        use api_priv::Refusal;
         assert_eq!(
             Error::InvalidRole("x".into()).refusal(),
             Refusal::InvalidRole

@@ -6,13 +6,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use api::{
-    AdminId, Reason, Request, RequestId, Response,
-    identity::x509::{self, Subject},
-    rpc::Handler,
-};
+use api::{Request, Response};
+use ash_identity::{x509, x509::Subject};
+use ash_types::{AdminId, Reason, RequestId};
 use audit_log::AuditResult;
 use broto::{Decode as _, Encode as _};
+use broto_buff::Handler;
 use futures_util::io::AsyncReadExt as _;
 use log::{error, info, warn};
 use tokio::{
@@ -434,17 +433,11 @@ where
 mod tests {
     use std::fmt::Debug;
 
-    use api::{
-        AccountId, PublicKey, Role,
-        account::{self, Account},
-        admin,
-        invite::Invite,
-        privileged::{Request as PrivRequest, UnixUser, manage},
-        provider::{Kind, Provider},
-        role,
-        rpc::Call,
-        session, token,
-    };
+    use api::{account, account::Account, admin, role, session, token};
+    use api_priv::{Request as PrivRequest, UnixUser, manage};
+    use ash_invite::Invite;
+    use ash_types::{AccountId, PublicKey, Role, provider::Kind, provider::Provider};
+    use broto_buff::Call;
     use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
 
     use super::*;
@@ -554,7 +547,7 @@ mod tests {
         Caller::Anonymous { source: None }
     }
 
-    fn template(text: &[u8]) -> role::Template {
+    fn template(text: &[u8]) -> ash_role::Template {
         text.to_vec().try_into().unwrap()
     }
 
@@ -650,8 +643,7 @@ mod tests {
         let log = seen.clone();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                let mut channel =
-                    ipc::Channel::<api::privileged::Response, PrivRequest>::new(stream);
+                let mut channel = ipc::Channel::<api_priv::Response, PrivRequest>::new(stream);
                 let Ok((request, _)) = channel.recv().await else {
                     continue;
                 };
@@ -665,9 +657,9 @@ mod tests {
                         manage::ReadRole::respond(Ok(template(b"role = \"ops\"")))
                     }
                     manage::Request::CheckRole(_) => {
-                        manage::CheckRole::respond(Ok(role::Diagnostics {
-                            items: vec![role::Diagnostic {
-                                severity: role::Severity::Error,
+                        manage::CheckRole::respond(Ok(ash_role::Diagnostics {
+                            items: vec![ash_role::Diagnostic {
+                                severity: ash_role::Severity::Error,
                                 start: 0,
                                 end: 4,
                                 message: "no".to_owned(),
@@ -916,7 +908,7 @@ mod tests {
                 &store,
                 &anonymous,
                 session::Revoke {
-                    session_id: session::SessionId::generate(),
+                    session_id: ash_types::SessionId::generate(),
                 },
             )
             .await,
@@ -924,7 +916,7 @@ mod tests {
 
         // Redeeming is allowed to try, and fails on its own merits.
         let redeem = session::Auth {
-            token: api::Token::from("nope".to_owned()),
+            token: ash_types::Token::from("nope".to_owned()),
             public_key: csr(),
         };
         let reason = why(ask(&store, &anonymous, redeem).await);
@@ -971,7 +963,7 @@ mod tests {
         )
         .await
         .expect("invite must succeed");
-        let redeem = |token: api::Token| session::Auth {
+        let redeem = |token: ash_types::Token| session::Auth {
             token,
             public_key: csr(),
         };
@@ -1137,7 +1129,7 @@ mod tests {
         assert_denied(ask(&store, &Caller::Server, add_account()).await);
         assert_denied(ask(&store, &Caller::Server, admin::List {}).await);
         let revoke = session::Revoke {
-            session_id: session::SessionId::generate(),
+            session_id: ash_types::SessionId::generate(),
         };
         assert_denied(ask(&store, &Caller::Server, revoke).await);
     }
@@ -1288,7 +1280,7 @@ mod tests {
     }
 
     mod tokens_listed_and_revoked {
-        use api::token::{Target, TokenId};
+        use api::{token::Target, token::TokenId};
 
         use super::*;
 
@@ -1304,7 +1296,7 @@ mod tests {
             ask(shared, caller, token::Revoke { id }).await
         }
 
-        async fn invite(shared: &Shared) -> api::Token {
+        async fn invite(shared: &Shared) -> ash_types::Token {
             let mut store = shared.store.lock().await;
             store.add_role(Role::from("ops")).await.unwrap();
             store
@@ -1418,7 +1410,7 @@ mod tests {
     mod deliver {
         use std::sync::Mutex as StdMutex;
 
-        use api::notify::{Refusal, Request as NotifyRequest, Response as NotifyResponse};
+        use api_notify::{Refusal, Request as NotifyRequest, Response as NotifyResponse};
         use tokio::net::UnixListener;
 
         use super::*;
@@ -1430,7 +1422,7 @@ mod tests {
         /// `answer`.
         struct FakeNotify {
             socket: std::path::PathBuf,
-            seen: Arc<StdMutex<Vec<api::notify::Deliver>>>,
+            seen: Arc<StdMutex<Vec<api_notify::Deliver>>>,
         }
 
         fn fake_notify(dir: &Dir, answer: Option<Refusal>) -> FakeNotify {
@@ -1445,7 +1437,7 @@ mod tests {
                         continue;
                     };
                     record.lock().unwrap().push(deliver);
-                    let response = api::notify::Deliver::respond(answer.map_or(Ok(()), Err));
+                    let response = api_notify::Deliver::respond(answer.map_or(Ok(()), Err));
                     _ = channel.send(&response, None).await;
                 }
             });
@@ -1472,7 +1464,7 @@ mod tests {
             token::Deliver {
                 account_id: id,
                 role: Role::from(role),
-                ttl: api::Ttl::from(3600),
+                ttl: ash_types::Ttl::from(3600),
                 additional_device: false,
                 kind,
             }
@@ -1488,10 +1480,10 @@ mod tests {
         }
 
         /// The invite that was handed over, and whether its token still works.
-        async fn redeemable(shared: &Shared, delivered: &api::notify::Deliver) -> (Invite, bool) {
+        async fn redeemable(shared: &Shared, delivered: &api_notify::Deliver) -> (Invite, bool) {
             let invite = Invite::decode(delivered.invite.expose()).unwrap();
             let redeem = session::Auth {
-                token: api::Token::from(invite.token.clone()),
+                token: ash_types::Token::from(invite.token.clone()),
                 public_key: csr(),
             };
             let ok = ask(shared, &anonymous(), redeem).await.is_ok();

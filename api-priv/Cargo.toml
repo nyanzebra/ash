@@ -1,0 +1,25 @@
+[package]
+name = "api-priv"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+description = "The protocol between ashd, authd and ash-priv (root)."
+
+[lib]
+name = "api_priv"
+
+[dependencies]
+ash-role = { path = "../role" }
+ash-term = { path = "../term" }
+ash-types = { path = "../types" }
+broto = { workspace = true, features = ["async"] }
+broto-buff = { workspace = true }
+derive_more = { workspace = true, features = ["as_ref", "constructor", "display", "from", "into"] }
+thiserror = { workspace = true }
+
+[build-dependencies]
+broto-buff = { workspace = true }
+yaml_serde = "0.10"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

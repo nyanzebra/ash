@@ -9,15 +9,12 @@
 
 use std::future::Future;
 
-use api::{
-    AccountId, Reason, Role, Secret, account, admin,
-    invite::Invite,
-    privileged::{self, Refusal, manage},
-    provider::{Kind, Provider},
-    role,
-    rpc::Call,
-    session, token,
-};
+use api::{account, admin, role, session, token};
+use api_priv as privileged;
+use api_priv::{Refusal, manage};
+use ash_invite::Invite;
+use ash_types::{AccountId, Reason, Role, Secret, provider::Kind, provider::Provider};
+use broto_buff::Call;
 use tokio::time::timeout;
 
 use crate::{
@@ -94,7 +91,7 @@ fn join(roles: &[Role]) -> String {
         .join(",")
 }
 
-fn revoked(sessions: &[session::SessionId]) -> Detail {
+fn revoked(sessions: &[ash_types::SessionId]) -> Detail {
     vec![("revoked_sessions", sessions.len().to_string())]
 }
 
@@ -181,7 +178,7 @@ impl Handle for account::Remove {
         vec![("account", self.id.to_string())]
     }
 
-    fn outcome(sessions: &Vec<session::SessionId>) -> Detail {
+    fn outcome(sessions: &Vec<ash_types::SessionId>) -> Detail {
         revoked(sessions)
     }
 
@@ -189,7 +186,7 @@ impl Handle for account::Remove {
         Some(Removal::Account(self.id))
     }
 
-    async fn handle(self, ctx: &Ctx<'_>) -> crate::Result<Vec<session::SessionId>> {
+    async fn handle(self, ctx: &Ctx<'_>) -> crate::Result<Vec<ash_types::SessionId>> {
         ctx.store().await.remove_account(self.id)
     }
 }
@@ -205,7 +202,7 @@ impl Handle for account::RemoveRoles {
         ]
     }
 
-    fn outcome(sessions: &Vec<session::SessionId>) -> Detail {
+    fn outcome(sessions: &Vec<ash_types::SessionId>) -> Detail {
         revoked(sessions)
     }
 
@@ -213,7 +210,7 @@ impl Handle for account::RemoveRoles {
         Some(Removal::AccountRoles(self.account_id, self.roles.to_vec()))
     }
 
-    async fn handle(self, ctx: &Ctx<'_>) -> crate::Result<Vec<session::SessionId>> {
+    async fn handle(self, ctx: &Ctx<'_>) -> crate::Result<Vec<ash_types::SessionId>> {
         ctx.store()
             .await
             .remove_account_roles(self.account_id, &self.roles)
@@ -286,7 +283,7 @@ impl Handle for admin::Invite {
         vec![("handle", self.handle.clone())]
     }
 
-    async fn handle(self, ctx: &Ctx<'_>) -> crate::Result<api::Token> {
+    async fn handle(self, ctx: &Ctx<'_>) -> crate::Result<ash_types::Token> {
         ctx.store().await.invite_admin(&self.handle)
     }
 }
@@ -376,7 +373,7 @@ impl Handle for role::Remove {
         vec![("role", self.role.to_string())]
     }
 
-    fn outcome(sessions: &Vec<session::SessionId>) -> Detail {
+    fn outcome(sessions: &Vec<ash_types::SessionId>) -> Detail {
         revoked(sessions)
     }
 
@@ -384,7 +381,7 @@ impl Handle for role::Remove {
         Some(Removal::Role(self.role.clone()))
     }
 
-    async fn handle(self, ctx: &Ctx<'_>) -> crate::Result<Vec<session::SessionId>> {
+    async fn handle(self, ctx: &Ctx<'_>) -> crate::Result<Vec<ash_types::SessionId>> {
         ctx.store().await.remove_role(&self.role).await
     }
 }
@@ -397,14 +394,14 @@ impl Handle for role::List {
         vec![]
     }
 
-    fn outcome(roles: &broto::Bounded<Vec<Role>, { role::MAX_ROLES_ON_HOST }>) -> Detail {
+    fn outcome(roles: &broto::Bounded<Vec<Role>, { ash_role::MAX_ROLES_ON_HOST }>) -> Detail {
         vec![("roles", roles.len().to_string())]
     }
 
     async fn handle(
         self,
         ctx: &Ctx<'_>,
-    ) -> crate::Result<broto::Bounded<Vec<Role>, { role::MAX_ROLES_ON_HOST }>> {
+    ) -> crate::Result<broto::Bounded<Vec<Role>, { ash_role::MAX_ROLES_ON_HOST }>> {
         ctx.store().await.list_roles()
     }
 }
@@ -418,11 +415,11 @@ impl Handle for role::Get {
         vec![("role", self.role.to_string())]
     }
 
-    fn outcome(template: &role::Template) -> Detail {
+    fn outcome(template: &ash_role::Template) -> Detail {
         vec![("bytes", template.len().to_string())]
     }
 
-    async fn handle(self, ctx: &Ctx<'_>) -> crate::Result<role::Template> {
+    async fn handle(self, ctx: &Ctx<'_>) -> crate::Result<ash_role::Template> {
         // The definition lives in a file only `ash-priv` can read, so it is
         // asked, before the store is locked. Nothing is changed.
         let read = manage::ReadRole {
@@ -444,11 +441,11 @@ impl Handle for role::Validate {
         ]
     }
 
-    fn outcome(found: &role::Diagnostics) -> Detail {
+    fn outcome(found: &ash_role::Diagnostics) -> Detail {
         vec![("problems", found.items.len().to_string())]
     }
 
-    async fn handle(self, ctx: &Ctx<'_>) -> crate::Result<role::Diagnostics> {
+    async fn handle(self, ctx: &Ctx<'_>) -> crate::Result<ash_role::Diagnostics> {
         let check = manage::CheckRole {
             request_id: ctx.request_id,
             role: self.role,
@@ -559,7 +556,7 @@ impl Handle for token::Generate {
         ]
     }
 
-    async fn handle(self, ctx: &Ctx<'_>) -> crate::Result<api::Token> {
+    async fn handle(self, ctx: &Ctx<'_>) -> crate::Result<ash_types::Token> {
         ctx.store().await.generate_token_for_account(
             self.account_id,
             self.role,

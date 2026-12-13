@@ -10,10 +10,8 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use api::{
-    identity::x509::{self, Subject},
-    rpc::Call as _,
-};
+use ash_identity::{x509, x509::Subject};
+use broto_buff::Call as _;
 use clap::Args as ClapArgs;
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
 use termion::input::TermRead as _;
@@ -137,8 +135,8 @@ pub async fn redeem(
         .pem()?;
 
     let auth = api::session::Auth {
-        token: api::Token::from(invite.token.clone()),
-        public_key: api::PublicKey::from(csr),
+        token: ash_types::Token::from(invite.token.clone()),
+        public_key: ash_types::PublicKey::from(csr),
     };
     let mut connection = Connection::open(&invite.authd, &connector).await?;
     let (request_id, response) = connection.send(auth.request()).await?;
@@ -197,7 +195,8 @@ pub async fn redeem(
 mod tests {
     use std::{os::unix::fs::MetadataExt as _, sync::Arc};
 
-    use api::{Role, Ttl, session};
+    use api::session;
+    use ash_types::{Role, Ttl};
     use broto::{Decode as _, Encode as _};
     use futures_util::io::AsyncReadExt as _;
     use rcgen::{
@@ -266,14 +265,14 @@ mod tests {
             let api::Request::Session(session::Request::Auth(auth)) = request else {
                 panic!("expected Session.Auth, got {request:?}");
             };
-            let result = if auth.token == api::Token::from("good-token") {
+            let result = if auth.token == ash_types::Token::from("good-token") {
                 let mut csr =
                     CertificateSigningRequestParams::from_pem(auth.public_key.as_ref()).unwrap();
                 assert_eq!(csr.public_key.algorithm(), &PKCS_ECDSA_P256_SHA256);
-                csr.params.subject_alt_names = api::identity::leaf_uris(
+                csr.params.subject_alt_names = ash_identity::leaf_uris(
                     &Role::from("ro"),
-                    api::AccountId::from(7u128),
-                    session::SessionId::from(api::Id::from(9u128)),
+                    ash_types::AccountId::from(7u128),
+                    ash_types::SessionId::from(ash_types::Id::from(9u128)),
                 )
                 .into_iter()
                 .map(|uri| SanType::URI(uri.try_into().unwrap()))
@@ -283,16 +282,16 @@ mod tests {
                 csr.params.not_after = OffsetDateTime::now_utc() + Duration::hours(8);
                 let leaf = csr.signed_by(&inter).unwrap();
                 Ok(session::Session {
-                    id: session::SessionId::from(api::Id::from(9u128)),
+                    id: ash_types::SessionId::from(ash_types::Id::from(9u128)),
                     role: Role::from("ro"),
-                    cert: api::Cert::from(format!("{}{inter_pem}", leaf.pem())),
+                    cert: ash_types::Cert::from(format!("{}{inter_pem}", leaf.pem())),
                     ttl: Ttl::from(8 * 3600),
                 })
             } else {
-                Err(api::Reason::from("Invalid token"))
+                Err(ash_types::Reason::from("Invalid token"))
             };
             let response = session::Auth::respond(result);
-            api::wire::Response::new(api::RequestId::generate(), response)
+            api::wire::Response::new(ash_types::RequestId::generate(), response)
                 .encode(&mut writer)
                 .await
                 .unwrap();

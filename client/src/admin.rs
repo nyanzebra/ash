@@ -9,12 +9,9 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use api::{
-    Role, RoleList, Ttl, account, admin,
-    identity::x509::{self, Subject},
-    provider::{self, Kind, Provider},
-    role, session, token,
-};
+use api::{account, admin, role, session, token};
+use ash_identity::{x509, x509::Subject};
+use ash_types::{Role, RoleList, Ttl, provider, provider::Kind, provider::Provider};
 use clap::{Args as ClapArgs, Subcommand};
 
 use crate::{
@@ -272,11 +269,11 @@ fn read_template(path: &Path) -> Result<Vec<u8>> {
     let template = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     ensure!(!template.is_empty(), "{} is empty", path.display());
     ensure!(
-        template.len() <= role::MAX_TEMPLATE_LEN,
+        template.len() <= ash_role::MAX_TEMPLATE_LEN,
         "{} is {} bytes, a role definition is at most {} bytes",
         path.display(),
         template.len(),
-        role::MAX_TEMPLATE_LEN
+        ash_role::MAX_TEMPLATE_LEN
     );
     Ok(template)
 }
@@ -286,13 +283,13 @@ pub(crate) fn parse_role(role: String) -> Result<Role> {
     if !role.is_valid() {
         bail!(
             "`{role}` is not a valid role name (lower case letters, digits, `-` and `_`, starting with a letter, at most {} characters)",
-            api::identity::MAX_ROLE_LEN
+            ash_types::MAX_ROLE_LEN
         );
     }
     Ok(role)
 }
 
-fn sessions_list(ids: &[session::SessionId]) -> String {
+fn sessions_list(ids: &[ash_types::SessionId]) -> String {
     if ids.is_empty() {
         "none".to_owned()
     } else {
@@ -557,7 +554,7 @@ fn print_invite(
     profile: &Profile,
     info: &Info,
     ashd: Option<String>,
-    token: api::Token,
+    token: ash_types::Token,
 ) -> Result<()> {
     let invite = make_invite(profile, info, ashd, token, timefmt::now_unix())?;
     eprintln!(
@@ -572,7 +569,7 @@ pub(crate) fn make_invite(
     profile: &Profile,
     info: &Info,
     ashd: Option<String>,
-    token: api::Token,
+    token: ash_types::Token,
     now: u64,
 ) -> Result<Invite> {
     let ashd = ashd.or_else(|| info.ashd.clone());
@@ -642,7 +639,7 @@ fn import(root: &Path, name: Option<&str>, authd: &str, dir: &Path) -> Result<()
 mod tests {
     use std::os::unix::fs::MetadataExt as _;
 
-    use api::{AccountId, AdminId};
+    use ash_types::{AccountId, AdminId};
     use clap::Parser as _;
 
     use super::*;
@@ -673,14 +670,14 @@ mod tests {
                     .to_string()
                     .contains("empty")
             );
-            let (_dir, path) = file(&vec![b'#'; role::MAX_TEMPLATE_LEN + 1]);
+            let (_dir, path) = file(&vec![b'#'; ash_role::MAX_TEMPLATE_LEN + 1]);
             assert!(
                 read_template(&path)
                     .unwrap_err()
                     .to_string()
                     .contains("at most")
             );
-            let (_dir, path) = file(&vec![b'#'; role::MAX_TEMPLATE_LEN]);
+            let (_dir, path) = file(&vec![b'#'; ash_role::MAX_TEMPLATE_LEN]);
             assert!(read_template(&path).is_ok());
         }
 
@@ -711,9 +708,12 @@ mod tests {
 
     #[test]
     fn ids_and_roles_are_validated() {
-        assert_eq!(parse_id::<api::Id>("42").unwrap(), api::Id::from(42u128));
-        assert!(parse_id::<api::Id>("x").is_err());
-        assert!(parse_id::<api::Id>("-1").is_err());
+        assert_eq!(
+            parse_id::<ash_types::Id>("42").unwrap(),
+            ash_types::Id::from(42u128)
+        );
+        assert!(parse_id::<ash_types::Id>("x").is_err());
+        assert!(parse_id::<ash_types::Id>("-1").is_err());
         assert!(parse_id::<AccountId>("7").is_ok());
         assert!(parse_role("ro".to_owned()).is_ok());
         assert!(parse_role("../etc".to_owned()).is_err());
@@ -933,7 +933,7 @@ mod tests {
     fn invites_carry_the_profile_data() {
         let tmp = tempfile::tempdir().unwrap();
         let (profile, info, pem) = profile_with_root(tmp.path(), Some("ashd.example.com:2222"));
-        let token = || api::Token::from("tok");
+        let token = || ash_types::Token::from("tok");
 
         let invite = make_invite(&profile, &info, None, token(), 1000).unwrap();
         assert_eq!(invite.authd, "authd.example.com:7000");
@@ -999,14 +999,14 @@ mod tests {
         let root_cert = root_params.clone().self_signed(&root_key).unwrap();
         let root = Issuer::new(root_params, root_key);
 
-        let admin_params = ca_params(api::identity::ADMIN_CA_COMMON_NAME);
+        let admin_params = ca_params(ash_identity::ADMIN_CA_COMMON_NAME);
         let admin_key = KeyPair::generate().unwrap();
         let admin_cert = admin_params.clone().signed_by(&admin_key, &root).unwrap();
         let admin_ca = Issuer::new(admin_params, admin_key);
 
         let mut leaf = CertificateParams::new(vec![]).unwrap();
         leaf.subject_alt_names = vec![SanType::URI(
-            api::identity::admin_uri(AdminId::from(42u128))
+            ash_identity::admin_uri(AdminId::from(42u128))
                 .try_into()
                 .unwrap(),
         )];

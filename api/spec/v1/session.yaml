@@ -3,7 +3,7 @@
 # The first half of each call's name: "Session.Auth".
 group: Session
 error:
-  module: crate
+  module: ash_types
   name: Reason
 protocol:
   derive: &common
@@ -14,31 +14,6 @@ protocol:
 
 types:
   definitions:
-    - kind: Tuple
-      name:
-        name: SessionId
-      derive:
-        - Clone
-        - Copy
-        - Debug
-        - Eq
-        - Hash
-        - Ord
-        - PartialEq
-        - PartialOrd
-        - derive_more::Constructor
-        - derive_more::Display
-        - derive_more::From
-        - derive_more::FromStr
-        - derive_more::Into
-      attrs:
-        - '#[from(crate::Id, u128)]'
-      types:
-        - type:
-            name: Id
-            module: crate
-          vis: pub(crate)
-
     - kind: Struct
       name:
         name: Session
@@ -48,20 +23,20 @@ types:
         - name: id
           type:
             name: SessionId
-            module: crate::session
+            module: ash_types
         - name: role
           type:
             name: Role
-            module: crate
+            module: ash_types
         - name: cert
           doc: The certificate, PEM.
           type:
             name: Cert
-            module: crate
+            module: ash_types
         - name: ttl
           type:
             name: Ttl
-            module: crate
+            module: ash_types
 
     - kind: Struct
       name:
@@ -72,15 +47,15 @@ types:
         - name: id
           type:
             name: SessionId
-            module: crate::session
+            module: ash_types
         - name: account_id
           type:
             name: AccountId
-            module: crate
+            module: ash_types
         - name: role
           type:
             name: Role
-            module: crate
+            module: ash_types
         - name: expires_at
           doc: Unix seconds.
           type:
@@ -106,7 +81,7 @@ types:
             kind: Option
             of:
               name: SessionId
-              module: crate::session
+              module: ash_types
 
 calls:
   - name: Auth
@@ -115,11 +90,11 @@ calls:
       - name: token
         type:
           name: Token
-          module: crate
+          module: ash_types
       - name: public_key
         type:
           name: PublicKey
-          module: crate
+          module: ash_types
     reply:
       name: Session
     derive: *common
@@ -130,7 +105,7 @@ calls:
       - name: account_id
         type:
           name: AccountId
-          module: crate
+          module: ash_types
     reply:
       kind: Vec
       of:
@@ -142,7 +117,7 @@ calls:
       - name: session_id
         type:
           name: SessionId
-          module: crate::session
+          module: ash_types
     reply:
       kind: Unit
     derive: *common
@@ -154,19 +129,19 @@ calls:
           kind: Option
           of:
             name: AccountId
-            module: crate
+            module: ash_types
       - name: role
         type:
           kind: Option
           of:
             name: Role
-            module: crate
+            module: ash_types
       - name: after
         type:
           kind: Option
           of:
             name: SessionId
-            module: crate::session
+            module: ash_types
     reply:
       name: Page
     derive: *common

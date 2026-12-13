@@ -18,10 +18,8 @@
 
 use std::ops::Range;
 
-use api::{
-    Role,
-    role::{Diagnostic, Diagnostics, MAX_DIAGNOSTICS, Severity},
-};
+use ash_role::{Diagnostic, Diagnostics, MAX_DIAGNOSTICS, Severity};
+use ash_types::Role;
 use serde_spanned::Spanned;
 use toml::de::{DeString, DeTable, DeValue};
 
@@ -348,7 +346,7 @@ mod tests {
     }
 
     mod the_editor_schema {
-        use api::role::schema;
+        use ash_role::schema;
 
         use super::*;
 

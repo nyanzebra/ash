@@ -1,12 +1,12 @@
 use std::{net::IpAddr, path::Path, sync::Arc};
 
 use api::{
-    AccountId, AdminId, Cert, PublicKey, Role, Token, Ttl,
-    account::{Account, PAGE_SIZE, Page},
-    admin::AdminInfo,
-    provider::{self, Kind, Provider},
-    session::{Session, SessionId},
+    account::Account, account::PAGE_SIZE, account::Page, admin::AdminInfo, session::Session,
     token::TokenId,
+};
+use ash_types::{
+    AccountId, AdminId, Cert, PublicKey, Role, SessionId, Token, Ttl, provider, provider::Kind,
+    provider::Provider,
 };
 
 use crate::{
@@ -501,7 +501,7 @@ impl Store {
 
     pub(crate) fn list_roles(
         &self,
-    ) -> crate::Result<broto::Bounded<Vec<Role>, { api::role::MAX_ROLES_ON_HOST }>> {
+    ) -> crate::Result<broto::Bounded<Vec<Role>, { ash_role::MAX_ROLES_ON_HOST }>> {
         crate::error::bounded(self.cas.names())
     }
 

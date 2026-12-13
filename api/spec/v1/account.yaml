@@ -3,7 +3,7 @@
 # The first half of each call's name: "Account.Add".
 group: Account
 error:
-  module: crate
+  module: ash_types
   name: Reason
 protocol:
   derive: &common
@@ -22,7 +22,7 @@ types:
         bound: crate::account::MAX_PROVIDERS
         of:
           name: Provider
-          module: crate::provider
+          module: ash_types::provider
 
     - kind: Alias
       name:
@@ -32,7 +32,7 @@ types:
         bound: crate::account::MAX_PROVIDERS
         of:
           name: Kind
-          module: crate::provider
+          module: ash_types::provider
 
     - kind: Struct
       name:
@@ -50,7 +50,7 @@ types:
         - name: roles
           type:
             name: RoleList
-            module: crate
+            module: ash_types
         - name: providers
           type:
             name: Providers
@@ -67,11 +67,11 @@ types:
         - name: id
           type:
             name: AccountId
-            module: crate
+            module: ash_types
         - name: roles
           type:
             name: RoleList
-            module: crate
+            module: ash_types
         - name: providers
           type:
             name: Kinds
@@ -98,7 +98,7 @@ types:
             kind: Option
             of:
               name: AccountId
-              module: crate
+              module: ash_types
 
 calls:
   - name: Add
@@ -111,7 +111,7 @@ calls:
           name: Account
     reply:
       name: AccountId
-      module: crate
+      module: ash_types
     derive: *common
 
   - name: AddRoles
@@ -119,11 +119,11 @@ calls:
       - name: account_id
         type:
           name: AccountId
-          module: crate
+          module: ash_types
       - name: roles
         type:
           name: RoleList
-          module: crate
+          module: ash_types
     reply:
       kind: Unit
     derive: *common
@@ -133,7 +133,7 @@ calls:
       - name: id
         type:
           name: AccountId
-          module: crate
+          module: ash_types
     reply:
       name: Account
     derive: *common
@@ -144,12 +144,12 @@ calls:
       - name: id
         type:
           name: AccountId
-          module: crate
+          module: ash_types
     reply:
       kind: Vec
       of:
         name: SessionId
-        module: crate::session
+        module: ash_types
     derive: *common
 
   - name: RemoveRoles
@@ -157,16 +157,16 @@ calls:
       - name: account_id
         type:
           name: AccountId
-          module: crate
+          module: ash_types
       - name: roles
         type:
           name: RoleList
-          module: crate
+          module: ash_types
     reply:
       kind: Vec
       of:
         name: SessionId
-        module: crate::session
+        module: ash_types
     derive: *common
 
   - name: AddProviders
@@ -175,7 +175,7 @@ calls:
       - name: account_id
         type:
           name: AccountId
-          module: crate
+          module: ash_types
       - name: providers
         type:
           name: Providers
@@ -189,7 +189,7 @@ calls:
       - name: account_id
         type:
           name: AccountId
-          module: crate
+          module: ash_types
       - name: kinds
         type:
           name: Kinds
@@ -205,7 +205,7 @@ calls:
           kind: Option
           of:
             name: AccountId
-            module: crate
+            module: ash_types
     reply:
       name: Page
     derive: *common

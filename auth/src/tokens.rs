@@ -1,9 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
-use api::{
-    AccountId, Role, Token, Ttl,
-    token::{Entry as Listed, Target, TokenId},
-};
+use api::{token::Entry as Listed, token::Target, token::TokenId};
+use ash_types::{AccountId, Role, Token, Ttl};
 use aws_lc_rs::digest::{SHA256, digest};
 
 use crate::unix_now;
@@ -245,7 +243,7 @@ mod tests {
     fn grant(account: u128, role: &str) -> Grant {
         init_ids();
         Grant::session(
-            AccountId::from(api::Id::from(account)),
+            AccountId::from(ash_types::Id::from(account)),
             Role::from(role),
             Ttl::from(60),
             false,
@@ -253,7 +251,7 @@ mod tests {
     }
 
     fn account(n: u128) -> AccountId {
-        AccountId::from(api::Id::from(n))
+        AccountId::from(ash_types::Id::from(n))
     }
 
     #[test]

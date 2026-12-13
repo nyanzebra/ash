@@ -4,10 +4,8 @@
 //! secret there; against a server with access control the token is. Either
 //! way the invite goes to one person's topic.
 
-use api::{
-    notify::Refusal,
-    provider::{Kind, Provider},
-};
+use api_notify::Refusal;
+use ash_types::{provider::Kind, provider::Provider};
 use ureq::Agent;
 
 use crate::{Courier, Result, config, message::Message};

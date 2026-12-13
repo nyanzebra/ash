@@ -1,15 +1,12 @@
 //! The identity of a connected client, taken from its verified certificate.
 //!
-//! The claim parsing lives in `api::identity::x509` so that `authd` and
+//! The claim parsing lives in `ash_identity::x509` so that `authd` and
 //! `ashd` can not disagree about what a certificate means.
 
 use std::time::SystemTime;
 
-use api::{
-    AccountId, Role,
-    identity::x509::{self, Subject},
-    session::SessionId,
-};
+use ash_identity::{x509, x509::Subject};
+use ash_types::{AccountId, Role, SessionId};
 
 use crate::error::{Error, Result};
 

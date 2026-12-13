@@ -1,7 +1,5 @@
-use api::{
-    identity::x509,
-    privileged::{Refusal, Response},
-};
+use api_priv::{Refusal, Response};
+use ash_identity::x509;
 use tokio_rustls::rustls;
 
 #[derive(Debug, thiserror::Error)]
@@ -37,9 +35,9 @@ pub(crate) enum Error {
     HelloTimeout,
 
     #[error("bad hello: {0}")]
-    BadHello(api::Error),
+    BadHello(ash_term::Error),
 
-    #[error("unsupported protocol version {0}, this server speaks {version}", version = api::term::VERSION)]
+    #[error("unsupported protocol version {0}, this server speaks {version}", version = ash_term::VERSION)]
     UnsupportedVersion(u8),
 
     #[error("expected hello")]

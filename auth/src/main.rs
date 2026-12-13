@@ -46,7 +46,7 @@ mod test_util {
     /// Ids are unique across the whole test process, tests must not depend on
     /// their concrete values.
     pub(crate) fn init_ids() {
-        api::id::set_generator(generator);
+        ash_types::id::set_generator(generator);
     }
 }
 

@@ -1,4 +1,4 @@
-use crate::{
+use ash_types::{
     Role,
     provider::{self, InvalidProvider, Provider},
 };
@@ -33,7 +33,7 @@ mod tests {
     use futures::{executor::block_on, io::Cursor};
 
     use super::*;
-    use crate::{AccountId, RoleList, provider::Kind};
+    use ash_types::{AccountId, RoleList, provider::Kind};
 
     fn roles(count: usize) -> Result<RoleList, broto::BoundExceeded> {
         (0..count)
@@ -64,13 +64,13 @@ mod tests {
 
         #[test]
         fn the_most_roles_allowed_round_trip() {
-            let decoded: Account = decode(encode(&account(crate::MAX_ROLES))).unwrap();
-            assert_eq!(decoded, account(crate::MAX_ROLES));
+            let decoded: Account = decode(encode(&account(ash_types::MAX_ROLES))).unwrap();
+            assert_eq!(decoded, account(ash_types::MAX_ROLES));
         }
 
         #[test]
         fn one_more_cannot_be_built_and_a_peer_that_sends_it_is_refused() {
-            assert!(roles(crate::MAX_ROLES + 1).is_err());
+            assert!(roles(ash_types::MAX_ROLES + 1).is_err());
 
             // A peer that does not use our encoder and claims far more than it
             // sends. The roles come before the (empty) providers: a role count

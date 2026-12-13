@@ -1,10 +1,7 @@
 use std::{ops::Bound, sync::Arc};
 
-use api::{
-    AccountId, Id, Role,
-    account::{Account, Summary},
-    provider::{Kind, Provider},
-};
+use api::{account::Account, account::Summary};
+use ash_types::{AccountId, Id, Role, provider::Kind, provider::Provider};
 use redb::{
     Database, MultimapTableDefinition, ReadableDatabase, ReadableMultimapTable, ReadableTable,
     TableDefinition, WriteTransaction,

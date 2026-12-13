@@ -1,7 +1,7 @@
 //! Unix names and ids for accounts and roles, derived rather than chosen, so
 //! nothing a client sends ever becomes a user name.
 
-use api::{AccountId, Role};
+use ash_types::{AccountId, Role};
 use aws_lc_rs::digest::{SHA256, digest};
 
 /// The Unix group of a role, `ashr-<role>`.
@@ -90,7 +90,7 @@ mod tests {
 
     #[test]
     fn group_name_fits_unix_limits() {
-        let role = Role::from("a".repeat(api::identity::MAX_ROLE_LEN));
+        let role = Role::from("a".repeat(ash_types::MAX_ROLE_LEN));
         assert!(group_name(&role).len() <= 32);
     }
 

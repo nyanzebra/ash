@@ -201,6 +201,30 @@ types:
             name: Id
           vis: pub(crate)
 
+    - kind: Tuple
+      name:
+        name: SessionId
+      derive:
+        - Clone
+        - Copy
+        - Debug
+        - Eq
+        - Hash
+        - Ord
+        - PartialEq
+        - PartialOrd
+        - derive_more::Constructor
+        - derive_more::Display
+        - derive_more::From
+        - derive_more::FromStr
+        - derive_more::Into
+      attrs:
+        - '#[from(Id, u128)]'
+      types:
+        - type:
+            name: Id
+          vis: pub(crate)
+
     - kind: Alias
       name:
         name: RoleList

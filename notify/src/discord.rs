@@ -8,10 +8,8 @@
 //! fit in one, they are two messages: what to do, then the invite alone. If
 //! the invite alone does not fit, nothing is sent.
 
-use api::{
-    notify::Refusal,
-    provider::{Kind, Provider},
-};
+use api_notify::Refusal;
+use ash_types::{provider::Kind, provider::Provider};
 use serde_json::{Value, json};
 use ureq::Agent;
 

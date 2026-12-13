@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use api::{AdminId, Id};
+use ash_types::{AdminId, Id};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 
@@ -112,7 +112,7 @@ impl Admins {
 
 #[cfg(test)]
 mod tests {
-    use api::Id;
+    use ash_types::Id;
 
     use super::*;
 

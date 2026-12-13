@@ -1,7 +1,7 @@
-//! The invite as `ash` sees it: the format is `api::invite`, this is what makes
+//! The invite as `ash` sees it: the format is `ash_invite`, this is what makes
 //! one acceptable to enrol with.
 
-pub use api::invite::Invite;
+pub use ash_invite::Invite;
 
 use crate::{error::InviteError, tls};
 
@@ -39,7 +39,7 @@ fn validate(invite: &Invite, now: u64) -> Result<(), InviteError> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use api::invite::{PREFIX, VERSION};
+    use ash_invite::{PREFIX, VERSION};
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use rcgen::{CertificateParams, KeyPair};
 

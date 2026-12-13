@@ -1,0 +1,23 @@
+[package]
+name = "ash-term"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+description = "The terminal protocol between ash and ashd: frames, and reading and writing them."
+
+[lib]
+name = "ash_term"
+
+[dependencies]
+broto = { workspace = true, features = ["async"] }
+futures-util = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util"] }
+tokio-util = { workspace = true, features = ["compat"] }
+
+[build-dependencies]
+broto-buff = { workspace = true }
+yaml_serde = "0.10"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

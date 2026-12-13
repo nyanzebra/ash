@@ -5,7 +5,14 @@ edition.workspace = true
 repository.workspace = true
 
 [dependencies]
-api = { path = "../api", features = ["invite", "x509"] }
+api = { path = "../api" }
+api-notify = { path = "../api-notify" }
+api-priv = { path = "../api-priv" }
+ash-identity = { path = "../identity" }
+ash-invite = { path = "../invite" }
+ash-role = { path = "../role" }
+ash-types = { path = "../types" }
+broto-buff = { workspace = true }
 audit-log = { path = "../log" }
 ipc = { path = "../ipc" }
 

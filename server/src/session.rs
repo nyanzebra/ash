@@ -3,7 +3,9 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use api::{RequestId, privileged::Open, term::Size};
+use api_priv::Open;
+use ash_term::Size;
+use ash_types::RequestId;
 use log::{error, info, warn};
 use pty_process::OwnedWritePty;
 use tokio::{
@@ -132,8 +134,8 @@ enum Why {
 impl Why {
     /// What to log, and the last frame for the client if it is still
     /// listening, given the shell's `status` if it is known.
-    fn ending(&self, status: Option<i32>) -> (String, Option<api::term::Server>) {
-        use api::term::Server;
+    fn ending(&self, status: Option<i32>) -> (String, Option<ash_term::Server>) {
+        use ash_term::Server;
         match self {
             Why::ClientGone => ("client disconnected".to_owned(), None),
             Why::Authd(End::Revoked) => (
@@ -182,12 +184,12 @@ struct Output<W> {
 
 /// Sends `frame`, giving up on a client that does not read: a stalled
 /// client must not hold the session open past revocation or expiry.
-async fn send<W>(writer: &mut W, frame: &api::term::Server) -> bool
+async fn send<W>(writer: &mut W, frame: &ash_term::Server) -> bool
 where
     W: AsyncWrite + Unpin,
 {
     matches!(
-        timeout(WRITE_TIMEOUT, api::term::write(writer, frame)).await,
+        timeout(WRITE_TIMEOUT, ash_term::write(writer, frame)).await,
         Ok(Ok(()))
     )
 }
@@ -222,7 +224,7 @@ where
             }
             n = read => match n {
                 Ok(n) if n > 0 => {
-                    let frame = api::term::Server::Data(buffer[..n].into());
+                    let frame = ash_term::Server::Data(ash_term::chunk(&buffer[..n]));
                     if !send(&mut writer, &frame).await {
                         return Output { writer, broken: true };
                     }
@@ -239,20 +241,20 @@ where
     R: AsyncRead + Unpin,
 {
     loop {
-        match api::term::read(&mut client).await {
-            Ok(Some(api::term::Client::Data(data))) => {
+        match ash_term::read(&mut client).await {
+            Ok(Some(ash_term::Client::Data(data))) => {
                 if pty.write_all(&data).await.is_err() {
                     return;
                 }
             }
-            Ok(Some(api::term::Client::Resize(size))) => {
+            Ok(Some(ash_term::Client::Resize(size))) => {
                 let size = size.clamped();
                 if let Err(err) = pty.resize(pty_process::Size::new(size.rows, size.cols)) {
                     warn!("unable to resize the terminal: {err}");
                 }
             }
             // `Hello` is only valid once, and anything unreadable ends it.
-            Ok(Some(api::term::Client::Hello { .. })) | Ok(None) | Err(_) => return,
+            Ok(Some(ash_term::Client::Hello { .. })) | Ok(None) | Err(_) => return,
         }
     }
 }
@@ -262,16 +264,16 @@ async fn hello<R>(client: &mut R) -> Result<Size>
 where
     R: AsyncRead + Unpin,
 {
-    let frame = timeout(HELLO_TIMEOUT, api::term::read(client))
+    let frame = timeout(HELLO_TIMEOUT, ash_term::read(client))
         .await
         .map_err(|_| Error::HelloTimeout)?
         .map_err(Error::BadHello)?;
     match frame {
-        Some(api::term::Client::Hello {
-            version: api::term::VERSION,
+        Some(ash_term::Client::Hello {
+            version: ash_term::VERSION,
             size,
         }) => Ok(size.clamped()),
-        Some(api::term::Client::Hello { version, .. }) => Err(Error::UnsupportedVersion(version)),
+        Some(ash_term::Client::Hello { version, .. }) => Err(Error::UnsupportedVersion(version)),
         _ => Err(Error::ExpectedHello),
     }
 }
@@ -324,7 +326,7 @@ where
     /// Tells the client why the session is over, then returns the error to
     /// fail with. `shown` has to be text that is safe to show.
     async fn refuse(mut self, shown: impl Into<String>, err: Error) -> Error {
-        let _ = send(&mut self.writer, &api::term::Server::error(shown)).await;
+        let _ = send(&mut self.writer, &ash_term::Server::error(shown)).await;
         err
     }
 
@@ -429,7 +431,7 @@ where
             "account '{}' in role '{}': session '{}' open (request {request_id})",
             id.account_id, id.role, id.session_id
         );
-        if !send(&mut connection.writer, &api::term::Server::Ready).await {
+        if !send(&mut connection.writer, &ash_term::Server::Ready).await {
             return Ok(None);
         }
         Ok(Some(Running {
@@ -548,14 +550,11 @@ mod tests {
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     };
 
-    use api::{
-        AccountId, Cert, Id, Request, Role, Ttl,
-        privileged::{Pid, Request as PrivRequest, Response as PrivResponse},
-        rpc::Call as _,
-        session as api_session,
-        session::SessionId,
-    };
+    use api::{Request, session as api_session};
+    use api_priv::{Pid, Request as PrivRequest, Response as PrivResponse};
+    use ash_types::{AccountId, Cert, Id, Role, SessionId, Ttl};
     use broto::{Decode as _, Encode as _};
+    use broto_buff::Call as _;
     use futures_util::io::AsyncReadExt as _;
     use tokio::net::UnixListener;
     use tokio_util::compat::TokioAsyncReadCompatExt as _;
@@ -742,7 +741,7 @@ mod tests {
         audit_log::read_for_tests()
     }
 
-    use api::term::{Client, Server, read, write};
+    use ash_term::{Client, Server, read, write};
 
     async fn hello<S>(client: &mut S)
     where
@@ -751,7 +750,7 @@ mod tests {
         write(
             client,
             &Client::Hello {
-                version: api::term::VERSION,
+                version: ash_term::VERSION,
                 size: Size { rows: 24, cols: 80 },
             },
         )
@@ -794,7 +793,7 @@ mod tests {
         let drive = async {
             hello(&mut client).await;
             assert_eq!(next(&mut client).await, Some(Server::Ready));
-            write(&mut client, &Client::Data(b"hello".as_slice().into()))
+            write(&mut client, &Client::Data(ash_term::chunk(b"hello")))
                 .await
                 .unwrap();
             write(
@@ -898,12 +897,12 @@ mod tests {
         let drive = async {
             hello(&mut client).await;
             assert_eq!(next(&mut client).await, Some(Server::Ready));
-            write(&mut client, &Client::Data(b"x".as_slice().into()))
+            write(&mut client, &Client::Data(ash_term::chunk(b"x")))
                 .await
                 .unwrap();
             assert_eq!(
                 next(&mut client).await,
-                Some(Server::Data(b"x".as_slice().into()))
+                Some(Server::Data(ash_term::chunk(b"x")))
             );
             live.store(false, Ordering::SeqCst);
             // the server tells the client and hangs up within a few rechecks
@@ -972,7 +971,7 @@ mod tests {
 
         // data before hello
         let (mut client, server) = tokio::io::duplex(1024);
-        write(&mut client, &Client::Data(b"x".as_slice().into()))
+        write(&mut client, &Client::Data(ash_term::chunk(b"x")))
             .await
             .unwrap();
         assert!(
