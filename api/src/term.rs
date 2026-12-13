@@ -32,23 +32,7 @@ pub const VERSION: u8 = 1;
 /// The longest error text sent, longer ones are cut, not refused.
 const MAX_ERROR_TEXT: usize = 1024;
 
-/// Frames from the client.
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub enum Client {
-    #[tag(1)]
-    Hello { version: u8, size: Size },
-    #[tag(2)]
-    Data(Bytes),
-    #[tag(3)]
-    Resize(Size),
-}
-
-/// The size of a terminal, in characters.
-#[derive(Copy, Clone, Debug, Eq, Hash, PartialEq, broto::Encode, broto::Decode)]
-pub struct Size {
-    pub rows: u16,
-    pub cols: u16,
-}
+pub use crate::generated::term::*;
 
 impl Size {
     /// The most rows or columns anyone gets: the peer is not trusted to be
@@ -62,19 +46,6 @@ impl Size {
             cols: self.cols.clamp(1, Self::MAX),
         }
     }
-}
-
-/// Frames from the server.
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub enum Server {
-    #[tag(1)]
-    Ready,
-    #[tag(2)]
-    Data(Bytes),
-    #[tag(3)]
-    Exit { status: i32 },
-    #[tag(4)]
-    Error(String),
 }
 
 impl Server {

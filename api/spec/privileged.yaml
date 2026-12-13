@@ -1,0 +1,166 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/nyanzebra/broto-buff/main/schemas/spec-schema.json
+#
+# The protocol between `ashd` / `authd` (unprivileged) and `ash-priv` (root):
+# see `src/privileged.rs`. The tags are the wire format and must not move.
+
+types:
+  definitions:
+    - kind: Struct
+      name:
+        name: Open
+      doc: 'What `ashd` asks for: a shell for an account in a role.'
+      derive:
+        - Eq
+      fields:
+        - name: request_id
+          doc: |-
+            Made up by `ashd` for this session, and written on the records that
+            `ash-priv` makes of it.
+          type:
+            name: RequestId
+            module: crate
+        - name: account_id
+          type:
+            name: AccountId
+            module: crate
+        - name: role
+          type:
+            name: Role
+            module: crate
+        - name: session_id
+          type:
+            name: SessionId
+            module: crate::session
+        - name: size
+          type:
+            name: Size
+            module: crate::term
+    - kind: Tuple
+      name:
+        name: Pid
+      derive:
+        - Copy
+        - Eq
+        - Hash
+        - derive_more::Display
+        - derive_more::Constructor
+        - derive_more::From
+        - derive_more::Into
+      types:
+        - name: i32
+    - kind: Enum
+      name:
+        name: Refusal
+      doc: |-
+        Why `ash-priv` said no. These are the only reasons that cross the socket,
+        and their text is safe to show: anything else is [`Refusal::Internal`] and
+        stays in `ash-priv`'s log.
+      derive:
+        - Copy
+        - Eq
+        - Hash
+        - thiserror::Error
+      variants:
+        - kind: Unit
+          name:
+            name: NotAllowed
+          tag: 1
+          attrs:
+            - '#[error("not allowed on this socket")]'
+        - kind: Unit
+          name:
+            name: InvalidRole
+          tag: 2
+          attrs:
+            - '#[error("invalid role")]'
+        - kind: Unit
+          name:
+            name: UnknownRole
+          tag: 3
+          attrs:
+            - '#[error("role is not defined")]'
+        - kind: Unit
+          name:
+            name: UntrustedRoleFile
+          tag: 4
+          attrs:
+            - '#[error("role file is not trusted")]'
+        - kind: Unit
+          name:
+            name: InvalidRoleFile
+          tag: 5
+          attrs:
+            - '#[error("role file is not valid")]'
+        - kind: Unit
+          name:
+            name: UnmanagedUser
+          tag: 6
+          attrs:
+            - '#[error("the Unix user of this account is not managed by ash")]'
+        - kind: Unit
+          name:
+            name: Internal
+          tag: 7
+          attrs:
+            - '#[error("internal error")]'
+
+requests:
+  name:
+    name: Request
+  doc: |-
+    What `ashd` asks, and what `authd` asks about the Unix users and the role
+    files, are told apart by who is asking: see `ash-priv`'s sockets.
+  variants:
+    - kind: Tuple
+      name:
+        name: Open
+      doc: From `ashd`, on its socket.
+      tag: 1
+      types:
+        - name: Open
+    - kind: Tuple
+      name:
+        name: Manage
+      doc: From `authd`, on its own socket.
+      tag: 2
+      types:
+        - name: Request
+          module: crate::privileged::manage
+
+responses:
+  name:
+    name: Response
+  variants:
+    - kind: Struct
+      name:
+        name: Opened
+      doc: The shell runs; the PTY master comes with this message.
+      tag: 1
+      fields:
+        - name: pid
+          type:
+            name: Pid
+    - kind: Struct
+      name:
+        name: Exited
+      doc: 'The shell is gone: the status it ended with.'
+      tag: 2
+      fields:
+        - name: status
+          type:
+            name: i32
+    - kind: Tuple
+      name:
+        name: Refused
+      doc: The request was refused.
+      tag: 3
+      types:
+        - name: Refusal
+    - kind: Tuple
+      name:
+        name: Manage
+      doc: The answer to a `manage` call.
+      tag: 4
+      types:
+        - name: Response
+          module: crate::privileged::manage

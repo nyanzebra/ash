@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/nyanzebra/broto-buff/main/schemas/spec-schema.json
+#
+# What goes over the wire between the CLI, `authd` and `ashd`: a request, or a
+# response with the id of the request it answers, tagged with the version of
+# the protocol it speaks. See `src/wire.rs`.
+
+requests:
+  name:
+    name: Request
+  derive:
+    - derive_more::From
+  variants:
+    - kind: Tuple
+      name:
+        name: V1
+      types:
+        - name: Request
+          module: crate
+
+responses:
+  name:
+    name: Response
+  variants:
+    - kind: Struct
+      name:
+        name: V1
+      fields:
+        - name: request_id
+          doc: Made up by the server for this request, see `RequestId`.
+          type:
+            name: RequestId
+            module: crate
+        - name: response
+          type:
+            name: Response
+            module: crate

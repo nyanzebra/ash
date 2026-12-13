@@ -8,6 +8,54 @@ error:
   module: crate::notify
   name: Refusal
 
+types:
+  definitions:
+    - kind: Enum
+      name:
+        name: Refusal
+      derive:
+        - Copy
+        - Eq
+        - Hash
+        - thiserror::Error
+      variants:
+        - kind: Unit
+          name:
+            name: NotAllowed
+          tag: 1
+          attrs:
+            - '#[error("not allowed on this socket")]'
+        - kind: Unit
+          name:
+            name: NotEnabled
+          doc: "No provider of this kind is configured: the admin did not enable it."
+          tag: 2
+          attrs:
+            - '#[error("that kind of provider is not enabled")]'
+        - kind: Unit
+          name:
+            name: InvalidProvider
+          doc: The provider value did not pass the shared checks.
+          tag: 3
+          attrs:
+            - '#[error("the provider is not valid")]'
+        - kind: Unit
+          name:
+            name: TooLong
+          doc: The message does not fit what the provider can carry.
+          tag: 4
+          attrs:
+            - '#[error("the invite is too long for this provider")]'
+        - kind: Unit
+          name:
+            name: Failed
+          doc: |-
+            The provider's service did not take it (unreachable, refused, timed
+            out). Nothing was retried, so it may or may not have arrived.
+          tag: 5
+          attrs:
+            - '#[error("the provider did not accept the message")]'
+
 calls:
   - name: Deliver
     doc: |-

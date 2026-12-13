@@ -10,7 +10,7 @@
 //! The invite is a bearer secret ([`Secret`]), and so is the address it goes
 //! to: neither is ever part of an error.
 
-pub use crate::generated::notify::{Deliver, Enabled, Handlers, Request, Response};
+pub use crate::generated::notify::{Deliver, Enabled, Handlers, Refusal, Request, Response};
 
 /// At most one provider of each kind is enabled.
 pub type Kinds = broto::Bounded<Vec<crate::provider::Kind>, 16>;
@@ -18,32 +18,6 @@ pub type Kinds = broto::Bounded<Vec<crate::provider::Kind>, 16>;
 /// The calls are written in `spec/notify.yaml`, and generated from it: what
 /// one asks, what it answers with, and the [`Refusal`] it answers with when it
 /// does not work.
-#[derive(
-    Copy, Clone, Debug, Eq, Hash, PartialEq, thiserror::Error, broto::Encode, broto::Decode,
-)]
-pub enum Refusal {
-    #[error("not allowed on this socket")]
-    #[tag(1)]
-    NotAllowed,
-    /// No provider of this kind is configured: the admin did not enable it.
-    #[error("that kind of provider is not enabled")]
-    #[tag(2)]
-    NotEnabled,
-    /// The provider value did not pass the shared checks.
-    #[error("the provider is not valid")]
-    #[tag(3)]
-    InvalidProvider,
-    /// The message does not fit what the provider can carry.
-    #[error("the invite is too long for this provider")]
-    #[tag(4)]
-    TooLong,
-    /// The provider's service did not take it (unreachable, refused, timed
-    /// out). Nothing was retried, so it may or may not have arrived.
-    #[error("the provider did not accept the message")]
-    #[tag(5)]
-    Failed,
-}
-
 #[cfg(test)]
 mod tests {
     use broto::Encode as _;

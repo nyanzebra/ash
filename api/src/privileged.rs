@@ -12,66 +12,10 @@
 
 use derive_more::{AsRef, Constructor, Display, From, Into};
 
-use crate::{AccountId, RequestId, Role, session::SessionId, term::Size};
-
-/// What `ashd` asks, and what `authd` asks about the Unix users and the role
-/// files, are told apart by who is asking: see `ash-priv`'s sockets.
-#[derive(Clone, Debug, PartialEq, broto::Encode, broto::Decode)]
-pub enum Request {
-    /// From `ashd`, on its socket.
-    #[tag(1)]
-    Open(Open),
-    /// From `authd`, on its own socket.
-    #[tag(2)]
-    Manage(manage::Request),
-}
-
-#[derive(Clone, Debug, PartialEq, broto::Encode, broto::Decode)]
-pub enum Response {
-    /// The shell runs; the PTY master comes with this message.
-    #[tag(1)]
-    Opened { pid: Pid },
-    /// The shell is gone: the status it ended with.
-    #[tag(2)]
-    Exited { status: i32 },
-    /// The request was refused.
-    #[tag(3)]
-    Refused(Refusal),
-    /// The answer to a [`manage`] call.
-    #[tag(4)]
-    Manage(manage::Response),
-}
-
-/// What `ashd` asks for: a shell for an account in a role.
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct Open {
-    /// Made up by `ashd` for this session, and written on the records that
-    /// `ash-priv` makes of it.
-    pub request_id: RequestId,
-    pub account_id: AccountId,
-    pub role: Role,
-    pub session_id: SessionId,
-    pub size: Size,
-}
+pub use crate::generated::privileged::*;
 
 /// What `authd` asks: users and role files. Generated from `spec/manage.yaml`.
 pub use crate::generated::manage;
-
-#[derive(
-    Copy,
-    Clone,
-    Debug,
-    Eq,
-    Hash,
-    PartialEq,
-    Display,
-    Constructor,
-    From,
-    Into,
-    broto::Encode,
-    broto::Decode,
-)]
-pub struct Pid(i32);
 
 /// The name of a Unix user `ash-priv` manages.
 #[derive(
@@ -91,42 +35,13 @@ pub struct Pid(i32);
 #[from(String, &str)]
 pub struct UnixUser(#[as_ref(str)] String);
 
-/// Why `ash-priv` said no. These are the only reasons that cross the socket,
-/// and their text is safe to show: anything else is [`Refusal::Internal`] and
-/// stays in `ash-priv`'s log.
-#[derive(
-    Copy, Clone, Debug, Eq, Hash, PartialEq, thiserror::Error, broto::Encode, broto::Decode,
-)]
-pub enum Refusal {
-    #[error("not allowed on this socket")]
-    #[tag(1)]
-    NotAllowed,
-    #[error("invalid role")]
-    #[tag(2)]
-    InvalidRole,
-    #[error("role is not defined")]
-    #[tag(3)]
-    UnknownRole,
-    #[error("role file is not trusted")]
-    #[tag(4)]
-    UntrustedRoleFile,
-    #[error("role file is not valid")]
-    #[tag(5)]
-    InvalidRoleFile,
-    #[error("the Unix user of this account is not managed by ash")]
-    #[tag(6)]
-    UnmanagedUser,
-    #[error("internal error")]
-    #[tag(7)]
-    Internal,
-}
-
 #[cfg(test)]
 mod tests {
     use broto::Encode as _;
 
     use super::*;
     use crate::rpc::Call as _;
+    use crate::{AccountId, RequestId, session::SessionId, term::Size};
 
     async fn roundtrip<T>(value: T) -> T
     where

@@ -1,0 +1,87 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/nyanzebra/broto-buff/main/schemas/spec-schema.json
+#
+# The terminal protocol between `ash` and `ashd`: see `src/term.rs`. The tags
+# are the wire format and must not move.
+
+types:
+  definitions:
+    - kind: Struct
+      name:
+        name: Size
+      doc: The size of a terminal, in characters.
+      derive:
+        - Copy
+        - Eq
+        - Hash
+      fields:
+        - name: rows
+          type:
+            name: u16
+        - name: cols
+          type:
+            name: u16
+
+requests:
+  name:
+    name: Client
+  doc: Frames from the client.
+  derive:
+    - Eq
+  variants:
+    - kind: Struct
+      name:
+        name: Hello
+      tag: 1
+      fields:
+        - name: version
+          type:
+            name: u8
+        - name: size
+          type:
+            name: Size
+    - kind: Tuple
+      name:
+        name: Data
+      tag: 2
+      types:
+        - name: Bytes
+          module: crate::term
+    - kind: Tuple
+      name:
+        name: Resize
+      tag: 3
+      types:
+        - name: Size
+
+responses:
+  name:
+    name: Server
+  doc: Frames from the server.
+  derive:
+    - Eq
+  variants:
+    - kind: Unit
+      name:
+        name: Ready
+      tag: 1
+    - kind: Tuple
+      name:
+        name: Data
+      tag: 2
+      types:
+        - name: Bytes
+          module: crate::term
+    - kind: Struct
+      name:
+        name: Exit
+      tag: 3
+      fields:
+        - name: status
+          type:
+            name: i32
+    - kind: Tuple
+      name:
+        name: Error
+      tag: 4
+      types:
+        - kind: String

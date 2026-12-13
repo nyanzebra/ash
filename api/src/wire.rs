@@ -4,10 +4,7 @@
 
 use crate::RequestId;
 
-#[derive(Clone, Debug, PartialEq, derive_more::From, broto::Encode, broto::Decode)]
-pub enum Request {
-    V1(crate::Request),
-}
+pub use crate::generated::wire::*;
 
 impl From<Request> for crate::Request {
     fn from(request: Request) -> Self {
@@ -15,15 +12,6 @@ impl From<Request> for crate::Request {
             Request::V1(request) => request,
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, broto::Encode, broto::Decode)]
-pub enum Response {
-    V1 {
-        /// Made up by the server for this request, see [`RequestId`].
-        request_id: RequestId,
-        response: crate::Response,
-    },
 }
 
 impl Response {
