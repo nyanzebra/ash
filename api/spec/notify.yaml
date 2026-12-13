@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/nyanzebra/broto-buff/main/schemas/spec-schema.json
+#
+# The protocol between `authd` and `ash-notify`: see `src/notify.rs`.
+
+# The first half of each call's name: "Notify.Deliver".
+group: Notify
+error:
+  module: crate::notify
+  name: Refusal
+
+calls:
+  - name: Deliver
+    doc: |-
+      Sends an invite to the person a provider reaches. The invite and the
+      address are secrets: neither is ever part of an error.
+    derive: [Eq]
+    fields:
+      - name: request_id
+        type: { name: RequestId, module: crate }
+      - name: provider
+        type: { name: Provider, module: crate::provider }
+      - name: invite
+        type: { name: Secret, module: crate }
+      - name: expires_at
+        type: { name: u64 }
+      - name: fingerprint
+        type: { kind: String }
+    reply: { kind: Unit }
+
+  - name: Enabled
+    doc: Which kinds of provider are set up.
+    derive: [Eq]
+    fields:
+      - name: request_id
+        type: { name: RequestId, module: crate }
+    # At most one provider of each kind is enabled.
+    reply:
+      kind: Vec
+      bound: 16
+      of: { name: Kind, module: crate::provider }

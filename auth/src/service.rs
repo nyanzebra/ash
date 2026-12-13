@@ -1418,7 +1418,10 @@ mod tests {
     mod deliver {
         use std::sync::Mutex as StdMutex;
 
-        use api::notify::{Refusal, Request as NotifyRequest, Response as NotifyResponse};
+        use api::{
+            notify::{Refusal, Request as NotifyRequest, Response as NotifyResponse},
+            rpc::Call as _,
+        };
         use tokio::net::UnixListener;
 
         use super::*;

@@ -56,6 +56,9 @@ pub trait Handler<T: Rpc> {
 
 pub use api_macros::calls;
 
+/// The calls that are generated from a specification are these.
+pub use broto_buff::Call;
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;

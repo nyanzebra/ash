@@ -10,6 +10,9 @@ name = "api"
 [dependencies]
 api-macros = { path = "../api-macros" }
 broto = { workspace = true, features = ["async"] }
+# The generated `Call` and `Handler` impls name its traits, so it is also a
+# normal dependency, not only a build one.
+broto-buff = { workspace = true }
 derive_more = {
   workspace = true,
   features = ["as_ref", "constructor", "display", "from", "from_str", "into"]
@@ -28,6 +31,10 @@ x509-parser = { workspace = true, optional = true }
 base64 = { version = "0.22", optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+
+[build-dependencies]
+broto-buff = { workspace = true }
+yaml_serde = "0.10"
 
 [dev-dependencies]
 futures = "0.3"

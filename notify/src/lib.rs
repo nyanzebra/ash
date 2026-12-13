@@ -16,7 +16,7 @@ use api::{
     RequestId,
     notify::{Deliver, Enabled, Refusal, Request, Response},
     provider::{Kind, Provider},
-    rpc::Rpc as _,
+    rpc::Call as _,
 };
 use aws_lc_rs::digest::{SHA256, digest};
 use log::{error, warn};

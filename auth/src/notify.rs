@@ -8,7 +8,7 @@ use api::{
     RequestId, Secret,
     notify::{Deliver, Refusal, Request, Response},
     provider::Provider,
-    rpc::Rpc,
+    rpc::Call as _,
 };
 
 /// `ash-notify` gives a provider 10 seconds, this leaves room for it.

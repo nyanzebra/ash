@@ -1,5 +1,8 @@
 use derive_more::{AsRef, Constructor, Display, From, FromStr, Into};
 
+#[allow(dead_code, unused_imports, reason = "generated: not every part of it is used")]
+mod generated;
+
 pub mod account;
 pub mod admin;
 pub mod identity;
