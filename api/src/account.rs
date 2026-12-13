@@ -1,29 +1,21 @@
 use broto::Bounded;
 
 use crate::{
-    AccountId, Reason, Role, RoleList,
+    Role,
     provider::{self, InvalidProvider, Kind, Provider},
-    rpc::calls,
-    session::SessionId,
 };
+
+pub use crate::generated::v1::account::*;
 
 /// The most ways to reach an account: one of each kind, with room to grow.
 pub const MAX_PROVIDERS: usize = 16;
 /// The most accounts in one page of a listing.
 pub const PAGE_SIZE: usize = 100;
 /// What a page may hold when it is decoded, with room above [`PAGE_SIZE`].
-const MAX_PAGE: usize = 128;
+pub(crate) const MAX_PAGE: usize = 128;
 
 pub type Providers = Bounded<Vec<Provider>, MAX_PROVIDERS>;
 pub type Kinds = Bounded<Vec<Kind>, MAX_PROVIDERS>;
-
-/// An account: the roles it may hold certificates for, and how an invite
-/// reaches the person.
-#[derive(Clone, Debug, Eq, Hash, PartialEq, broto::Encode, broto::Decode)]
-pub struct Account {
-    pub roles: RoleList,
-    pub providers: Providers,
-}
 
 impl Account {
     /// An account with these roles and providers, if there are no more than
@@ -41,70 +33,12 @@ impl Account {
     }
 }
 
-/// What a listing shows of an account: which providers it has, never where
-/// they lead.
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct Summary {
-    pub id: AccountId,
-    pub roles: RoleList,
-    pub providers: Kinds,
-}
-
-/// One page of accounts, in the order of their ids.
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct Page {
-    /// At most [`PAGE_SIZE`].
-    pub accounts: Bounded<Vec<Summary>, MAX_PAGE>,
-    /// Where the next page starts (pass it as [`List::after`]), `None` on the
-    /// last page.
-    pub next: Option<AccountId>,
-}
-
-#[calls(Account, error = Reason)]
-pub enum Request {
-    /// Makes an account, and a certificate authority for each role that has
-    /// none yet.
-    #[call(reply = AccountId)]
-    Add { account: Account },
-
-    #[call(reply = ())]
-    AddRoles {
-        account_id: AccountId,
-        roles: RoleList,
-    },
-
-    #[call(reply = Account)]
-    Get { id: AccountId },
-
-    /// Removes an account. Answers with the sessions that were revoked.
-    #[call(reply = Vec<SessionId>)]
-    Remove { id: AccountId },
-
-    #[call(reply = Vec<SessionId>)]
-    RemoveRoles {
-        account_id: AccountId,
-        roles: RoleList,
-    },
-
-    /// Sets providers: one of the same kind is replaced.
-    #[call(reply = ())]
-    AddProviders {
-        account_id: AccountId,
-        providers: Providers,
-    },
-
-    #[call(reply = ())]
-    RemoveProviders { account_id: AccountId, kinds: Kinds },
-
-    #[call(reply = Page)]
-    List { after: Option<AccountId> },
-}
-
 #[cfg(test)]
 mod tests {
     use futures::{executor::block_on, io::Cursor};
 
     use super::*;
+    use crate::{AccountId, RoleList};
 
     fn roles(count: usize) -> Result<RoleList, broto::BoundExceeded> {
         (0..count)

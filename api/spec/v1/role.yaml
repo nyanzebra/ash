@@ -1,0 +1,88 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/nyanzebra/broto-buff/main/schemas/spec-schema.json
+
+# The first half of each call's name: "Role.Add".
+group: Role
+error: { module: crate, name: Reason }
+
+types:
+  definitions:
+    - kind: Enum
+      name: { name: Severity }
+      derive: [Copy, Eq]
+      variants:
+        - kind: Unit
+          name: { name: Error }
+          doc: The server would refuse the definition.
+        - kind: Unit
+          name: { name: Warning }
+          doc: It would be accepted, and something is probably not meant.
+
+    - kind: Struct
+      name: { name: Diagnostic }
+      doc: |-
+        What is wrong with a definition, and where: a byte range of the text
+        (UTF-8 offsets, `start <= end <= len`).
+      derive: [Eq]
+      fields:
+        - name: severity
+          type: { name: Severity }
+        - name: start
+          type: { name: u32 }
+        - name: end
+          type: { name: u32 }
+        - name: message
+          type: { kind: String }
+
+    - kind: Struct
+      name: { name: Diagnostics }
+      doc: Every problem of a definition, in the order of the text.
+      derive: [Default, Eq]
+      fields:
+        - name: items
+          type:
+            kind: Vec
+            bound: crate::role::MAX_DIAGNOSTICS
+            of: { name: Diagnostic }
+
+calls:
+  - name: Add
+    doc: |-
+      Makes a role, or replaces what it may do. An empty `template` means
+      the role's file is already on the server.
+    fields:
+      - name: role
+        type: { name: Role, module: crate }
+      - name: template
+        type: { name: Template, module: crate::role }
+    reply: { kind: Unit }
+
+  - name: Remove
+    doc: Removes a role. Answers with the sessions that were revoked.
+    fields:
+      - name: role
+        type: { name: Role, module: crate }
+    reply:
+      kind: Vec
+      of: { name: SessionId, module: crate::session }
+
+  - name: List
+    reply:
+      kind: Vec
+      bound: crate::role::MAX_ROLES_ON_HOST
+      of: { name: Role, module: crate }
+
+  - name: Get
+    doc: The definition the server has for a role.
+    fields:
+      - name: role
+        type: { name: Role, module: crate }
+    reply: { name: Template, module: crate::role }
+
+  - name: Validate
+    doc: What the server would say about a definition, changing nothing.
+    fields:
+      - name: role
+        type: { name: Role, module: crate }
+      - name: template
+        type: { name: Template, module: crate::role }
+    reply: { name: Diagnostics }

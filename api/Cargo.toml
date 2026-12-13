@@ -8,7 +8,6 @@ repository.workspace = true
 name = "api"
 
 [dependencies]
-api-macros = { path = "../api-macros" }
 broto = { workspace = true, features = ["async"] }
 # The generated `Call` and `Handler` impls name its traits, so it is also a
 # normal dependency, not only a build one.

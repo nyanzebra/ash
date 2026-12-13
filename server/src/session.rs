@@ -551,7 +551,7 @@ mod tests {
     use api::{
         AccountId, Cert, Id, Request, Role, Ttl,
         privileged::{Pid, Request as PrivRequest, Response as PrivResponse},
-        rpc::Rpc as _,
+        rpc::Call as _,
         session as api_session,
         session::SessionId,
     };

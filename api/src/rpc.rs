@@ -1,63 +1,14 @@
-//! How a call is declared, once.
-//!
-//! A protocol is an enum with one variant for each call, and the attribute
-//! `#[calls]` says the rest: what a call answers with.
-//!
-//! ```ignore
-//! #[calls(Account, error = Reason)]
-//! pub enum Request {
-//!     /// Makes an account.
-//!     #[call(reply = AccountId)]
-//!     Add { account: Account },
-//!
-//!     #[call(reply = Page)]
-//!     List { after: Option<AccountId> },
-//! }
-//! ```
-//!
-//! From that, each module gets the types a call needs and nothing else to
-//! write: a struct per call (`Add`), the `Request` enum (whose variants hold
-//! those structs) and a `Response` (`Add(Result<AccountId, Reason>)`), an [`Rpc`]
-//! impl per call, and `Request::dispatch`, which hands a request to whoever
-//! [`Handler`] is for each of the calls and wraps what comes back. The macro is
-//! in the `api-macros` crate; its documentation says what it writes.
+//! How a call is declared, once: in a specification under `spec/`, from which
+//! `build.rs` generates the types of a call (`Add`), the `Request` and
+//! `Response` of its group, and an impl of [`Call`] for each call, with
+//! `Request::dispatch` to hand a request to whichever [`Handler`] is for each
+//! of the calls. The generator is `broto-buff`; its documentation says what it
+//! writes.
 //!
 //! The wire is positional, like every `broto` enum: a call is added at the end
-//! of the enum.
+//! of its group.
 
-use std::future::Future;
-
-/// One call of a protocol.
-pub trait Rpc: Sized {
-    /// `Account.Add`: what the audit log and the errors call it.
-    const NAME: &'static str;
-    /// What the connection carries: the top-level request and response.
-    type Request;
-    type Response;
-    /// What it answers with when it works.
-    type Reply;
-    /// What it answers with when it does not.
-    type Error;
-
-    /// The request that carries this call, to be sent.
-    fn request(self) -> Self::Request;
-    /// The answer to this call in `response`, if that is what it is.
-    fn reply(response: Self::Response) -> Option<Result<Self::Reply, Self::Error>>;
-    /// The response that carries `result`, to be sent back.
-    fn respond(result: Result<Self::Reply, Self::Error>) -> Self::Response;
-}
-
-/// What answers one call. A server implements this once for every call it
-/// takes (usually with one generic impl), and `Request::dispatch` finds the
-/// right one.
-pub trait Handler<T: Rpc> {
-    fn call(&self, call: T) -> impl Future<Output = Result<T::Reply, T::Error>> + Send;
-}
-
-pub use api_macros::calls;
-
-/// The calls that are generated from a specification are these.
-pub use broto_buff::Call;
+pub use broto_buff::{Call, Handler};
 
 #[cfg(test)]
 mod tests {
@@ -72,10 +23,10 @@ mod tests {
     /// Answers every call with an error that says which call it was.
     struct Names;
 
-    impl<T: Rpc<Error = Reason>> Handler<T> for Names {
+    impl<T: Call<Error = Reason>> Handler<T> for Names {
         // `async fn` would not say that the future is `Send`
         #[allow(clippy::manual_async_fn)]
-        fn call(&self, _: T) -> impl Future<Output = Result<T::Reply, Reason>> + Send {
+        fn call(&self, _: T) -> impl std::future::Future<Output = Result<T::Reply, Reason>> + Send {
             async { Err(Reason::new(T::NAME.to_owned())) }
         }
     }

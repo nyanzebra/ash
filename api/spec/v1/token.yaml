@@ -1,0 +1,108 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/nyanzebra/broto-buff/main/schemas/spec-schema.json
+
+# The first half of each call's name: "Token.Generate".
+group: Token
+error: { module: crate, name: Reason }
+
+types:
+  definitions:
+    - kind: Enum
+      name: { name: Target }
+      doc: What an unredeemed token is good for.
+      derive: [Eq]
+      variants:
+        - kind: Struct
+          name: { name: Account }
+          doc: A certificate for the account in the role.
+          fields:
+            - name: account_id
+              type: { name: AccountId, module: crate }
+            - name: role
+              type: { name: Role, module: crate }
+        - kind: Struct
+          name: { name: Admin }
+          doc: An administrator certificate for the handle.
+          fields:
+            - name: handle
+              type: { kind: String }
+
+    - kind: Struct
+      name: { name: Entry }
+      doc: What a list shows of a token. Never the token.
+      derive: [Eq]
+      fields:
+        - name: id
+          type: { name: TokenId, module: crate::token }
+        - name: target
+          type: { name: Target }
+        - name: expires_at
+          doc: Unix seconds.
+          type: { name: u64 }
+        - name: additional_device
+          type: { name: bool }
+
+    - kind: Struct
+      name: { name: Page }
+      doc: |-
+        One page of the tokens that have not been redeemed or expired, in the
+        order of their ids.
+      derive: [Eq]
+      fields:
+        - name: tokens
+          type:
+            kind: Vec
+            bound: crate::token::MAX_PAGE
+            of: { name: Entry }
+        - name: next
+          doc: |-
+            Where the next page starts (pass it as `List::after`), `None` on the
+            last page.
+          type:
+            kind: Option
+            of: { name: TokenId, module: crate::token }
+
+calls:
+  - name: Generate
+    doc: A token for an account to enrol a certificate for a role.
+    fields:
+      - name: account_id
+        type: { name: AccountId, module: crate }
+      - name: role
+        type: { name: Role, module: crate }
+      - name: ttl
+        type: { name: Ttl, module: crate }
+      - name: additional_device
+        type: { name: bool }
+    reply: { name: Token, module: crate }
+
+  - name: Deliver
+    doc: |-
+      The same, sent by the server through a provider of the account: the
+      administrator never sees the token.
+    fields:
+      - name: account_id
+        type: { name: AccountId, module: crate }
+      - name: role
+        type: { name: Role, module: crate }
+      - name: ttl
+        type: { name: Ttl, module: crate }
+      - name: additional_device
+        type: { name: bool }
+      - name: kind
+        type: { name: Kind, module: crate::provider }
+    reply: { kind: Unit }
+
+  - name: List
+    fields:
+      - name: after
+        type:
+          kind: Option
+          of: { name: TokenId, module: crate::token }
+    reply: { name: Page }
+
+  - name: Revoke
+    doc: Cancels an unredeemed token by its id.
+    fields:
+      - name: id
+        type: { name: TokenId, module: crate::token }
+    reply: { kind: Unit }

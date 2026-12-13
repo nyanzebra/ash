@@ -12,10 +12,10 @@ use std::future::Future;
 use api::{
     AccountId, Reason, Role, Secret, account, admin,
     invite::Invite,
-    privileged::{self, Refusal, manage},
+    privileged::{Refusal, manage},
     provider::{Kind, Provider},
     role,
-    rpc::Rpc,
+    rpc::Call,
     session, token,
 };
 use tokio::time::timeout;
@@ -57,7 +57,7 @@ pub(crate) enum Who {
 
 /// What the server does for one call.
 pub(crate) trait Handle:
-    Rpc<Request = api::Request, Response = api::Response, Error = Reason, Reply: Send> + Send
+    Call<Request = api::Request, Response = api::Response, Error = Reason, Reply: Send> + Send
 {
     const AUDIT: Audit;
     const WHO: Who;
@@ -101,7 +101,7 @@ fn revoked(sessions: &[session::SessionId]) -> Detail {
 /// Asks `ash-priv`, which gives up on a call after a while.
 async fn ask_priv<T>(ctx: &Ctx<'_>, call: T) -> crate::Result<T::Reply>
 where
-    T: Rpc<Request = privileged::Request, Response = privileged::Response, Error = Refusal>,
+    T: Call<Request = manage::Request, Response = manage::Response, Error = Refusal>,
 {
     let priv_ash = ctx
         .shared

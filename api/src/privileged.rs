@@ -16,7 +16,7 @@ use crate::{AccountId, RequestId, Role, session::SessionId, term::Size};
 
 /// What `ashd` asks, and what `authd` asks about the Unix users and the role
 /// files, are told apart by who is asking: see `ash-priv`'s sockets.
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
+#[derive(Clone, Debug, PartialEq, broto::Encode, broto::Decode)]
 pub enum Request {
     /// From `ashd`, on its socket.
     #[tag(1)]
@@ -26,7 +26,7 @@ pub enum Request {
     Manage(manage::Request),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
+#[derive(Clone, Debug, PartialEq, broto::Encode, broto::Decode)]
 pub enum Response {
     /// The shell runs; the PTY master comes with this message.
     #[tag(1)]
@@ -54,59 +54,8 @@ pub struct Open {
     pub size: Size,
 }
 
-/// What `authd` asks: users and role files. Each call carries the id of the
-/// request that `authd` is answering, for the records of `ash-priv`.
-pub mod manage {
-    use crate::{
-        AccountId, RequestId, Role,
-        privileged::{Refusal, UnixUser},
-        role::{Diagnostics, Template},
-        rpc::calls,
-    };
-
-    #[calls(Manage, error = Refusal, module = privileged)]
-    pub enum Request {
-        /// The account no longer exists: locks its users and kills their
-        /// processes, homes are purged later.
-        #[call(reply = Vec<UnixUser>)]
-        RemoveAccount {
-            request_id: RequestId,
-            account_id: AccountId,
-        },
-
-        /// The role no longer exists, same for all its users.
-        #[call(reply = Vec<UnixUser>)]
-        RemoveRole { request_id: RequestId, role: Role },
-
-        /// The account lost one role, same for the user of that role.
-        #[call(reply = Vec<UnixUser>)]
-        RemoveAccountRole {
-            request_id: RequestId,
-            account_id: AccountId,
-            role: Role,
-        },
-
-        /// Checks a definition and installs it as the file of the role.
-        #[call(reply = ())]
-        DefineRole {
-            request_id: RequestId,
-            role: Role,
-            template: Template,
-        },
-
-        /// The text of the file of a role, if it is a trusted one.
-        #[call(reply = Template)]
-        ReadRole { request_id: RequestId, role: Role },
-
-        /// What is wrong with a definition: nothing is stored.
-        #[call(reply = Diagnostics)]
-        CheckRole {
-            request_id: RequestId,
-            role: Role,
-            template: Template,
-        },
-    }
-}
+/// What `authd` asks: users and role files. Generated from `spec/manage.yaml`.
+pub use crate::generated::manage;
 
 #[derive(
     Copy,
@@ -177,7 +126,7 @@ mod tests {
     use broto::Encode as _;
 
     use super::*;
-    use crate::rpc::Rpc as _;
+    use crate::rpc::Call as _;
 
     async fn roundtrip<T>(value: T) -> T
     where
@@ -203,22 +152,28 @@ mod tests {
         let id = RequestId::from(2u128);
         for request in [
             Request::Open(open()),
-            manage::RemoveAccount {
-                request_id: id,
-                account_id: AccountId::from(7u128),
-            }
-            .request(),
-            manage::RemoveRole {
-                request_id: id,
-                role: "ro".into(),
-            }
-            .request(),
-            manage::DefineRole {
-                request_id: id,
-                role: "ro".into(),
-                template: b"role = \"ro\"".to_vec().try_into().unwrap(),
-            }
-            .request(),
+            Request::Manage(
+                manage::RemoveAccount {
+                    request_id: id,
+                    account_id: AccountId::from(7u128),
+                }
+                .request(),
+            ),
+            Request::Manage(
+                manage::RemoveRole {
+                    request_id: id,
+                    role: "ro".into(),
+                }
+                .request(),
+            ),
+            Request::Manage(
+                manage::DefineRole {
+                    request_id: id,
+                    role: "ro".into(),
+                    template: b"role = \"ro\"".to_vec().try_into().unwrap(),
+                }
+                .request(),
+            ),
         ] {
             assert_eq!(roundtrip(request.clone()).await, request);
         }
@@ -230,9 +185,12 @@ mod tests {
             Response::Opened { pid: Pid::new(5) },
             Response::Exited { status: 137 },
             Response::Refused(Refusal::UnknownRole),
-            manage::RemoveRole::respond(Ok(vec!["ash-1".into(), "ash-2".into()])),
-            manage::DefineRole::respond(Ok(())),
-            manage::ReadRole::respond(Err(Refusal::UntrustedRoleFile)),
+            Response::Manage(manage::RemoveRole::respond(Ok(vec![
+                "ash-1".into(),
+                "ash-2".into(),
+            ]))),
+            Response::Manage(manage::DefineRole::respond(Ok(()))),
+            Response::Manage(manage::ReadRole::respond(Err(Refusal::UntrustedRoleFile))),
         ] {
             assert_eq!(roundtrip(response.clone()).await, response);
         }
@@ -256,6 +214,5 @@ mod tests {
         let answer = manage::RemoveRole::respond(Ok(vec![]));
         assert!(manage::RemoveRole::reply(answer.clone()).is_some());
         assert!(manage::RemoveAccount::reply(answer).is_none());
-        assert!(manage::RemoveRole::reply(Response::Exited { status: 0 }).is_none());
     }
 }

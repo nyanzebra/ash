@@ -12,7 +12,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::{TlsConnector, client::TlsStream};
 use tokio_util::compat::{Compat, TokioAsyncReadCompatExt as _};
 
-use api::{RequestId, rpc::Rpc};
+use api::{RequestId, rpc::Call};
 
 use crate::tls;
 
@@ -53,7 +53,7 @@ impl Connection {
     /// Makes one call. A refusal is an error that carries the request id.
     pub async fn call<T>(&mut self, call: T) -> Result<T::Reply>
     where
-        T: Rpc<Request = api::Request, Response = api::Response, Error = api::Reason>,
+        T: Call<Request = api::Request, Response = api::Response, Error = api::Reason>,
     {
         let (request_id, response) = self.send(call.request()).await?;
         match T::reply(response).ok_or_else(unexpected)? {

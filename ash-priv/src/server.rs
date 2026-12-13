@@ -5,7 +5,7 @@ use api::{
     AccountId, RequestId, Role,
     privileged::{Open, Refusal, Request, Response, UnixUser, manage},
     role::{Diagnostics, Template},
-    rpc::Rpc,
+    rpc::Call,
     session::SessionId,
     term::Size,
 };
@@ -204,7 +204,7 @@ impl Server {
         let result = match (request, peer) {
             (Request::Open(open), Peer::Ashd(_)) => self.clone().open(open, &mut channel).await,
             (Request::Manage(call), Peer::Authd(_)) => {
-                let response = self.manage(call).await;
+                let response = Response::Manage(self.manage(call).await);
                 let _ = channel.send(&response, None).await;
                 Ok(())
             }
@@ -218,33 +218,33 @@ impl Server {
 
     /// Answers one call of `authd`. A failure is the refusal inside the answer
     /// to that call.
-    async fn manage(self: Arc<Self>, call: manage::Request) -> Response {
-        use manage::Request as Call;
-        fn answer<T: Rpc<Response = Response, Error = Refusal>>(
+    async fn manage(self: Arc<Self>, call: manage::Request) -> manage::Response {
+        use manage::Request as Ask;
+        fn answer<T: Call<Response = manage::Response, Error = Refusal>>(
             result: Result<T::Reply>,
-        ) -> Response {
+        ) -> manage::Response {
             T::respond(result.map_err(|err| {
                 warn!("{} failed: {err}", T::NAME);
                 err.refusal()
             }))
         }
         match call {
-            Call::RemoveAccount(c) => answer::<manage::RemoveAccount>(
+            Ask::RemoveAccount(c) => answer::<manage::RemoveAccount>(
                 self.remove(c.request_id, Removal::Account(c.account_id))
                     .await,
             ),
-            Call::RemoveRole(c) => {
+            Ask::RemoveRole(c) => {
                 answer::<manage::RemoveRole>(self.remove(c.request_id, Removal::Role(c.role)).await)
             }
-            Call::RemoveAccountRole(c) => answer::<manage::RemoveAccountRole>(
+            Ask::RemoveAccountRole(c) => answer::<manage::RemoveAccountRole>(
                 self.remove(c.request_id, Removal::AccountRole(c.account_id, c.role))
                     .await,
             ),
-            Call::DefineRole(c) => answer::<manage::DefineRole>(
+            Ask::DefineRole(c) => answer::<manage::DefineRole>(
                 self.define_role(c.request_id, c.role, c.template).await,
             ),
-            Call::ReadRole(c) => answer::<manage::ReadRole>(self.read_role(c.role).await),
-            Call::CheckRole(c) => {
+            Ask::ReadRole(c) => answer::<manage::ReadRole>(self.read_role(c.role).await),
+            Ask::CheckRole(c) => {
                 answer::<manage::CheckRole>(Self::check_role(c.role, c.template).await)
             }
         }

@@ -4,7 +4,7 @@
 
 use crate::RequestId;
 
-#[derive(Clone, Debug, Eq, PartialEq, derive_more::From, broto::Encode, broto::Decode)]
+#[derive(Clone, Debug, PartialEq, derive_more::From, broto::Encode, broto::Decode)]
 pub enum Request {
     V1(crate::Request),
 }
@@ -17,7 +17,7 @@ impl From<Request> for crate::Request {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
+#[derive(Clone, Debug, PartialEq, broto::Encode, broto::Decode)]
 pub enum Response {
     V1 {
         /// Made up by the server for this request, see [`RequestId`].

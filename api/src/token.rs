@@ -1,13 +1,11 @@
 use std::str::FromStr;
 
-use broto::Bounded;
-
-use super::{AccountId, Reason, Role, Token, Ttl, provider::Kind, rpc::calls};
+pub use crate::generated::v1::token::*;
 
 /// The most tokens one [`List`] answers with.
 pub const PAGE_SIZE: usize = 100;
 /// What a page may hold when it is decoded, with room above [`PAGE_SIZE`].
-const MAX_PAGE: usize = 128;
+pub(crate) const MAX_PAGE: usize = 128;
 
 /// Names a token without being it: the first 8 bytes of the SHA-256 that
 /// `authd` keeps of the token, as 16 hex digits. Enough to tell tokens apart
@@ -44,65 +42,6 @@ impl FromStr for TokenId {
             .map(Self)
             .map_err(|_| InvalidTokenId)
     }
-}
-
-/// What an unredeemed token is good for.
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub enum Target {
-    /// A certificate for the account in the role.
-    Account { account_id: AccountId, role: Role },
-    /// An administrator certificate for the handle.
-    Admin { handle: String },
-}
-
-/// What a list shows of a token. Never the token.
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct Entry {
-    pub id: TokenId,
-    pub target: Target,
-    /// Unix seconds.
-    pub expires_at: u64,
-    pub additional_device: bool,
-}
-
-/// One page of the tokens that have not been redeemed or expired, in the order
-/// of their ids.
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct Page {
-    pub tokens: Bounded<Vec<Entry>, MAX_PAGE>,
-    /// Where the next page starts (pass it as [`List::after`]), `None` on the
-    /// last page.
-    pub next: Option<TokenId>,
-}
-
-#[calls(Token, error = Reason)]
-pub enum Request {
-    /// A token for an account to enrol a certificate for a role.
-    #[call(reply = Token)]
-    Generate {
-        account_id: AccountId,
-        role: Role,
-        ttl: Ttl,
-        additional_device: bool,
-    },
-
-    /// The same, sent by the server through a provider of the account: the
-    /// administrator never sees the token.
-    #[call(reply = ())]
-    Deliver {
-        account_id: AccountId,
-        role: Role,
-        ttl: Ttl,
-        additional_device: bool,
-        kind: Kind,
-    },
-
-    #[call(reply = Page)]
-    List { after: Option<TokenId> },
-
-    /// Cancels an unredeemed token by its id.
-    #[call(reply = ())]
-    Revoke { id: TokenId },
 }
 
 #[cfg(test)]

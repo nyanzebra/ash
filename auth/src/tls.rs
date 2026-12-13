@@ -49,7 +49,7 @@ mod tests {
         PublicKey, Role, Token, account,
         account::Account,
         admin,
-        rpc::Rpc as _,
+        rpc::Call as _,
         session::{self, SessionId},
     };
     use broto::{Decode as _, Encode as _};

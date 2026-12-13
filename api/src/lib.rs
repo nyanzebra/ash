@@ -1,6 +1,10 @@
 use derive_more::{AsRef, Constructor, Display, From, FromStr, Into};
 
-#[allow(dead_code, unused_imports, reason = "generated: not every part of it is used")]
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "generated: not every part of it is used"
+)]
 mod generated;
 
 pub mod account;
@@ -258,44 +262,9 @@ impl From<AdminId> for [u8; size_of::<AdminId>()] {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub enum Request {
-    Account(account::Request),
-    Admin(admin::Request),
-    Role(role::Request),
-    Session(session::Request),
-    Token(token::Request),
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub enum Response {
-    Account(account::Response),
-    Admin(admin::Response),
-    Role(role::Response),
-    Session(session::Response),
-    Token(token::Response),
-}
-
-impl Request {
-    /// Hands the request to `handler`, and wraps its answer.
-    pub async fn dispatch<H>(self, handler: &H) -> Response
-    where
-        H: account::Handlers
-            + admin::Handlers
-            + role::Handlers
-            + session::Handlers
-            + token::Handlers
-            + Sync,
-    {
-        match self {
-            Request::Account(request) => Response::Account(request.dispatch(handler).await),
-            Request::Admin(request) => Response::Admin(request.dispatch(handler).await),
-            Request::Role(request) => Response::Role(request.dispatch(handler).await),
-            Request::Session(request) => Response::Session(request.dispatch(handler).await),
-            Request::Token(request) => Response::Token(request.dispatch(handler).await),
-        }
-    }
-}
+/// What a client asks: one request of one group. Generated, with the groups,
+/// from `spec/v1`.
+pub use generated::v1::{Request, Response};
 
 pub mod id {
     use std::sync::OnceLock;

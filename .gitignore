@@ -34,3 +34,4 @@ target
 
 # Python bytecode (e2e suite)
 __pycache__/
+/api/src/generated/

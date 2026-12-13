@@ -442,7 +442,7 @@ mod tests {
         privileged::{Request as PrivRequest, UnixUser, manage},
         provider::{Kind, Provider},
         role,
-        rpc::Rpc,
+        rpc::Call,
         session, token,
     };
     use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
@@ -519,7 +519,7 @@ mod tests {
         call: T,
     ) -> (RequestId, Result<T::Reply, Reason>)
     where
-        T: Rpc<Request = Request, Response = Response, Error = Reason>,
+        T: Call<Request = Request, Response = Response, Error = Reason>,
     {
         let (id, response) = answer(shared, caller, call.request()).await;
         let reply = T::reply(response).expect("the answer to the call that was made");
@@ -528,7 +528,7 @@ mod tests {
 
     async fn ask<T>(shared: &Shared, caller: &Caller, call: T) -> Result<T::Reply, Reason>
     where
-        T: Rpc<Request = Request, Response = Response, Error = Reason>,
+        T: Call<Request = Request, Response = Response, Error = Reason>,
     {
         ask_with_id(shared, caller, call).await.1
     }
@@ -536,7 +536,7 @@ mod tests {
     /// Makes `call` as the local administrator, who may do everything.
     async fn local<T>(shared: &Shared, call: T) -> Result<T::Reply, Reason>
     where
-        T: Rpc<Request = Request, Response = Response, Error = Reason>,
+        T: Call<Request = Request, Response = Response, Error = Reason>,
     {
         ask(shared, &Caller::Local, call).await
     }
@@ -685,7 +685,9 @@ mod tests {
                     }
                 };
                 log.lock().unwrap().push(request);
-                _ = channel.send(&answer, None).await;
+                _ = channel
+                    .send(&api::privileged::Response::Manage(answer), None)
+                    .await;
             }
         });
         seen
@@ -723,17 +725,21 @@ mod tests {
         assert_eq!(
             *seen.lock().unwrap(),
             [
-                manage::RemoveAccountRole {
-                    request_id: roles_request,
-                    account_id: id,
-                    role: "admin".into(),
-                }
-                .request(),
-                manage::RemoveAccount {
-                    request_id: remove_request,
-                    account_id: id,
-                }
-                .request(),
+                PrivRequest::Manage(
+                    manage::RemoveAccountRole {
+                        request_id: roles_request,
+                        account_id: id,
+                        role: "admin".into(),
+                    }
+                    .request()
+                ),
+                PrivRequest::Manage(
+                    manage::RemoveAccount {
+                        request_id: remove_request,
+                        account_id: id,
+                    }
+                    .request()
+                ),
             ]
         );
         // and it is on the record
@@ -772,17 +778,21 @@ mod tests {
             assert_eq!(
                 *seen.lock().unwrap(),
                 [
-                    manage::ReadRole {
-                        request_id: read,
-                        role: "ops".into(),
-                    }
-                    .request(),
-                    manage::CheckRole {
-                        request_id: check,
-                        role: "ops".into(),
-                        template: template(b"x = 1"),
-                    }
-                    .request(),
+                    PrivRequest::Manage(
+                        manage::ReadRole {
+                            request_id: read,
+                            role: "ops".into(),
+                        }
+                        .request()
+                    ),
+                    PrivRequest::Manage(
+                        manage::CheckRole {
+                            request_id: check,
+                            role: "ops".into(),
+                            template: template(b"x = 1"),
+                        }
+                        .request()
+                    ),
                 ]
             );
         }
@@ -815,12 +825,14 @@ mod tests {
             assert_eq!(result, Ok(()));
             assert_eq!(
                 *seen.lock().unwrap(),
-                [manage::DefineRole {
-                    request_id: id,
-                    role: "ops".into(),
-                    template: template(b"role = \"ops\""),
-                }
-                .request()]
+                [PrivRequest::Manage(
+                    manage::DefineRole {
+                        request_id: id,
+                        role: "ops".into(),
+                        template: template(b"role = \"ops\""),
+                    }
+                    .request()
+                )]
             );
             assert!(shared.store.lock().await.has_role(&Role::from("ops")));
         }
@@ -1418,10 +1430,7 @@ mod tests {
     mod deliver {
         use std::sync::Mutex as StdMutex;
 
-        use api::{
-            notify::{Refusal, Request as NotifyRequest, Response as NotifyResponse},
-            rpc::Call as _,
-        };
+        use api::notify::{Refusal, Request as NotifyRequest, Response as NotifyResponse};
         use tokio::net::UnixListener;
 
         use super::*;

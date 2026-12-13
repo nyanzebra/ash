@@ -2,7 +2,7 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use api::{AccountId, rpc::Rpc as _, session, session::SessionId};
+use api::{AccountId, rpc::Call as _, session, session::SessionId};
 use broto::{Decode as _, Encode as _};
 use futures_util::io::AsyncReadExt as _;
 use tokio::{net::UnixStream, time::timeout};

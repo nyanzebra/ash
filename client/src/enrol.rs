@@ -12,7 +12,7 @@ use std::{
 use anyhow::{Context as _, Result, anyhow, bail};
 use api::{
     identity::x509::{self, Subject},
-    rpc::Rpc as _,
+    rpc::Call as _,
 };
 use clap::Args as ClapArgs;
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};

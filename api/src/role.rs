@@ -1,6 +1,6 @@
 use broto::Bounded;
 
-use crate::{Reason, Role, rpc::calls, session::SessionId};
+pub use crate::generated::v1::role::*;
 
 /// The most a role definition can be, in bytes.
 pub const MAX_TEMPLATE_LEN: usize = 32768;
@@ -12,59 +12,13 @@ pub const MAX_ROLES_ON_HOST: usize = 1024;
 /// A role definition (TOML).
 pub type Template = Bounded<Vec<u8>, MAX_TEMPLATE_LEN>;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub enum Severity {
-    /// The server would refuse the definition.
-    Error,
-    /// It would be accepted, and something is probably not meant.
-    Warning,
-}
-
-/// What is wrong with a definition, and where: a byte range of the text (UTF-8
-/// offsets, `start <= end <= len`).
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct Diagnostic {
-    pub severity: Severity,
-    pub start: u32,
-    pub end: u32,
-    pub message: String,
-}
-
-/// Every problem of a definition, in the order of the text.
-#[derive(Clone, Debug, Default, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct Diagnostics {
-    pub items: Bounded<Vec<Diagnostic>, MAX_DIAGNOSTICS>,
-}
-
-#[calls(Role, error = Reason)]
-pub enum Request {
-    /// Makes a role, or replaces what it may do. An empty `template` means
-    /// the role's file is already on the server.
-    #[call(reply = ())]
-    Add { role: Role, template: Template },
-
-    /// Removes a role. Answers with the sessions that were revoked.
-    #[call(reply = Vec<SessionId>)]
-    Remove { role: Role },
-
-    #[call(reply = Bounded<Vec<Role>, MAX_ROLES_ON_HOST>)]
-    List {},
-
-    /// The definition the server has for a role.
-    #[call(reply = Template)]
-    Get { role: Role },
-
-    /// What the server would say about a definition, changing nothing.
-    #[call(reply = Diagnostics)]
-    Validate { role: Role, template: Template },
-}
-
 #[cfg(test)]
 mod tests {
     use broto::{Decode as _, Encode as _};
     use futures::{executor::block_on, io::Cursor};
 
     use super::*;
+    use crate::Role;
 
     fn add(len: usize) -> Result<Add, broto::BoundExceeded> {
         Ok(Add {

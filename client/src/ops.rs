@@ -2,7 +2,7 @@
 //! and the web page (`web`) both go through here, so they cannot drift apart.
 
 use anyhow::Result;
-use api::{AccountId, Role, account, rpc::Rpc, session, token};
+use api::{AccountId, Role, account, rpc::Call, session, token};
 
 use crate::{
     admin::connect,
@@ -25,7 +25,7 @@ impl Remote {
     /// Makes one call on a connection of its own.
     pub(crate) async fn call<T>(&self, call: T) -> Result<T::Reply>
     where
-        T: Rpc<Request = api::Request, Response = api::Response, Error = api::Reason>,
+        T: Call<Request = api::Request, Response = api::Response, Error = api::Reason>,
     {
         connect(&self.profile, &self.info).await?.call(call).await
     }
@@ -38,7 +38,7 @@ impl Remote {
         page: impl Fn(T::Reply) -> (I, Option<K>),
     ) -> Result<Vec<I::Item>>
     where
-        T: Rpc<Request = api::Request, Response = api::Response, Error = api::Reason>,
+        T: Call<Request = api::Request, Response = api::Response, Error = api::Reason>,
         I: IntoIterator,
     {
         let mut items = vec![];
