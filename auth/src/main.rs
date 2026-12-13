@@ -167,7 +167,7 @@ fn parse_address(address: &str) -> std::result::Result<String, String> {
     }
 }
 
-const DB_DIR: &str = "var/lib/ash-auth/.fjall_data";
+const DB_FILE: &str = "var/lib/ash-auth/state.redb";
 const USER: &str = "ash-auth";
 /// The key of the audit log's hash chain, handed to the unit with
 /// `LoadCredential=audit-key:...`.
@@ -181,7 +181,7 @@ async fn main() -> anyhow::Result<()> {
     if !matches!(command, Args::Start { .. }) {
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     }
-    let db_path = root.join(DB_DIR);
+    let db_path = root.join(DB_FILE);
     match command {
         Args::Bootstrap {
             server_names,

@@ -50,7 +50,7 @@ flowchart TD
             Logic["accounts, admins, roles, tokens, certs, revocations"]
         end
 
-        Store[("fjall store")]
+        Store[("redb store")]
         CAFiles[("CA keys and certs")]
 
         subgraph Ashd["ashd, unprivileged, no capabilities"]
@@ -526,7 +526,7 @@ flowchart LR
     AshdUnit -->|"priv.sock"| PrivUnit
     AuthdUnit -->|"notify.sock"| NotifyUnit
     NotifyUnit --> Providers["HTTPS: ntfy (email, Slack, Discord to come)"]
-    AuthdUnit --> State["/var/lib/ash-auth: fjall db, CA keys"]
+    AuthdUnit --> State["/var/lib/ash-auth: redb database (`state.redb`), CA keys"]
     AuthdUnit --> Certs["/etc/ash-auth: public certs, admin bootstrap"]
     PrivUnit --> Roles["/etc/ash/roles"]
     PrivUnit --> CgFs["/sys/fs/cgroup/ash"]

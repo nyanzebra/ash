@@ -16,7 +16,7 @@ broto = { workspace = true }
 anyhow = { workspace = true }
 aws-lc-rs = { workspace = true }
 clap = { workspace = true }
-fjall = { workspace = true }
+redb = { workspace = true }
 futures-util = { workspace = true }
 log = { workspace = true }
 nix = { workspace = true, features = ["user", "fs"] }

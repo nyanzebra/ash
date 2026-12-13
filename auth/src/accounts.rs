@@ -1,81 +1,67 @@
-use std::ops::Bound;
+use std::{ops::Bound, sync::Arc};
 
 use api::{
     AccountId, Id, Role,
     account::{Account, Summary},
     provider::{Kind, Provider},
 };
+use redb::{
+    Database, MultimapTableDefinition, ReadableDatabase, ReadableMultimapTable, ReadableTable,
+    TableDefinition, WriteTransaction,
+};
 
 use crate::Error;
 
-const ID_LEN: usize = size_of::<Id>();
+// What is stored, by the id of the account (a number: its order is the order
+// of the listing) or by the name of a role.
+/// The accounts that exist.
+const ACCOUNTS: TableDefinition<u128, ()> = TableDefinition::new("accounts");
+/// The roles of an account.
+const ROLES: MultimapTableDefinition<u128, &str> = MultimapTableDefinition::new("account_roles");
+/// The accounts of a role: the same pairs the other way round.
+const BY_ROLE: MultimapTableDefinition<&str, u128> = MultimapTableDefinition::new("role_accounts");
+/// The providers of an account: the kind, and where it leads.
+const PROVIDERS: MultimapTableDefinition<u128, (&str, &str)> =
+    MultimapTableDefinition::new("account_providers");
 
-// Key schema, every key starts with a one byte tag so the namespaces can
-// never overlap and every lookup is an exact key or an unambiguous prefix:
-//
-//   `i` account id (16 bytes)    -> ""           (the account exists)
-//   `r` account id (16 bytes) role -> ""         (roles of an account)
-//   `R` role 0x00 account id (16 bytes) -> ""    (accounts of a role)
-//   `p` account id (16 bytes) kind -> value      (providers of an account)
-const ID: u8 = b'i';
-const ROLE: u8 = b'r';
-const ROLE_INDEX: u8 = b'R';
-const PROVIDER: u8 = b'p';
-
-fn id_key(id: AccountId) -> Vec<u8> {
-    let id: [u8; ID_LEN] = id.into();
-    [&[ID][..], &id].concat()
+fn raw(id: AccountId) -> u128 {
+    Id::from(id).into()
 }
 
-fn role_prefix(id: AccountId) -> Vec<u8> {
-    let id: [u8; ID_LEN] = id.into();
-    [&[ROLE][..], &id].concat()
-}
-
-fn role_key(id: AccountId, role: &Role) -> Vec<u8> {
-    [role_prefix(id), role.as_ref().as_bytes().to_vec()].concat()
-}
-
-fn provider_prefix(id: AccountId) -> Vec<u8> {
-    let id: [u8; ID_LEN] = id.into();
-    [&[PROVIDER][..], &id].concat()
-}
-
-fn provider_key(id: AccountId, kind: Kind) -> Vec<u8> {
-    [provider_prefix(id), kind.name().as_bytes().to_vec()].concat()
-}
-
-fn role_index_prefix(role: &Role) -> Vec<u8> {
-    [&[ROLE_INDEX][..], role.as_ref().as_bytes(), &[0]].concat()
-}
-
-fn role_index_key(role: &Role, id: AccountId) -> Vec<u8> {
-    let id: [u8; ID_LEN] = id.into();
-    [role_index_prefix(role), id.to_vec()].concat()
+fn name(role: &Role) -> &str {
+    role.as_ref()
 }
 
 pub(crate) struct Accounts {
-    accounts: fjall::Keyspace,
-
-    db: fjall::Database,
+    db: Arc<Database>,
 }
 
 impl Accounts {
-    pub(crate) fn new(db: &fjall::Database) -> crate::Result<Self> {
-        let accounts = db.keyspace("accounts_v3", fjall::KeyspaceCreateOptions::default)?;
-
-        Ok(Self {
-            accounts,
-            db: db.clone(),
-        })
+    pub(crate) fn new(db: &Arc<Database>) -> crate::Result<Self> {
+        // a table exists once it has been opened for writing: reading one that
+        // never was is an error
+        let tx = db.begin_write()?;
+        tx.open_table(ACCOUNTS)?;
+        tx.open_multimap_table(ROLES)?;
+        tx.open_multimap_table(BY_ROLE)?;
+        tx.open_multimap_table(PROVIDERS)?;
+        tx.commit()?;
+        Ok(Self { db: db.clone() })
     }
 
-    fn batch(&self, capacity: usize) -> fjall::OwnedWriteBatch {
-        fjall::OwnedWriteBatch::with_capacity(self.db.clone(), capacity)
+    /// Runs `change` in one transaction: all of it happens or none of it.
+    fn write<T>(
+        &self,
+        change: impl FnOnce(&WriteTransaction) -> crate::Result<T>,
+    ) -> crate::Result<T> {
+        let tx = self.db.begin_write()?;
+        let done = change(&tx)?;
+        tx.commit()?;
+        Ok(done)
     }
 
-    fn ensure_exists(&self, id: AccountId) -> crate::Result<()> {
-        match self.accounts.get(id_key(id))? {
+    fn ensure_exists(tx: &WriteTransaction, id: AccountId) -> crate::Result<()> {
+        match tx.open_table(ACCOUNTS)?.get(raw(id))? {
             Some(_) => Ok(()),
             None => Err(Error::AccountNotFound(id)),
         }
@@ -87,29 +73,41 @@ impl Accounts {
         Account { roles, providers }: Account,
     ) -> crate::Result<AccountId> {
         let id = AccountId::generate();
-        let mut batch = self.batch(roles.len() * 2 + providers.len() + 1);
-        batch.insert(&self.accounts, id_key(id), b"");
-        for role in &roles {
-            batch.insert(&self.accounts, role_key(id, role), b"");
-            batch.insert(&self.accounts, role_index_key(role, id), b"");
-        }
-        for provider in &providers {
-            batch.insert(
-                &self.accounts,
-                provider_key(id, provider.kind()),
-                provider.value().as_bytes(),
-            );
-        }
-        batch.commit()?;
+        self.write(|tx| {
+            tx.open_table(ACCOUNTS)?.insert(raw(id), ())?;
+            Self::put_roles(tx, id, &roles)?;
+            let mut table = tx.open_multimap_table(PROVIDERS)?;
+            for provider in &providers {
+                table.insert(raw(id), (provider.kind().name(), provider.value()))?;
+            }
+            Ok(())
+        })?;
         Ok(id)
+    }
+
+    fn put_roles(tx: &WriteTransaction, id: AccountId, roles: &[Role]) -> crate::Result<()> {
+        let mut of = tx.open_multimap_table(ROLES)?;
+        let mut by = tx.open_multimap_table(BY_ROLE)?;
+        for role in roles {
+            of.insert(raw(id), name(role))?;
+            by.insert(name(role), raw(id))?;
+        }
+        Ok(())
     }
 
     /// Gets the account for the given `AccountId`.
     pub(crate) fn get(&self, id: AccountId) -> crate::Result<Account> {
-        self.ensure_exists(id)?;
+        let tx = self.db.begin_read()?;
+        if tx.open_table(ACCOUNTS)?.get(raw(id))?.is_none() {
+            return Err(Error::AccountNotFound(id));
+        }
+        let (roles, providers) = (
+            tx.open_multimap_table(ROLES)?,
+            tx.open_multimap_table(PROVIDERS)?,
+        );
         Ok(Account {
-            roles: self.roles_of(id)?,
-            providers: self.providers(id)?,
+            roles: roles_of(&roles, id)?,
+            providers: providers_of(&providers, id)?,
         })
     }
 
@@ -120,86 +118,41 @@ impl Accounts {
         after: Option<AccountId>,
         limit: usize,
     ) -> crate::Result<(Vec<Summary>, Option<AccountId>)> {
-        let start = match after {
-            Some(id) => Bound::Excluded(id_key(id)),
-            None => Bound::Included(vec![ID]),
-        };
-        // every account marker starts with `ID`
-        let end = Bound::Excluded(vec![ID + 1]);
+        let tx = self.db.begin_read()?;
+        let (accounts, roles, providers) = (
+            tx.open_table(ACCOUNTS)?,
+            tx.open_multimap_table(ROLES)?,
+            tx.open_multimap_table(PROVIDERS)?,
+        );
+        let start = after.map_or(Bound::Unbounded, |id| Bound::Excluded(raw(id)));
 
-        let mut accounts = vec![];
-        for guard in self.accounts.range((start, end)) {
-            let key = guard.key()?;
-            let id: [u8; ID_LEN] = key[1..]
-                .try_into()
-                .expect("an account key ends with its id");
-            let id = AccountId::from(id);
-            if accounts.len() == limit {
+        let mut found = vec![];
+        for entry in accounts.range::<u128>((start, Bound::Unbounded))? {
+            let id = AccountId::from(entry?.0.value());
+            if found.len() == limit {
                 // there is at least one more: continue after the last one
-                let last = accounts.last().map(|summary: &Summary| summary.id);
-                return Ok((accounts, last));
+                let last = found.last().map(|summary: &Summary| summary.id);
+                return Ok((found, last));
             }
-            accounts.push(Summary {
+            let mut kinds: Vec<Kind> = vec![];
+            for provider in providers.get(raw(id))? {
+                kinds.push(provider?.value().0.parse()?);
+            }
+            kinds.sort();
+            found.push(Summary {
                 id,
-                roles: self.roles_of(id)?,
-                providers: self.provider_kinds(id)?,
+                roles: roles_of(&roles, id)?,
+                providers: kinds,
             });
         }
-        Ok((accounts, None))
-    }
-
-    fn roles_of(&self, id: AccountId) -> crate::Result<Vec<Role>> {
-        let prefix = role_prefix(id);
-
-        let mut roles = vec![];
-        for guard in self.accounts.prefix(&prefix) {
-            let key = guard.key()?;
-            let role = String::from_utf8_lossy(&key[prefix.len()..]).into_owned();
-            roles.push(Role::from(role));
-        }
-        Ok(roles)
-    }
-
-    /// Which providers an account has, without reading where they lead.
-    fn provider_kinds(&self, id: AccountId) -> crate::Result<Vec<Kind>> {
-        let prefix = provider_prefix(id);
-
-        let mut kinds = vec![];
-        for guard in self.accounts.prefix(&prefix) {
-            let key = guard.key()?;
-            kinds.push(String::from_utf8_lossy(&key[prefix.len()..]).parse::<Kind>()?);
-        }
-        kinds.sort();
-        Ok(kinds)
-    }
-
-    /// The providers of an account, in the order of their kinds.
-    fn providers(&self, id: AccountId) -> crate::Result<Vec<Provider>> {
-        let prefix = provider_prefix(id);
-
-        let mut providers = vec![];
-        for guard in self.accounts.prefix(&prefix) {
-            let (key, value) = guard.into_inner()?;
-            let kind = String::from_utf8_lossy(&key[prefix.len()..]).parse::<Kind>()?;
-            let value = String::from_utf8_lossy(&value).into_owned();
-            // What is stored was checked when it went in, a failure here is
-            // a damaged database, not a request to refuse.
-            providers.push(Provider::new(kind, value)?);
-        }
-        providers.sort_by_key(Provider::kind);
-        Ok(providers)
+        Ok((found, None))
     }
 
     pub(crate) fn add_roles(&mut self, id: AccountId, roles: &[Role]) -> crate::Result<()> {
-        self.ensure_exists(id)?;
-        let mut batch = self.batch(roles.len() * 2);
-        for role in roles {
-            batch.insert(&self.accounts, role_key(id, role), b"");
-            batch.insert(&self.accounts, role_index_key(role, id), b"");
-        }
-        batch.commit()?;
-
-        Ok(())
+        self.write(|tx| {
+            Self::ensure_exists(tx, id)?;
+            Self::put_roles(tx, id, roles)
+        })
     }
 
     /// Sets providers, replacing one of the same kind. The caller has validated
@@ -209,38 +162,42 @@ impl Accounts {
         id: AccountId,
         providers: &[Provider],
     ) -> crate::Result<()> {
-        self.ensure_exists(id)?;
-        let mut batch = self.batch(providers.len());
-        for provider in providers {
-            batch.insert(
-                &self.accounts,
-                provider_key(id, provider.kind()),
-                provider.value().as_bytes(),
-            );
-        }
-        batch.commit()?;
-        Ok(())
+        self.write(|tx| {
+            Self::ensure_exists(tx, id)?;
+            let mut table = tx.open_multimap_table(PROVIDERS)?;
+            for provider in providers {
+                forget_kind(&mut table, id, provider.kind())?;
+                table.insert(raw(id), (provider.kind().name(), provider.value()))?;
+            }
+            Ok(())
+        })
     }
 
     pub(crate) fn remove_providers(&mut self, id: AccountId, kinds: &[Kind]) -> crate::Result<()> {
-        self.ensure_exists(id)?;
-        let mut batch = self.batch(kinds.len());
-        for kind in kinds {
-            batch.remove(&self.accounts, provider_key(id, *kind));
-        }
-        batch.commit()?;
-        Ok(())
+        self.write(|tx| {
+            Self::ensure_exists(tx, id)?;
+            let mut table = tx.open_multimap_table(PROVIDERS)?;
+            for kind in kinds {
+                forget_kind(&mut table, id, *kind)?;
+            }
+            Ok(())
+        })
     }
 
     pub(crate) fn remove_roles(&mut self, id: AccountId, roles: &[Role]) -> crate::Result<()> {
-        self.ensure_exists(id)?;
-        let mut batch = self.batch(roles.len() * 2);
-        for role in roles {
-            batch.remove(&self.accounts, role_key(id, role));
-            batch.remove(&self.accounts, role_index_key(role, id));
-        }
-        batch.commit()?;
+        self.write(|tx| {
+            Self::ensure_exists(tx, id)?;
+            Self::drop_roles(tx, id, roles)
+        })
+    }
 
+    fn drop_roles(tx: &WriteTransaction, id: AccountId, roles: &[Role]) -> crate::Result<()> {
+        let mut of = tx.open_multimap_table(ROLES)?;
+        let mut by = tx.open_multimap_table(BY_ROLE)?;
+        for role in roles {
+            of.remove(raw(id), name(role))?;
+            by.remove(name(role), raw(id))?;
+        }
         Ok(())
     }
 
@@ -250,55 +207,94 @@ impl Accounts {
         &mut self,
         role: &Role,
     ) -> crate::Result<Vec<AccountId>> {
-        let prefix = role_index_prefix(role);
-
-        let mut account_ids = vec![];
-        for guard in self.accounts.prefix(&prefix) {
-            let key = guard.key()?;
-            let id: [u8; ID_LEN] = key[prefix.len()..]
-                .try_into()
-                .expect("role index key ends with id bytes");
-            account_ids.push(AccountId::from(id));
-        }
-
-        let mut batch = self.batch(account_ids.len() * 2);
-        for id in &account_ids {
-            batch.remove(&self.accounts, role_key(*id, role));
-            batch.remove(&self.accounts, role_index_key(role, *id));
-        }
-        batch.commit()?;
-
-        Ok(account_ids)
+        self.write(|tx| {
+            let mut by = tx.open_multimap_table(BY_ROLE)?;
+            let mut ids = vec![];
+            for id in by.get(name(role))? {
+                ids.push(AccountId::from(id?.value()));
+            }
+            by.remove_all(name(role))?;
+            let mut of = tx.open_multimap_table(ROLES)?;
+            for id in &ids {
+                of.remove(raw(*id), name(role))?;
+            }
+            Ok(ids)
+        })
     }
 
     /// Removes the account and everything that refers to it.
     pub(crate) fn remove(&mut self, id: AccountId) -> crate::Result<()> {
-        let account = self.get(id)?;
-
-        let mut batch = self.batch(account.roles.len() * 2 + account.providers.len() + 2);
-        for role in &account.roles {
-            batch.remove(&self.accounts, role_key(id, role));
-            batch.remove(&self.accounts, role_index_key(role, id));
-        }
-        for provider in &account.providers {
-            batch.remove(&self.accounts, provider_key(id, provider.kind()));
-        }
-        batch.remove(&self.accounts, id_key(id));
-        batch.commit()?;
-        Ok(())
+        self.write(|tx| {
+            Self::ensure_exists(tx, id)?;
+            let roles = roles_of(&tx.open_multimap_table(ROLES)?, id)?;
+            Self::drop_roles(tx, id, &roles)?;
+            tx.open_multimap_table(PROVIDERS)?.remove_all(raw(id))?;
+            tx.open_table(ACCOUNTS)?.remove(raw(id))?;
+            Ok(())
+        })
     }
+}
+
+fn roles_of(
+    table: &impl ReadableMultimapTable<u128, &'static str>,
+    id: AccountId,
+) -> crate::Result<Vec<Role>> {
+    let mut roles = vec![];
+    for role in table.get(raw(id))? {
+        roles.push(Role::from(role?.value()));
+    }
+    Ok(roles)
+}
+
+/// The providers of an account, in the order of their kinds.
+fn providers_of(
+    table: &impl ReadableMultimapTable<u128, (&'static str, &'static str)>,
+    id: AccountId,
+) -> crate::Result<Vec<Provider>> {
+    let mut providers = vec![];
+    for entry in table.get(raw(id))? {
+        let entry = entry?;
+        let (kind, value) = entry.value();
+        // What is stored was checked when it went in, a failure here is a
+        // damaged database, not a request to refuse.
+        providers.push(Provider::new(kind.parse()?, value)?);
+    }
+    providers.sort_by_key(Provider::kind);
+    Ok(providers)
+}
+
+/// Drops what the account has of `kind`, wherever it leads.
+fn forget_kind(
+    table: &mut redb::MultimapTable<u128, (&'static str, &'static str)>,
+    id: AccountId,
+    kind: Kind,
+) -> crate::Result<()> {
+    let mut old = vec![];
+    for entry in table.get(raw(id))? {
+        let entry = entry?;
+        let (stored, value) = entry.value();
+        if stored == kind.name() {
+            old.push(value.to_owned());
+        }
+    }
+    for value in old {
+        table.remove(raw(id), (kind.name(), value.as_str()))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
+    use redb::ReadableTableMetadata as _;
+
     use super::*;
 
     fn accounts() -> (tempfile::TempDir, Accounts) {
         crate::test_util::init_ids();
         let dir = tempfile::tempdir().unwrap();
-        let db = fjall::Database::builder(dir.path()).open().unwrap();
+        let db = Arc::new(redb::Database::create(dir.path().join("t.redb")).unwrap());
         let accounts = Accounts::new(&db).unwrap();
         (dir, accounts)
     }
@@ -579,9 +575,15 @@ mod tests {
                 .unwrap();
             accounts.remove(id).unwrap();
             assert!(matches!(accounts.get(id), Err(Error::AccountNotFound(_))));
+            let tx = accounts.db.begin_read().unwrap();
+            assert!(tx.open_table(ACCOUNTS).unwrap().is_empty().unwrap());
+            assert!(tx.open_multimap_table(ROLES).unwrap().is_empty().unwrap());
+            assert!(tx.open_multimap_table(BY_ROLE).unwrap().is_empty().unwrap());
             assert!(
-                accounts.accounts.iter().next().is_none(),
-                "keys left behind"
+                tx.open_multimap_table(PROVIDERS)
+                    .unwrap()
+                    .is_empty()
+                    .unwrap()
             );
         }
     }

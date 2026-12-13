@@ -1,4 +1,7 @@
-use api::AdminId;
+use std::sync::Arc;
+
+use api::{AdminId, Id};
+use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, error::Stored};
@@ -20,36 +23,41 @@ impl Admin {
 /// The administrators, keyed by their id. An admin certificate is only valid
 /// while its record is here and not revoked, whatever its own validity says.
 pub(crate) struct Admins {
-    admins: fjall::Keyspace,
-    db: fjall::Database,
+    db: Arc<Database>,
 }
 
-fn key(id: AdminId) -> [u8; size_of::<AdminId>()] {
-    id.into()
+/// Each record is JSON, so a field can be added without a migration.
+const ADMINS: TableDefinition<u128, &[u8]> = TableDefinition::new("admins");
+
+fn raw(id: AdminId) -> u128 {
+    Id::from(id).into()
 }
 
 impl Admins {
-    pub(crate) fn new(db: &fjall::Database) -> crate::Result<Self> {
-        let admins = db.keyspace("admins", fjall::KeyspaceCreateOptions::default)?;
-        Ok(Self {
-            admins,
-            db: db.clone(),
-        })
+    pub(crate) fn new(db: &Arc<Database>) -> crate::Result<Self> {
+        let tx = db.begin_write()?;
+        tx.open_table(ADMINS)?;
+        tx.commit()?;
+        Ok(Self { db: db.clone() })
     }
 
     fn put(&self, id: AdminId, admin: &Admin) -> crate::Result<()> {
         let value = serde_json::to_vec(admin).expect("admin record serialises");
-        let mut batch = fjall::OwnedWriteBatch::with_capacity(self.db.clone(), 1);
-        batch.insert(&self.admins, key(id), value);
-        batch.commit()?;
+        let tx = self.db.begin_write()?;
+        tx.open_table(ADMINS)?.insert(raw(id), value.as_slice())?;
+        tx.commit()?;
         Ok(())
     }
 
     pub(crate) fn get(&self, id: AdminId) -> crate::Result<Option<Admin>> {
-        self.admins
-            .get(key(id))?
-            .map(|v| serde_json::from_slice(&v).map_err(|_| Error::Corrupt(Stored::Admin)))
-            .transpose()
+        let tx = self.db.begin_read()?;
+        let table = tx.open_table(ADMINS)?;
+        let Some(value) = table.get(raw(id))? else {
+            return Ok(None);
+        };
+        serde_json::from_slice(value.value())
+            .map(Some)
+            .map_err(|_| Error::Corrupt(Stored::Admin))
     }
 
     pub(crate) fn add(&self, id: AdminId, handle: String, not_after: u64) -> crate::Result<()> {
@@ -64,14 +72,13 @@ impl Admins {
     }
 
     pub(crate) fn list(&self) -> crate::Result<Vec<(AdminId, Admin)>> {
+        let tx = self.db.begin_read()?;
         let mut admins = vec![];
-        for guard in self.admins.iter() {
-            let (k, v) = guard.into_inner()?;
-            let id: [u8; size_of::<AdminId>()] = (&*k)
-                .try_into()
-                .map_err(|_| Error::Corrupt(Stored::AdminKey))?;
-            let admin = serde_json::from_slice(&v).map_err(|_| Error::Corrupt(Stored::Admin))?;
-            admins.push((AdminId::from(id), admin));
+        for entry in tx.open_table(ADMINS)?.iter()? {
+            let (id, value) = entry?;
+            let admin =
+                serde_json::from_slice(value.value()).map_err(|_| Error::Corrupt(Stored::Admin))?;
+            admins.push((AdminId::from(id.value()), admin));
         }
         Ok(admins)
     }
@@ -111,7 +118,7 @@ mod tests {
 
     fn admins() -> (tempfile::TempDir, Admins) {
         let dir = tempfile::tempdir().unwrap();
-        let db = fjall::Database::builder(dir.path()).open().unwrap();
+        let db = Arc::new(Database::create(dir.path().join("t.redb")).unwrap());
         (dir, Admins::new(&db).unwrap())
     }
 

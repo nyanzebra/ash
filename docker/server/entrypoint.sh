@@ -94,12 +94,12 @@ CRED_PRIV=$(credentials ash-priv root)
 
 # ---- first start: CAs, TLS certificate, first admin -----------------------------
 
-DB="/var/lib/ash-auth/.fjall_data"
+DB="/var/lib/ash-auth/state.redb"
 SERVER_NAME_ARGS=()
 IFS=, read -ra SPLIT <<<"$NAMES"
 for name in "${SPLIT[@]}"; do SERVER_NAME_ARGS+=(--server-name "$name"); done
 
-if [ ! -d "$DB" ]; then
+if [ ! -f "$DB" ]; then
 	log "first start: creating the CAs, the TLS certificate and the first admin"
 	dir "$ADMIN_DIR" root:root 0700
 	ash-authd --root / bootstrap "${SERVER_NAME_ARGS[@]}" --admin-dir "$ADMIN_DIR"

@@ -1,7 +1,10 @@
+use std::sync::Arc;
+
 use api::{
     AccountId, Cert, Id, Role, Ttl,
     session::{Session, SessionId},
 };
+use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, error::Stored};
@@ -21,12 +24,13 @@ struct Record {
 /// Every certificate authd issued and has not seen revoked or expire, so that
 /// a restart does not lock everybody out.
 pub(crate) struct SessionLog {
-    sessions: fjall::Keyspace,
-    db: fjall::Database,
+    db: Arc<Database>,
 }
 
-fn key(id: SessionId) -> [u8; size_of::<SessionId>()] {
-    id.into()
+const SESSIONS: TableDefinition<u128, &[u8]> = TableDefinition::new("sessions");
+
+fn raw(id: SessionId) -> u128 {
+    Id::from(id).into()
 }
 
 fn parse(s: &str) -> Option<Id> {
@@ -34,12 +38,11 @@ fn parse(s: &str) -> Option<Id> {
 }
 
 impl SessionLog {
-    pub(crate) fn new(db: &fjall::Database) -> crate::Result<Self> {
-        let sessions = db.keyspace("sessions", fjall::KeyspaceCreateOptions::default)?;
-        Ok(Self {
-            sessions,
-            db: db.clone(),
-        })
+    pub(crate) fn new(db: &Arc<Database>) -> crate::Result<Self> {
+        let tx = db.begin_write()?;
+        tx.open_table(SESSIONS)?;
+        tx.commit()?;
+        Ok(Self { db: db.clone() })
     }
 
     pub(crate) fn put(
@@ -57,9 +60,10 @@ impl SessionLog {
             cert: session.cert.as_ref().to_owned(),
         };
         let value = serde_json::to_vec(&record).expect("session record serialises");
-        let mut batch = fjall::OwnedWriteBatch::with_capacity(self.db.clone(), 1);
-        batch.insert(&self.sessions, key(session.id), value);
-        batch.commit()?;
+        let tx = self.db.begin_write()?;
+        tx.open_table(SESSIONS)?
+            .insert(raw(session.id), value.as_slice())?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -67,21 +71,25 @@ impl SessionLog {
         if ids.is_empty() {
             return Ok(());
         }
-        let mut batch = fjall::OwnedWriteBatch::with_capacity(self.db.clone(), ids.len());
-        for id in ids {
-            batch.remove(&self.sessions, key(*id));
+        let tx = self.db.begin_write()?;
+        {
+            let mut table = tx.open_table(SESSIONS)?;
+            for id in ids {
+                table.remove(raw(*id))?;
+            }
         }
-        batch.commit()?;
+        tx.commit()?;
         Ok(())
     }
 
     /// Everything stored: the account, the session and when it was issued.
     pub(crate) fn load(&self) -> crate::Result<Vec<(AccountId, Session, u64)>> {
+        let tx = self.db.begin_read()?;
         let mut all = vec![];
-        for guard in self.sessions.iter() {
-            let value = guard.value()?;
-            let r: Record =
-                serde_json::from_slice(&value).map_err(|_| Error::Corrupt(Stored::Session))?;
+        for entry in tx.open_table(SESSIONS)?.iter()? {
+            let (_, value) = entry?;
+            let r: Record = serde_json::from_slice(value.value())
+                .map_err(|_| Error::Corrupt(Stored::Session))?;
             let (Some(account), Some(session)) = (parse(&r.account), parse(&r.session)) else {
                 return Err(Error::Corrupt(Stored::Session));
             };
@@ -107,7 +115,7 @@ mod tests {
     #[test]
     fn roundtrip_and_remove() {
         let dir = tempfile::tempdir().unwrap();
-        let db = fjall::Database::builder(dir.path()).open().unwrap();
+        let db = Arc::new(Database::create(dir.path().join("t.redb")).unwrap());
         let log = SessionLog::new(&db).unwrap();
 
         let session = |n: u128| Session {

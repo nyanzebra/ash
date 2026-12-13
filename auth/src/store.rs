@@ -1,4 +1,4 @@
-use std::{net::IpAddr, path::Path};
+use std::{net::IpAddr, path::Path, sync::Arc};
 
 use api::{
     AccountId, AdminId, Cert, PublicKey, Role, Token, Ttl,
@@ -48,8 +48,6 @@ pub(crate) struct Delivery {
 }
 
 pub(crate) struct Store {
-    // Keeps the database open for the keyspaces below.
-    _db: fjall::Database,
     accounts: Accounts,
     admins: Admins,
     cas: ca::Store,
@@ -66,7 +64,10 @@ impl Store {
         db_path: impl AsRef<Path>,
         ca_root: impl AsRef<Path>,
     ) -> crate::Result<Self> {
-        let db = fjall::Database::builder(db_path).open()?;
+        if let Some(dir) = db_path.as_ref().parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let db = Arc::new(redb::Database::create(db_path)?);
         let accounts = Accounts::new(&db)?;
         let admins = Admins::new(&db)?;
         let cas = ca::Store::new(ca_root).await?;
@@ -87,7 +88,6 @@ impl Store {
         let tokens = Tokens::default();
 
         Ok(Self {
-            _db: db,
             accounts,
             admins,
             cas,

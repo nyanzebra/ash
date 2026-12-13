@@ -119,9 +119,28 @@ pub(crate) enum Error {
     #[error("Deserialize Toml: '{0}'")]
     DeserializeToml(#[from] toml::de::Error),
 
-    #[error("Fjall: '{0}'")]
-    Fjall(#[from] fjall::Error),
+    #[error("the database: {0}")]
+    Db(#[from] redb::Error),
 }
+
+/// redb has one error type for each step; they all end up as the umbrella one.
+macro_rules! from_redb {
+    ($($error:ty),* $(,)?) => {
+        $(impl From<$error> for Error {
+            fn from(error: $error) -> Self {
+                Error::Db(error.into())
+            }
+        })*
+    };
+}
+
+from_redb!(
+    redb::DatabaseError,
+    redb::TransactionError,
+    redb::TableError,
+    redb::StorageError,
+    redb::CommitError,
+);
 
 /// Why `ash-priv` could not take a removal into effect.
 #[derive(Debug, thiserror::Error)]
@@ -145,8 +164,6 @@ pub(crate) enum Stored {
     RootCertificate,
     #[display("admin record")]
     Admin,
-    #[display("admin key")]
-    AdminKey,
 }
 
 /// A file of authd's TLS identity.
