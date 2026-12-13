@@ -1,12 +1,12 @@
-//! `authd`'s side of `ash-priv`: telling it what a removal takes away, and
-//! what a role is allowed.
+//! `authd`'s side of `ash-priv`: telling it what a removal takes away, what a
+//! role is allowed, and asking what a role file says.
 
 use std::path::PathBuf;
 
 use api::{
-    AccountId, Role,
-    privileged::{AccountRole, DefineRole, Request, Response, UnixUser},
-    role,
+    AccountId, RequestId, Role,
+    privileged::{Refusal, Request, Response, UnixUser, manage},
+    rpc::Rpc,
 };
 
 use crate::error::PrivError;
@@ -35,80 +35,57 @@ impl AshPriv {
         }
     }
 
+    /// Makes one call: one connection is one request.
+    pub(crate) async fn call<T>(&self, call: T) -> Result<T::Reply, PrivError>
+    where
+        T: Rpc<Request = Request, Response = Response, Error = Refusal>,
+    {
+        let mut channel = Calls::connect(&self.socket).await?;
+        channel.send(&call.request(), None).await?;
+        let (response, _) = channel.recv().await?;
+        match (&response, T::reply(response.clone())) {
+            (_, Some(answer)) => answer.map_err(PrivError::Refused),
+            (Response::Refused(refusal), None) => Err(PrivError::Refused(*refusal)),
+            (_, None) => Err(PrivError::Unexpected(response)),
+        }
+    }
+
     /// Has `ash-priv` lock the Unix users that went with `removal`, and
     /// returns them.
-    pub(crate) async fn remove(&self, removal: &Removal) -> Result<Vec<UnixUser>, PrivError> {
-        let requests = match removal {
-            Removal::Account(id) => vec![Request::RemoveAccount(*id)],
-            Removal::Role(role) => vec![Request::RemoveRole(role.clone())],
-            Removal::AccountRoles(id, roles) => roles
-                .iter()
-                .map(|role| {
-                    Request::RemoveAccountRole(AccountRole {
-                        account_id: *id,
-                        role: role.clone(),
-                    })
-                })
-                .collect(),
-        };
-        let mut users = vec![];
-        for request in requests {
-            users.extend(self.call(request).await?);
-        }
-        Ok(users)
-    }
-
-    /// Has `ash-priv` check and install the definition of `role`.
-    pub(crate) async fn define(&self, role: Role, template: Vec<u8>) -> Result<(), PrivError> {
-        let mut channel = Calls::connect(&self.socket).await?;
-        let request = Request::DefineRole(DefineRole { role, template });
-        channel.send(&request, None).await?;
-        match channel.recv().await? {
-            (Response::Defined, _) => Ok(()),
-            (Response::Refused(refusal), _) => Err(PrivError::Refused(refusal)),
-            (other, _) => Err(PrivError::Unexpected(other)),
-        }
-    }
-
-    /// The stored definition of `role`.
-    pub(crate) async fn read_role(&self, role: Role) -> Result<Vec<u8>, PrivError> {
-        match self.ask(Request::ReadRole(role)).await? {
-            Response::RoleText(text) => Ok(text.template),
-            other => Err(PrivError::Unexpected(other)),
-        }
-    }
-
-    /// What is wrong with a definition, without storing it.
-    pub(crate) async fn check_role(
+    pub(crate) async fn remove(
         &self,
-        role: Role,
-        template: Vec<u8>,
-    ) -> Result<role::Diagnostics, PrivError> {
-        match self
-            .ask(Request::CheckRole(DefineRole { role, template }))
-            .await?
-        {
-            Response::Checked(items) => Ok(items),
-            other => Err(PrivError::Unexpected(other)),
-        }
-    }
-
-    async fn ask(&self, request: Request) -> Result<Response, PrivError> {
-        let mut channel = Calls::connect(&self.socket).await?;
-        channel.send(&request, None).await?;
-        match channel.recv().await? {
-            (Response::Refused(refusal), _) => Err(PrivError::Refused(refusal)),
-            (response, _) => Ok(response),
-        }
-    }
-
-    async fn call(&self, request: Request) -> Result<Vec<UnixUser>, PrivError> {
-        let mut channel = Calls::connect(&self.socket).await?;
-        channel.send(&request, None).await?;
-        match channel.recv().await? {
-            (Response::Removed { users }, _) => Ok(users),
-            (Response::Refused(refusal), _) => Err(PrivError::Refused(refusal)),
-            (other, _) => Err(PrivError::Unexpected(other)),
+        removal: &Removal,
+        request_id: RequestId,
+    ) -> Result<Vec<UnixUser>, PrivError> {
+        match removal {
+            Removal::Account(account_id) => {
+                self.call(manage::RemoveAccount {
+                    request_id,
+                    account_id: *account_id,
+                })
+                .await
+            }
+            Removal::Role(role) => {
+                self.call(manage::RemoveRole {
+                    request_id,
+                    role: role.clone(),
+                })
+                .await
+            }
+            Removal::AccountRoles(account_id, roles) => {
+                let mut users = vec![];
+                for role in roles {
+                    users.extend(
+                        self.call(manage::RemoveAccountRole {
+                            request_id,
+                            account_id: *account_id,
+                            role: role.clone(),
+                        })
+                        .await?,
+                    );
+                }
+                Ok(users)
+            }
         }
     }
 }
@@ -117,10 +94,14 @@ impl AshPriv {
 mod tests {
     use std::path::Path;
 
-    use api::privileged::Refusal;
+    use api::role::Template;
     use tokio::{net::UnixListener, task::JoinHandle};
 
     use super::*;
+
+    fn id() -> RequestId {
+        RequestId::from(77u128)
+    }
 
     /// A fake `ash-priv` that answers once with `answer`.
     fn serve(dir: &Path, answer: Response) -> (PathBuf, JoinHandle<Request>) {
@@ -136,19 +117,28 @@ mod tests {
         (socket, task)
     }
 
+    fn removed(users: Vec<UnixUser>) -> Response {
+        manage::RemoveRole::respond(Ok(users))
+    }
+
     #[tokio::test]
-    async fn removals_return_the_locked_users() {
+    async fn removals_return_the_locked_users_and_carry_the_request_id() {
         let dir = tempfile::tempdir().unwrap();
         let users = vec![UnixUser::from("ash-1"), UnixUser::from("ash-2")];
-        let (socket, task) = serve(
-            dir.path(),
-            Response::Removed {
-                users: users.clone(),
-            },
-        );
+        let (socket, task) = serve(dir.path(), removed(users.clone()));
         let removal = Removal::Role(Role::from("ro"));
-        assert_eq!(AshPriv::new(socket).remove(&removal).await.unwrap(), users);
-        assert_eq!(task.await.unwrap(), Request::RemoveRole("ro".into()));
+        assert_eq!(
+            AshPriv::new(socket).remove(&removal, id()).await.unwrap(),
+            users
+        );
+        assert_eq!(
+            task.await.unwrap(),
+            manage::RemoveRole {
+                request_id: id(),
+                role: "ro".into()
+            }
+            .request()
+        );
     }
 
     #[tokio::test]
@@ -156,7 +146,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (socket, _task) = serve(dir.path(), Response::Refused(Refusal::InvalidRole));
         let removal = Removal::Role(Role::from("ro"));
-        let err = AshPriv::new(socket).remove(&removal).await.unwrap_err();
+        let err = AshPriv::new(socket)
+            .remove(&removal, id())
+            .await
+            .unwrap_err();
         assert!(
             matches!(err, PrivError::Refused(Refusal::InvalidRole)),
             "{err}"
@@ -168,34 +161,62 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (socket, _task) = serve(dir.path(), Response::Exited { status: 0 });
         let removal = Removal::Account(AccountId::from(7u128));
-        let err = AshPriv::new(socket).remove(&removal).await.unwrap_err();
+        let err = AshPriv::new(socket)
+            .remove(&removal, id())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PrivError::Unexpected(_)), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_answer_to_another_call_is_an_error_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (socket, _task) = serve(dir.path(), manage::DefineRole::respond(Ok(())));
+        let removal = Removal::Role(Role::from("ro"));
+        let err = AshPriv::new(socket)
+            .remove(&removal, id())
+            .await
+            .unwrap_err();
         assert!(matches!(err, PrivError::Unexpected(_)), "{err}");
     }
 
     #[tokio::test]
     async fn a_definition_is_sent_and_confirmed() {
         let dir = tempfile::tempdir().unwrap();
-        let (socket, task) = serve(dir.path(), Response::Defined);
-        let ash_priv = AshPriv::new(socket);
-        ash_priv
-            .define("ro".into(), b"role = \"ro\"".to_vec())
+        let (socket, task) = serve(dir.path(), manage::DefineRole::respond(Ok(())));
+        let template: Template = b"role = \"ro\"".to_vec().try_into().unwrap();
+        AshPriv::new(socket)
+            .call(manage::DefineRole {
+                request_id: id(),
+                role: "ro".into(),
+                template: template.clone(),
+            })
             .await
             .unwrap();
         assert_eq!(
             task.await.unwrap(),
-            Request::DefineRole(DefineRole {
+            manage::DefineRole {
+                request_id: id(),
                 role: "ro".into(),
-                template: b"role = \"ro\"".to_vec(),
-            })
+                template,
+            }
+            .request()
         );
     }
 
     #[tokio::test]
     async fn a_refused_definition_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
-        let (socket, _task) = serve(dir.path(), Response::Refused(Refusal::InvalidRoleFile));
+        let (socket, _task) = serve(
+            dir.path(),
+            manage::DefineRole::respond(Err(Refusal::InvalidRoleFile)),
+        );
         let err = AshPriv::new(socket)
-            .define("ro".into(), vec![])
+            .call(manage::DefineRole {
+                request_id: id(),
+                role: "ro".into(),
+                template: Template::default(),
+            })
             .await
             .unwrap_err();
         assert!(
@@ -210,7 +231,7 @@ mod tests {
         let ash_priv = AshPriv::new(dir.path().join("none.sock"));
         let removal = Removal::Account(AccountId::from(7u128));
         assert!(matches!(
-            ash_priv.remove(&removal).await,
+            ash_priv.remove(&removal, id()).await,
             Err(PrivError::Ipc(_))
         ));
     }

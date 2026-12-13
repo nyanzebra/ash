@@ -29,8 +29,9 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow};
 use api::{
-    Role, Ttl, account,
-    provider::{Kind, Provider},
+    Role, RoleList, Ttl, account, admin,
+    provider::{self, Kind, Provider},
+    role, session,
     token::{self, TokenId},
 };
 use axum::{
@@ -185,6 +186,18 @@ fn fail(status: u16, message: impl Into<String>) -> Fail {
     Fail {
         status,
         message: message.into(),
+    }
+}
+
+impl From<broto::BoundExceeded> for Fail {
+    fn from(err: broto::BoundExceeded) -> Self {
+        fail(422, err.to_string())
+    }
+}
+
+impl From<api::provider::InvalidProvider> for Fail {
+    fn from(err: api::provider::InvalidProvider) -> Self {
+        fail(422, err.to_string())
     }
 }
 
@@ -419,14 +432,14 @@ impl State {
                 ))
             }
             "roles" if get => {
-                let roles = remote.roles().await?;
+                let roles = remote.call(role::List {}).await?;
                 Ok(json!(
                     roles.iter().map(ToString::to_string).collect::<Vec<_>>()
                 ))
             }
             "role" if get => {
                 let role = role(request.param("role").unwrap_or_default())?;
-                let text = remote.role_text(role).await?;
+                let text = remote.call(role::Get { role }).await?;
                 Ok(json!({ "template": String::from_utf8_lossy(&text) }))
             }
             "tokens" if get => {
@@ -434,7 +447,7 @@ impl State {
                 Ok(json!(tokens.iter().map(token_json).collect::<Vec<_>>()))
             }
             "admins" if get => {
-                let admins = remote.admins().await?;
+                let admins = remote.call(admin::List {}).await?;
                 Ok(json!(
                     admins
                         .iter()
@@ -485,34 +498,40 @@ impl State {
                 let body: AccountAdd = request.json()?;
                 let account = account::Account {
                     roles: roles(body.roles)?,
-                    providers: providers(&body.providers)?,
+                    providers: providers(&body.providers)?.try_into()?,
                 };
-                let id = remote.add_account(account).await?;
+                account.validate()?;
+                let id = remote.call(account::Add { account }).await?;
                 Ok(json!({ "id": id.to_string() }))
             }
             "account-remove" => {
                 let body: Id = request.json()?;
-                let revoked = remote.remove_account(id(&body.id)?).await?;
+                let revoked = remote.call(account::Remove { id: id(&body.id)? }).await?;
                 Ok(json!({ "revoked_sessions": revoked.len() }))
             }
             "account-roles-add" => {
                 let body: AccountRoles = request.json()?;
-                remote
-                    .add_account_roles(id(&body.id)?, roles(body.roles)?)
-                    .await?;
+                let (account_id, roles) = (id(&body.id)?, roles(body.roles)?);
+                remote.call(account::AddRoles { account_id, roles }).await?;
                 Ok(json!({}))
             }
             "account-roles-remove" => {
                 let body: AccountRoles = request.json()?;
+                let (account_id, roles) = (id(&body.id)?, roles(body.roles)?);
                 let revoked = remote
-                    .remove_account_roles(id(&body.id)?, roles(body.roles)?)
+                    .call(account::RemoveRoles { account_id, roles })
                     .await?;
                 Ok(json!({ "revoked_sessions": revoked.len() }))
             }
             "account-providers-add" => {
                 let body: AccountProviders = request.json()?;
+                let providers = providers(&body.providers)?;
+                provider::check(&providers)?;
                 remote
-                    .add_account_providers(id(&body.id)?, providers(&body.providers)?)
+                    .call(account::AddProviders {
+                        account_id: id(&body.id)?,
+                        providers: providers.try_into()?,
+                    })
                     .await?;
                 Ok(json!({}))
             }
@@ -524,19 +543,25 @@ impl State {
                     .map(|k| k.parse::<Kind>().map_err(|e| fail(400, e.to_string())))
                     .collect::<Result<Vec<_>, _>>()?;
                 remote
-                    .remove_account_providers(id(&body.id)?, kinds)
+                    .call(account::RemoveProviders {
+                        account_id: id(&body.id)?,
+                        kinds: kinds.try_into()?,
+                    })
                     .await?;
                 Ok(json!({}))
             }
             "role-add" => {
                 let body: RoleAdd = request.json()?;
                 let template = body.template.unwrap_or_default().into_bytes();
-                remote.add_role(role(body.role)?, template).await?;
+                let role = role(body.role)?;
+                let template = template.try_into()?;
+                remote.call(role::Add { role, template }).await?;
                 Ok(json!({}))
             }
             "role-remove" => {
                 let body: RoleName = request.json()?;
-                let revoked = remote.remove_role(role(body.role)?).await?;
+                let role = role(body.role)?;
+                let revoked = remote.call(role::Remove { role }).await?;
                 Ok(json!({ "revoked_sessions": revoked.len() }))
             }
             "token" => {
@@ -547,7 +572,13 @@ impl State {
                     Some(kind) => {
                         let kind = kind.parse::<Kind>().map_err(|e| fail(400, e.to_string()))?;
                         remote
-                            .deliver_token(account, role, ttl, body.additional_device, kind)
+                            .call(token::Deliver {
+                                account_id: account,
+                                role,
+                                ttl,
+                                additional_device: body.additional_device,
+                                kind,
+                            })
                             .await?;
                         Ok(
                             json!({ "delivered": kind.to_string(), "minutes": INVITE_TTL_SECS / 60 }),
@@ -555,7 +586,12 @@ impl State {
                     }
                     None => {
                         let token = remote
-                            .token(account, role, ttl, body.additional_device)
+                            .call(token::Generate {
+                                account_id: account,
+                                role,
+                                ttl,
+                                additional_device: body.additional_device,
+                            })
                             .await?;
                         self.invite_json(body.ashd, token)
                     }
@@ -567,7 +603,7 @@ impl State {
                     .id
                     .parse::<TokenId>()
                     .map_err(|e| fail(400, e.to_string()))?;
-                remote.revoke_token(id).await?;
+                remote.call(token::Revoke { id }).await?;
                 Ok(json!({}))
             }
             "invite" => {
@@ -578,25 +614,38 @@ impl State {
                             .parse::<Provider>()
                             .map_err(|e| fail(400, e.to_string()))?;
                         let kind = provider.kind();
-                        remote.deliver_invite(body.handle, provider).await?;
+                        remote
+                            .call(admin::Deliver {
+                                handle: body.handle,
+                                provider,
+                            })
+                            .await?;
                         Ok(
                             json!({ "delivered": kind.to_string(), "minutes": INVITE_TTL_SECS / 60 }),
                         )
                     }
                     None => {
-                        let token = remote.invite(body.handle).await?;
+                        let token = remote
+                            .call(admin::Invite {
+                                handle: body.handle,
+                            })
+                            .await?;
                         self.invite_json(body.ashd, token)
                     }
                 }
             }
             "admin-revoke" => {
                 let body: Id = request.json()?;
-                remote.revoke_admin(id(&body.id)?).await?;
+                remote.call(admin::Revoke { id: id(&body.id)? }).await?;
                 Ok(json!({}))
             }
             "session-revoke" => {
                 let body: Id = request.json()?;
-                remote.revoke_session(id(&body.id)?).await?;
+                remote
+                    .call(session::Revoke {
+                        session_id: id(&body.id)?,
+                    })
+                    .await?;
                 Ok(json!({}))
             }
             _ => Err(fail(404, "no such call")),
@@ -639,8 +688,13 @@ fn role(name: String) -> Result<Role, Fail> {
     parse_role(name).map_err(|e| fail(400, e.to_string()))
 }
 
-fn roles(names: Vec<String>) -> Result<Vec<Role>, Fail> {
-    names.into_iter().map(role).collect()
+fn roles(names: Vec<String>) -> Result<RoleList, Fail> {
+    names
+        .into_iter()
+        .map(role)
+        .collect::<Result<Vec<_>, _>>()?
+        .try_into()
+        .map_err(|e: broto::BoundExceeded| fail(422, e.to_string()))
 }
 
 fn providers(texts: &[String]) -> Result<Vec<Provider>, Fail> {

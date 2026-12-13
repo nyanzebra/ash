@@ -46,9 +46,10 @@ mod tests {
     use std::sync::Arc;
 
     use api::{
-        CorrelationId, PublicKey, Role, Token, account,
+        PublicKey, Role, Token, account,
         account::Account,
         admin,
+        rpc::Rpc as _,
         session::{self, SessionId},
     };
     use broto::{Decode as _, Encode as _};
@@ -139,21 +140,22 @@ mod tests {
                 .encode(&mut writer)
                 .await
                 .unwrap();
-            responses.push(api::Response::from(
-                api::wire::Response::decode(&mut reader).await.unwrap(),
-            ));
+            responses.push(
+                api::wire::Response::decode(&mut reader)
+                    .await
+                    .unwrap()
+                    .into_parts()
+                    .1,
+            );
         }
         responses
     }
 
     fn add_account() -> api::Request {
-        api::Request::Account(account::Request::Add(account::Add {
-            correlation_id: CorrelationId::from(1),
-            account: Account {
-                roles: vec![Role::from("ro")],
-                providers: vec![],
-            },
-        }))
+        account::Add {
+            account: Account::new(vec![Role::from("ro")], vec![]).unwrap(),
+        }
+        .request()
     }
 
     fn redeem(token: Token) -> api::Request {
@@ -162,11 +164,11 @@ mod tests {
             .unwrap()
             .serialize_request(&key)
             .unwrap();
-        api::Request::Session(session::Request::Auth(session::Auth {
-            correlation_id: CorrelationId::from(2),
+        session::Auth {
             token,
             public_key: PublicKey::from(csr.pem().unwrap()),
-        }))
+        }
+        .request()
     }
 
     #[tokio::test]
@@ -183,32 +185,12 @@ mod tests {
         assert!(format!("{responses:?}").contains("Invalid token"));
 
         // the admin certificate, through the real handshake, is authorised
-        let responses = talk(
-            &fx,
-            true,
-            vec![
-                add_account(),
-                api::Request::Admin(admin::Request::List(admin::List {
-                    correlation_id: CorrelationId::from(3),
-                })),
-            ],
-        )
-        .await;
+        let responses = talk(&fx, true, vec![add_account(), admin::List {}.request()]).await;
         assert!(
-            matches!(
-                &responses[0],
-                api::Response::Account(account::Response::AddAck(account::AddAck {
-                    result: Ok(_),
-                    ..
-                }))
-            ),
+            matches!(account::Add::reply(responses[0].clone()), Some(Ok(_))),
             "{responses:?}"
         );
-        let api::Response::Admin(admin::Response::ListAck(admin::ListAck {
-            result: Ok(admins),
-            ..
-        })) = &responses[1]
-        else {
+        let Some(Ok(admins)) = admin::List::reply(responses[1].clone()) else {
             panic!("{responses:?}");
         };
         assert_eq!(admins.len(), 1);
@@ -221,42 +203,30 @@ mod tests {
 
         // admin adds an account and a token
         let responses = talk(&fx, true, vec![add_account()]).await;
-        let api::Response::Account(account::Response::AddAck(account::AddAck {
-            result: Ok(account_id),
-            ..
-        })) = &responses[0]
-        else {
+        let Some(Ok(account_id)) = account::Add::reply(responses[0].clone()) else {
             panic!("{responses:?}");
         };
         let responses = talk(
             &fx,
             true,
-            vec![api::Request::Token(api::token::Request::Generate(
+            vec![
                 api::token::Generate {
-                    correlation_id: CorrelationId::from(4),
-                    account_id: *account_id,
+                    account_id,
                     role: Role::from("ro"),
                     ttl: api::Ttl::from(3600),
                     additional_device: false,
-                },
-            ))],
+                }
+                .request(),
+            ],
         )
         .await;
-        let api::Response::Token(api::token::Response::GenerateAck(api::token::GenerateAck {
-            result: Ok(token),
-            ..
-        })) = &responses[0]
-        else {
+        let Some(Ok(token)) = api::token::Generate::reply(responses[0].clone()) else {
             panic!("{responses:?}");
         };
 
         // the user redeems it anonymously
-        let responses = talk(&fx, false, vec![redeem(token.clone())]).await;
-        let api::Response::Session(session::Response::AuthAck(session::AuthAck {
-            result: Ok(session),
-            ..
-        })) = &responses[0]
-        else {
+        let responses = talk(&fx, false, vec![redeem(token)]).await;
+        let Some(Ok(session)) = session::Auth::reply(responses[0].clone()) else {
             panic!("{responses:?}");
         };
         let _: SessionId = session.id;
@@ -271,7 +241,7 @@ mod tests {
         assert!(matches!(
             claims.subject,
             api::identity::x509::Subject::Session { role, account_id: a, .. }
-                if role == Role::from("ro") && a == *account_id
+                if role == Role::from("ro") && a == account_id
         ));
     }
 }

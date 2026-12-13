@@ -38,7 +38,11 @@ pub(crate) trait Backend {
 
 impl Backend for Remote {
     async fn check(&self, role: Role, text: Vec<u8>) -> Result<role::Diagnostics> {
-        self.check_role(role, text).await
+        self.call(role::Validate {
+            role,
+            template: text.try_into()?,
+        })
+        .await
     }
 }
 
@@ -585,7 +589,7 @@ mod tests {
             self.asked.lock().unwrap().push((role.to_string(), text));
             match &self.answer {
                 Ok(items) => Ok(role::Diagnostics {
-                    items: items.clone(),
+                    items: items.clone().try_into().unwrap(),
                 }),
                 Err(message) => Err(anyhow!("{message}")),
             }

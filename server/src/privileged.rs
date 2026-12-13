@@ -61,7 +61,7 @@ impl Lease {
 mod tests {
     use std::{os::fd::AsFd as _, path::Path};
 
-    use api::{AccountId, privileged::Refusal, session::SessionId, term::Size};
+    use api::{AccountId, RequestId, privileged::Refusal, session::SessionId, term::Size};
     use tokio::{net::UnixListener, task::JoinHandle};
 
     use super::*;
@@ -88,6 +88,7 @@ mod tests {
 
     fn open() -> Open {
         Open {
+            request_id: RequestId::from(1u128),
             account_id: AccountId::from(7u128),
             role: "ro".into(),
             session_id: SessionId::from(9u128.to_be_bytes()),

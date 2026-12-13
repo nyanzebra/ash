@@ -10,7 +10,10 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use api::identity::x509::{self, Subject};
+use api::{
+    identity::x509::{self, Subject},
+    rpc::Rpc as _,
+};
 use clap::Args as ClapArgs;
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
 use termion::input::TermRead as _;
@@ -133,19 +136,20 @@ pub async fn redeem(
         .serialize_request(&key)?
         .pem()?;
 
-    let request = api::Request::Session(api::session::Request::Auth(api::session::Auth {
-        correlation_id: api::CorrelationId::generate(),
+    let auth = api::session::Auth {
         token: api::Token::from(invite.token.clone()),
         public_key: api::PublicKey::from(csr),
-    }));
-    let mut connection = Connection::open(&invite.authd, &connector).await?;
-    let response = connection.call(request).await?;
-    let api::Response::Session(api::session::Response::AuthAck(ack)) = response else {
-        return Err(authd::unexpected());
     };
-    let session = ack
-        .result
-        .map_err(|reason| anyhow!("the invite was rejected: {}", String::from(reason)))?;
+    let mut connection = Connection::open(&invite.authd, &connector).await?;
+    let (request_id, response) = connection.send(auth.request()).await?;
+    let session = api::session::Auth::reply(response)
+        .ok_or_else(authd::unexpected)?
+        .map_err(|reason| {
+            anyhow!(
+                "the invite was rejected: {} (request {request_id})",
+                String::from(reason)
+            )
+        })?;
 
     let chain_pem = String::from(session.cert);
     let chain = tls::certs_from_pem(chain_pem.as_bytes()).context("authd sent a bad chain")?;
@@ -287,11 +291,8 @@ mod tests {
             } else {
                 Err(api::Reason::from("Invalid token"))
             };
-            let response = api::Response::Session(session::Response::AuthAck(session::AuthAck {
-                correlation_id: auth.correlation_id,
-                result,
-            }));
-            api::wire::Response::from(response)
+            let response = session::Auth::respond(result);
+            api::wire::Response::new(api::RequestId::generate(), response)
                 .encode(&mut writer)
                 .await
                 .unwrap();

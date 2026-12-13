@@ -167,7 +167,10 @@ impl<'t> Found<'t> {
         // in the order of the text, errors before warnings at one place
         self.items
             .sort_by_key(|d| (d.start, d.severity == Severity::Warning));
-        Diagnostics { items: self.items }
+        // `push` stops at MAX_DIAGNOSTICS, so this never truncates.
+        Diagnostics {
+            items: self.items.try_into().unwrap_or_default(),
+        }
     }
 }
 
@@ -552,7 +555,7 @@ mod tests {
         use super::*;
 
         fn within(text: &str) {
-            for d in diagnose(text, &ro()).items {
+            for d in diagnose(text, &ro()).items.iter() {
                 let (s, e) = (d.start as usize, d.end as usize);
                 assert!(s <= e && e <= text.len(), "{d:?} in {} bytes", text.len());
                 assert!(

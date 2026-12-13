@@ -2,8 +2,10 @@ use std::{collections::BTreeMap, os::fd::AsFd as _, path::PathBuf, sync::Arc, ti
 
 use access_control::{Permission, config::Rule, set_perms};
 use api::{
-    AccountId, Role,
-    privileged::{AccountRole, DefineRole, Open, Request, Response, RoleText, UnixUser},
+    AccountId, RequestId, Role,
+    privileged::{Open, Refusal, Request, Response, UnixUser, manage},
+    role::{Diagnostics, Template},
+    rpc::Rpc,
     session::SessionId,
     term::Size,
 };
@@ -133,6 +135,7 @@ fn now() -> u64 {
 /// The validated form of [`Open`].
 #[derive(Debug, Eq, PartialEq)]
 pub struct Validated {
+    pub request_id: RequestId,
     pub account: AccountId,
     pub role: Role,
     pub session: SessionId,
@@ -146,6 +149,7 @@ pub fn validate(open: Open) -> Result<Validated> {
         return Err(Error::InvalidRole(open.role));
     }
     Ok(Validated {
+        request_id: open.request_id,
         account: open.account_id,
         role: open.role,
         session: open.session_id,
@@ -199,28 +203,50 @@ impl Server {
         };
         let result = match (request, peer) {
             (Request::Open(open), Peer::Ashd(_)) => self.clone().open(open, &mut channel).await,
-            (Request::RemoveAccount(account), Peer::Authd(_)) => {
-                self.remove(&mut channel, Removal::Account(account)).await
-            }
-            (Request::RemoveRole(role), Peer::Authd(_)) => {
-                self.remove(&mut channel, Removal::Role(role)).await
-            }
-            (Request::RemoveAccountRole(AccountRole { account_id, role }), Peer::Authd(_)) => {
-                self.remove(&mut channel, Removal::AccountRole(account_id, role))
-                    .await
-            }
-            (Request::DefineRole(define), Peer::Authd(_)) => {
-                self.define_role(&mut channel, define).await
-            }
-            (Request::ReadRole(role), Peer::Authd(_)) => self.read_role(&mut channel, role).await,
-            (Request::CheckRole(check), Peer::Authd(_)) => {
-                Self::check_role(&mut channel, check).await
+            (Request::Manage(call), Peer::Authd(_)) => {
+                let response = self.manage(call).await;
+                let _ = channel.send(&response, None).await;
+                Ok(())
             }
             _ => Err(Error::NotAllowed(peer)),
         };
         if let Err(err) = result {
             warn!("{} request failed: {err}", peer.name());
             let _ = channel.send(&Response::Refused(err.refusal()), None).await;
+        }
+    }
+
+    /// Answers one call of `authd`. A failure is the refusal inside the answer
+    /// to that call.
+    async fn manage(self: Arc<Self>, call: manage::Request) -> Response {
+        use manage::Request as Call;
+        fn answer<T: Rpc<Response = Response, Error = Refusal>>(
+            result: Result<T::Reply>,
+        ) -> Response {
+            T::respond(result.map_err(|err| {
+                warn!("{} failed: {err}", T::NAME);
+                err.refusal()
+            }))
+        }
+        match call {
+            Call::RemoveAccount(c) => answer::<manage::RemoveAccount>(
+                self.remove(c.request_id, Removal::Account(c.account_id))
+                    .await,
+            ),
+            Call::RemoveRole(c) => {
+                answer::<manage::RemoveRole>(self.remove(c.request_id, Removal::Role(c.role)).await)
+            }
+            Call::RemoveAccountRole(c) => answer::<manage::RemoveAccountRole>(
+                self.remove(c.request_id, Removal::AccountRole(c.account_id, c.role))
+                    .await,
+            ),
+            Call::DefineRole(c) => answer::<manage::DefineRole>(
+                self.define_role(c.request_id, c.role, c.template).await,
+            ),
+            Call::ReadRole(c) => answer::<manage::ReadRole>(self.read_role(c.role).await),
+            Call::CheckRole(c) => {
+                answer::<manage::CheckRole>(Self::check_role(c.role, c.template).await)
+            }
         }
     }
 
@@ -233,6 +259,7 @@ impl Server {
         ];
         // Nothing is created before this is on record.
         audit(
+            &v.request_id,
             Kind::Open,
             "session.open",
             "ashd",
@@ -248,6 +275,7 @@ impl Server {
                 // what the shell is boxed in with, and what this role is not
                 detail.push(("sandbox", sandbox));
                 audit(
+                    &v.request_id,
                     Kind::Open,
                     "session.open",
                     "ashd",
@@ -261,6 +289,7 @@ impl Server {
                 let mut detail = who;
                 detail.push(("reason", err.to_string()));
                 let _ = audit(
+                    &v.request_id,
                     Kind::Open,
                     "session.open",
                     "ashd",
@@ -272,10 +301,15 @@ impl Server {
         }
     }
 
-    async fn remove(self: Arc<Self>, channel: &mut Channel, what: Removal) -> Result<()> {
+    async fn remove(
+        self: Arc<Self>,
+        request_id: RequestId,
+        what: Removal,
+    ) -> Result<Vec<UnixUser>> {
         let (event, detail) = what.validate()?;
         let record = |result, extra: Vec<(&str, String)>| {
             audit(
+                &request_id,
                 Kind::Remove,
                 event,
                 "authd",
@@ -308,8 +342,7 @@ impl Server {
             Ok(users) => {
                 let names: Vec<_> = users.iter().map(ToString::to_string).collect();
                 record(AuditResult::Success, vec![("users", names.join(","))])?;
-                let _ = channel.send(&Response::Removed { users }, None).await;
-                Ok(())
+                Ok(users)
             }
             Err(err) => {
                 let _ = record(AuditResult::Failure, vec![("reason", err.to_string())]);
@@ -319,8 +352,12 @@ impl Server {
     }
 
     /// Writes the definition of a role, if it is a valid one.
-    async fn define_role(&self, channel: &mut Channel, define: DefineRole) -> Result<()> {
-        let DefineRole { role, template } = define;
+    async fn define_role(
+        &self,
+        request_id: RequestId,
+        role: Role,
+        template: Template,
+    ) -> Result<()> {
         if !role.is_valid() {
             return Err(Error::InvalidRole(role));
         }
@@ -330,6 +367,7 @@ impl Server {
         ];
         let record = |result, extra: Vec<(&str, String)>| {
             audit(
+                &request_id,
                 Kind::Change,
                 "role.define",
                 "authd",
@@ -345,7 +383,6 @@ impl Server {
         match done {
             Ok(()) => {
                 record(AuditResult::Success, vec![])?;
-                let _ = channel.send(&Response::Defined, None).await;
                 Ok(())
             }
             Err(err) => {
@@ -357,30 +394,24 @@ impl Server {
 
     /// Hands back the definition of a role, if its file is a trusted one.
     /// Changes nothing, so there is nothing to put on record here.
-    async fn read_role(&self, channel: &mut Channel, role: Role) -> Result<()> {
+    async fn read_role(&self, role: Role) -> Result<Template> {
         let (dir, owner) = (self.config.roles_dir.clone(), self.config.role_owner_uid);
         let template =
             tokio::task::spawn_blocking(move || rolefile::read_text(&dir, &role, owner)).await??;
-        let _ = channel
-            .send(&Response::RoleText(RoleText { template }), None)
-            .await;
-        Ok(())
+        template.try_into().map_err(|_| Error::RoleTooLarge)
     }
 
     /// Says what is wrong with a definition, without storing it. This is the
     /// same judgement `define_role` would pass, so an editor can show it live.
-    async fn check_role(channel: &mut Channel, check: DefineRole) -> Result<()> {
-        let DefineRole { role, template } = check;
+    async fn check_role(role: Role, template: Template) -> Result<Diagnostics> {
         if !role.is_valid() {
             return Err(Error::InvalidRole(role));
         }
-        let items = tokio::task::spawn_blocking(move || match std::str::from_utf8(&template) {
+        tokio::task::spawn_blocking(move || match std::str::from_utf8(&template) {
             Ok(text) => Ok(diagnose::diagnose(text, &role)),
             Err(_) => Err(Error::RoleNotUtf8),
         })
-        .await??;
-        let _ = channel.send(&Response::Checked(items), None).await;
-        Ok(())
+        .await?
     }
 
     /// Deletes the users whose retention has run out, once an hour.
@@ -400,6 +431,7 @@ impl Server {
                     for user in users {
                         info!("purged {user}");
                         let _ = audit(
+                            None,
                             Kind::Admin,
                             "user.purge",
                             "ash-priv",
@@ -544,6 +576,7 @@ impl Server {
                 v.session
             );
             let _ = audit(
+                &v.request_id,
                 Kind::Violation,
                 "sandbox.violation",
                 "ash-priv",
@@ -561,6 +594,7 @@ impl Server {
         let _ = spawned.child.start_kill();
         drop(confinement);
         let _ = audit(
+            &v.request_id,
             Kind::Close,
             "session.close",
             "ashd",
@@ -592,22 +626,34 @@ enum Kind {
 /// unhealthy. An action that is about to happen and has no result yet is
 /// [`AuditResult::NotApplicable`]. `detail` holds identifiers, never secrets.
 fn audit<'a>(
+    request_id: impl Into<Option<&'a RequestId>>,
     kind: Kind,
     method: &str,
     principal: &str,
     result: AuditResult,
     detail: impl IntoIterator<Item = (&'a str, String)>,
 ) -> Result<()> {
+    let correlation_id = request_id.into().map(ToString::to_string);
     let params = serde_json::json!(detail.into_iter().collect::<BTreeMap<_, _>>());
     macro_rules! emit {
         ($event:ident) => {
-            audit_log::audit!(
-                $event,
-                result,
-                principal = principal,
-                method = method,
-                params = params
-            )
+            match correlation_id.as_deref() {
+                Some(id) => audit_log::audit!(
+                    $event,
+                    result,
+                    principal = principal,
+                    method = method,
+                    correlation_id = id,
+                    params = params
+                ),
+                None => audit_log::audit!(
+                    $event,
+                    result,
+                    principal = principal,
+                    method = method,
+                    params = params
+                ),
+            }
         };
     }
     Ok(match kind {
@@ -645,6 +691,7 @@ mod tests {
 
     fn open(account: u128, role: &str, session: u128) -> Open {
         Open {
+            request_id: RequestId::from(1u128),
             account_id: AccountId::from(account),
             role: Role::from(role),
             session_id: SessionId::from(session.to_be_bytes()),
@@ -718,6 +765,27 @@ mod tests {
                 rows: 1,
                 cols: 1000
             }
+        );
+    }
+
+    #[test]
+    fn the_request_id_is_on_the_audit_record() {
+        audit_log::init(&Default::default()).unwrap();
+        let id = RequestId::from(0xabcd_u128);
+        audit(
+            &id,
+            Kind::Remove,
+            "role.remove",
+            "authd",
+            AuditResult::Success,
+            [("role", "rid-canary-1".to_owned())],
+        )
+        .unwrap();
+        let log = audit_log::read_for_tests();
+        let line = log.lines().find(|l| l.contains("rid-canary-1")).unwrap();
+        assert!(
+            line.contains(&format!(r#""correlation_id":"{id}""#)),
+            "{line}"
         );
     }
 

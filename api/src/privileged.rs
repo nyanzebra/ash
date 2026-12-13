@@ -12,98 +12,81 @@
 
 use derive_more::{AsRef, Constructor, Display, From, Into};
 
-use crate::{AccountId, Role, session::SessionId, term::Size};
+use crate::{AccountId, RequestId, Role, session::SessionId, term::Size};
 
-/// The tags are the wire format: do not move them.
+/// What `ashd` asks, and what `authd` asks about the Unix users and the role
+/// files, are told apart by who is asking: see `ash-priv`'s sockets.
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
 pub enum Request {
     /// From `ashd`, on its socket.
     #[tag(1)]
     Open(Open),
-    /// From `authd`, on its own socket: the account no longer exists. Locks
-    /// its users and kills their processes, homes are purged later.
+    /// From `authd`, on its own socket.
     #[tag(2)]
-    RemoveAccount(AccountId),
-    /// From `authd`: the role no longer exists, same for all its users.
-    #[tag(3)]
-    RemoveRole(Role),
-    /// From `authd`: the account lost one role.
-    #[tag(4)]
-    RemoveAccountRole(AccountRole),
-    /// From `authd`: write the definition of a role, the TOML of
-    /// `/etc/ash/roles/<role>.toml`. `ash-priv` checks it exactly as it checks
-    /// a file when a session opens, and replaces the file only if it holds.
-    #[tag(5)]
-    DefineRole(DefineRole),
-    /// From `authd`: the definition of a role, as it is on disk.
-    #[tag(6)]
-    ReadRole(Role),
-    /// From `authd`: check a definition as `DefineRole` would, write nothing.
-    #[tag(7)]
-    CheckRole(DefineRole),
+    Manage(manage::Request),
 }
 
-/// A role and its definition.
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct DefineRole {
-    pub role: Role,
-    /// At most 32 KiB, checked before anything is allocated.
-    #[bound(32768)]
-    pub template: Vec<u8>,
+pub enum Response {
+    /// The shell runs; the PTY master comes with this message.
+    #[tag(1)]
+    Opened { pid: Pid },
+    /// The shell is gone: the status it ended with.
+    #[tag(2)]
+    Exited { status: i32 },
+    /// The request was refused.
+    #[tag(3)]
+    Refused(Refusal),
+    /// The answer to a [`manage`] call.
+    #[tag(4)]
+    Manage(manage::Response),
 }
 
-/// Open a shell for (`account_id`, `role`).
-///
-/// `ash-priv` trusts nothing in here beyond it being what `ashd` verified from
-/// the client certificate, and re-validates the role and clamps the size.
+/// What `ashd` asks for: a shell for an account in a role.
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
 pub struct Open {
+    /// Made up by `ashd` for this session, and written on the records that
+    /// `ash-priv` makes of it.
+    pub request_id: RequestId,
     pub account_id: AccountId,
     pub role: Role,
     pub session_id: SessionId,
     pub size: Size,
 }
 
-/// One role of one account.
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct AccountRole {
-    pub account_id: AccountId,
-    pub role: Role,
+/// What `authd` asks: users and role files. Each call carries the id of the
+/// request that `authd` is answering, for the records of `ash-priv`.
+pub mod manage {
+    use crate::{
+        AccountId, RequestId, Role,
+        privileged::{Refusal, UnixUser},
+        role::{Diagnostics, Template},
+        rpc::rpc,
+    };
+
+    rpc! {
+        Manage in privileged, Refusal {
+            /// The account no longer exists: locks its users and kills their
+            /// processes, homes are purged later.
+            RemoveAccount { request_id: RequestId, account_id: AccountId } -> Vec<UnixUser>, Change, Server;
+            /// The role no longer exists, same for all its users.
+            RemoveRole { request_id: RequestId, role: Role } -> Vec<UnixUser>, Change, Server;
+            /// The account lost one role, same for the user of that role.
+            RemoveAccountRole {
+                request_id: RequestId,
+                account_id: AccountId,
+                role: Role,
+            } -> Vec<UnixUser>, Change, Server;
+            /// Checks a definition and installs it as the file of the role.
+            DefineRole { request_id: RequestId, role: Role, template: Template } -> (), Change, Server;
+            /// The text of the file of a role, if it is a trusted one.
+            ReadRole { request_id: RequestId, role: Role } -> Template, Read, Server;
+            /// What is wrong with a definition: nothing is stored.
+            CheckRole { request_id: RequestId, role: Role, template: Template } -> Diagnostics, Read, Server;
+        }
+    }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub enum Response {
-    /// The shell is running, the PTY master is attached to this message.
-    #[tag(1)]
-    Opened { pid: Pid },
-    /// The shell exited, `status` is its exit code or `128 + signal`.
-    #[tag(2)]
-    Exited { status: i32 },
-    /// Answer to a removal: the Unix users that were locked.
-    #[tag(3)]
-    Removed { users: Vec<UnixUser> },
-    #[tag(4)]
-    Refused(Refusal),
-    /// Answer to [`Request::DefineRole`]: the file is in place.
-    #[tag(5)]
-    Defined,
-    /// Answer to [`Request::ReadRole`].
-    #[tag(6)]
-    RoleText(RoleText),
-    /// Answer to [`Request::CheckRole`].
-    #[tag(7)]
-    Checked(crate::role::Diagnostics),
-}
-
-/// The text of a role's file.
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct RoleText {
-    /// At most 32 KiB, checked before anything is allocated.
-    #[bound(32768)]
-    pub template: Vec<u8>,
-}
-
-/// The id of the shell process, as `ash-priv` sees it.
 #[derive(
     Copy,
     Clone,
@@ -173,6 +156,7 @@ mod tests {
     use broto::Encode as _;
 
     use super::*;
+    use crate::rpc::Rpc as _;
 
     async fn roundtrip<T>(value: T) -> T
     where
@@ -185,6 +169,7 @@ mod tests {
 
     fn open() -> Open {
         Open {
+            request_id: RequestId::from(1u128),
             account_id: AccountId::from(7u128),
             role: "ro".into(),
             session_id: SessionId::from(9u128.to_be_bytes()),
@@ -194,18 +179,25 @@ mod tests {
 
     #[tokio::test]
     async fn requests_survive_the_wire() {
+        let id = RequestId::from(2u128);
         for request in [
             Request::Open(open()),
-            Request::RemoveAccount(AccountId::from(7u128)),
-            Request::RemoveRole("ro".into()),
-            Request::RemoveAccountRole(AccountRole {
+            manage::RemoveAccount {
+                request_id: id,
                 account_id: AccountId::from(7u128),
+            }
+            .request(),
+            manage::RemoveRole {
+                request_id: id,
                 role: "ro".into(),
-            }),
-            Request::DefineRole(DefineRole {
+            }
+            .request(),
+            manage::DefineRole {
+                request_id: id,
                 role: "ro".into(),
-                template: b"role = \"ro\"".to_vec(),
-            }),
+                template: b"role = \"ro\"".to_vec().try_into().unwrap(),
+            }
+            .request(),
         ] {
             assert_eq!(roundtrip(request.clone()).await, request);
         }
@@ -216,11 +208,10 @@ mod tests {
         for response in [
             Response::Opened { pid: Pid::new(5) },
             Response::Exited { status: 137 },
-            Response::Removed {
-                users: vec!["ash-1".into(), "ash-2".into()],
-            },
             Response::Refused(Refusal::UnknownRole),
-            Response::Defined,
+            manage::RemoveRole::respond(Ok(vec!["ash-1".into(), "ash-2".into()])),
+            manage::DefineRole::respond(Ok(())),
+            manage::ReadRole::respond(Err(Refusal::UntrustedRoleFile)),
         ] {
             assert_eq!(roundtrip(response.clone()).await, response);
         }
@@ -229,10 +220,21 @@ mod tests {
     #[tokio::test]
     async fn the_tags_are_the_wire_format() {
         let mut wire = Vec::new();
-        Request::RemoveRole("ro".into())
+        Response::Exited { status: 1 }
             .encode(&mut wire)
             .await
             .unwrap();
-        assert_eq!(wire, [3, 0, 2, b'r', b'o']);
+        assert_eq!(wire[0], 2);
+        let mut wire = Vec::new();
+        Request::Open(open()).encode(&mut wire).await.unwrap();
+        assert_eq!(wire[0], 1);
+    }
+
+    #[test]
+    fn a_call_is_found_again_in_its_answer_and_only_there() {
+        let answer = manage::RemoveRole::respond(Ok(vec![]));
+        assert!(manage::RemoveRole::reply(answer.clone()).is_some());
+        assert!(manage::RemoveAccount::reply(answer).is_none());
+        assert!(manage::RemoveRole::reply(Response::Exited { status: 0 }).is_none());
     }
 }

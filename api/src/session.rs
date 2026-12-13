@@ -1,6 +1,8 @@
 use derive_more::{Constructor, Display, From, FromStr, Into};
 
-use crate::{AccountId, Cert, CorrelationId, Id, PublicKey, Role, Token, Ttl};
+use broto::Bounded;
+
+use crate::{AccountId, Cert, Id, PublicKey, Reason, Role, Token, Ttl, rpc::rpc};
 
 #[derive(
     Copy,
@@ -40,56 +42,22 @@ impl From<[u8; size_of::<SessionId>()]> for SessionId {
     }
 }
 
+/// A certificate that was issued.
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
 pub struct Session {
     pub id: SessionId,
     pub role: Role,
+    /// The certificate, PEM.
     pub cert: Cert,
     pub ttl: Ttl,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct Auth {
-    pub correlation_id: CorrelationId,
-    pub token: Token,
-    pub public_key: PublicKey,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct AuthAck {
-    pub correlation_id: CorrelationId,
-    pub result: Result<Session, crate::Reason>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct Get {
-    pub correlation_id: CorrelationId,
-    pub account_id: AccountId,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct GetAck {
-    pub correlation_id: CorrelationId,
-    pub result: Result<Vec<Session>, crate::Reason>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct Revoke {
-    pub correlation_id: CorrelationId,
-    pub session_id: SessionId,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct RevokeAck {
-    pub correlation_id: CorrelationId,
-    pub result: Result<(), crate::Reason>,
-}
-
-/// The most sessions one [`List`] answers with.
+/// The most sessions one listing answers with.
 pub const PAGE_SIZE: usize = 100;
+/// What a page may hold when it is decoded, with room above [`PAGE_SIZE`].
+const MAX_PAGE: usize = 128;
 
-/// What a list shows of a session: which one, whose, and until when. Never the
-/// certificate.
+/// What a listing shows of a session.
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
 pub struct Entry {
     pub id: SessionId,
@@ -102,66 +70,23 @@ pub struct Entry {
 /// One page of sessions, in the order of their ids.
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
 pub struct Page {
-    /// At most [`PAGE_SIZE`], the bound leaves room for it to grow.
-    #[bound(128)]
-    pub sessions: Vec<Entry>,
+    pub sessions: Bounded<Vec<Entry>, MAX_PAGE>,
     /// Where the next page starts (pass it as [`List::after`]), `None` on the
     /// last page.
     pub next: Option<SessionId>,
 }
 
-/// Lists sessions, of every account unless one is given, one page at a time.
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct List {
-    pub correlation_id: CorrelationId,
-    /// Only the sessions of this account.
-    pub account_id: Option<AccountId>,
-    /// Only the sessions of this role.
-    pub role: Option<Role>,
-    /// `None` for the first page, then the `next` of the last one.
-    pub after: Option<SessionId>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct ListAck {
-    pub correlation_id: CorrelationId,
-    pub result: Result<Page, crate::Reason>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub enum Request {
-    Auth(Auth),
-    Get(Get),
-    Revoke(Revoke),
-    List(List),
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub enum Response {
-    AuthAck(AuthAck),
-    GetAck(GetAck),
-    RevokeAck(RevokeAck),
-    ListAck(ListAck),
-}
-
-impl Request {
-    pub fn correlation_id(&self) -> CorrelationId {
-        match self {
-            Request::Auth(req) => req.correlation_id,
-            Request::Get(req) => req.correlation_id,
-            Request::Revoke(req) => req.correlation_id,
-            Request::List(req) => req.correlation_id,
-        }
-    }
-}
-
-impl Response {
-    pub fn correlation_id(&self) -> CorrelationId {
-        match self {
-            Response::AuthAck(resp) => resp.correlation_id,
-            Response::GetAck(resp) => resp.correlation_id,
-            Response::RevokeAck(resp) => resp.correlation_id,
-            Response::ListAck(resp) => resp.correlation_id,
-        }
+rpc! {
+    Session, Reason {
+        /// Redeems a token for a certificate for the key in `public_key`.
+        Auth { token: Token, public_key: PublicKey } -> Session, Authentication, Anyone;
+        /// The sessions of an account that are still good: `ashd` asks it.
+        Get { account_id: AccountId } -> Vec<Session>, Read, Server;
+        Revoke { session_id: SessionId } -> (), Admin, Admin;
+        List {
+            account_id: Option<AccountId>,
+            role: Option<Role>,
+            after: Option<SessionId>,
+        } -> Page, Read, Admin;
     }
 }

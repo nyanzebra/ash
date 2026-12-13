@@ -10,9 +10,9 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use api::{
-    Role, Ttl, account, admin,
+    Role, RoleList, Ttl, account, admin,
     identity::x509::{self, Subject},
-    provider::{Kind, Provider},
+    provider::{self, Kind, Provider},
     role, session, token,
 };
 use clap::{Args as ClapArgs, Subcommand};
@@ -258,8 +258,12 @@ pub(crate) fn parse_id<T: FromStr>(text: &str) -> Result<T> {
         .map_err(|_| anyhow!("`{text}` is not an id (a decimal number)"))
 }
 
-pub(crate) fn parse_roles(roles: Vec<String>) -> Result<Vec<Role>> {
-    roles.into_iter().map(parse_role).collect()
+pub(crate) fn parse_roles(roles: Vec<String>) -> Result<RoleList> {
+    Ok(roles
+        .into_iter()
+        .map(parse_role)
+        .collect::<Result<Vec<_>>>()?
+        .try_into()?)
 }
 
 /// Reads a role definition. It has to fit what authd accepts, and an empty
@@ -305,23 +309,25 @@ async fn execute(remote: &Remote, command: Command) -> Result<()> {
         Command::AccountAdd { roles, providers } => {
             let account = account::Account {
                 roles: parse_roles(roles)?,
-                providers,
+                providers: providers.try_into()?,
             };
-            println!("account {}", remote.add_account(account).await?);
+            account.validate()?;
+            println!("account {}", remote.call(account::Add { account }).await?);
         }
         Command::AccountRemove { id } => {
-            let revoked = remote.remove_account(parse_id(&id)?).await?;
+            let id = parse_id(&id)?;
+            let revoked = remote.call(account::Remove { id }).await?;
             println!("removed; revoked sessions: {}", sessions_list(&revoked));
         }
         Command::AccountRolesAdd { id, roles } => {
-            remote
-                .add_account_roles(parse_id(&id)?, parse_roles(roles)?)
-                .await?;
+            let (account_id, roles) = (parse_id(&id)?, parse_roles(roles)?);
+            remote.call(account::AddRoles { account_id, roles }).await?;
             println!("roles added");
         }
         Command::AccountRolesRemove { id, roles } => {
+            let (account_id, roles) = (parse_id(&id)?, parse_roles(roles)?);
             let revoked = remote
-                .remove_account_roles(parse_id(&id)?, parse_roles(roles)?)
+                .call(account::RemoveRoles { account_id, roles })
                 .await?;
             println!(
                 "roles removed; revoked sessions: {}",
@@ -329,39 +335,56 @@ async fn execute(remote: &Remote, command: Command) -> Result<()> {
             );
         }
         Command::AccountProvidersAdd { id, providers } => {
+            provider::check(&providers)?;
+            let (account_id, providers) = (parse_id(&id)?, providers.try_into()?);
             remote
-                .add_account_providers(parse_id(&id)?, providers)
+                .call(account::AddProviders {
+                    account_id,
+                    providers,
+                })
                 .await?;
             println!("providers set");
         }
         Command::AccountProvidersRemove { id, kinds } => {
+            let (account_id, kinds) = (parse_id(&id)?, kinds.try_into()?);
             remote
-                .remove_account_providers(parse_id(&id)?, kinds)
+                .call(account::RemoveProviders { account_id, kinds })
                 .await?;
             println!("providers removed");
         }
         Command::RoleAdd { role, file } => {
             let template = file.as_deref().map(read_template).transpose()?;
-            remote
-                .add_role(parse_role(role)?, template.unwrap_or_default())
-                .await?;
+            let template = template.unwrap_or_default().try_into()?;
+            let role = parse_role(role)?;
+            remote.call(role::Add { role, template }).await?;
             println!("role added");
         }
         Command::RoleRemove { role } => {
-            let revoked = remote.remove_role(parse_role(role)?).await?;
+            let revoked = remote
+                .call(role::Remove {
+                    role: parse_role(role)?,
+                })
+                .await?;
             println!(
                 "role removed; revoked sessions: {}",
                 sessions_list(&revoked)
             );
         }
         Command::RoleShow { role } => {
-            let text = remote.role_text(parse_role(role)?).await?;
+            let text = remote
+                .call(role::Get {
+                    role: parse_role(role)?,
+                })
+                .await?;
             std::io::stdout().write_all(&text)?;
         }
         Command::RoleCheck { role, file } => {
             let template = read_template(&file)?;
             let found = remote
-                .check_role(parse_role(role)?, template.clone())
+                .call(role::Validate {
+                    role: parse_role(role)?,
+                    template: template.clone().try_into()?,
+                })
                 .await?;
             let text = String::from_utf8_lossy(&template);
             let name = file.display().to_string();
@@ -378,13 +401,13 @@ async fn execute(remote: &Remote, command: Command) -> Result<()> {
             ashd: _,
         } => {
             remote
-                .deliver_token(
-                    parse_id(&account)?,
-                    parse_role(role)?,
-                    Ttl::from(ttl),
+                .call(token::Deliver {
+                    account_id: parse_id(&account)?,
+                    role: parse_role(role)?,
+                    ttl: Ttl::from(ttl),
                     additional_device,
                     kind,
-                )
+                })
                 .await?;
             // On stdout like the invite would be, the secret is not in it.
             println!(
@@ -401,12 +424,12 @@ async fn execute(remote: &Remote, command: Command) -> Result<()> {
             ashd,
         } => {
             let token = remote
-                .token(
-                    parse_id(&account)?,
-                    parse_role(role)?,
-                    Ttl::from(ttl),
+                .call(token::Generate {
+                    account_id: parse_id(&account)?,
+                    role: parse_role(role)?,
+                    ttl: Ttl::from(ttl),
                     additional_device,
-                )
+                })
                 .await?;
             print_invite(&remote.profile, &remote.info, ashd, token)?;
         }
@@ -416,7 +439,7 @@ async fn execute(remote: &Remote, command: Command) -> Result<()> {
             ashd: _,
         } => {
             let kind = provider.kind();
-            remote.deliver_invite(handle, provider).await?;
+            remote.call(admin::Deliver { handle, provider }).await?;
             // On stdout like the invite would be, the secret is not in it.
             println!(
                 "invite sent through {kind}, it works once and for {} minutes",
@@ -428,7 +451,7 @@ async fn execute(remote: &Remote, command: Command) -> Result<()> {
             ashd,
             deliver: None,
         } => {
-            let token = remote.invite(handle).await?;
+            let token = remote.call(admin::Invite { handle }).await?;
             print_invite(&remote.profile, &remote.info, ashd, token)?;
         }
         Command::Tokens => {
@@ -452,18 +475,18 @@ async fn execute(remote: &Remote, command: Command) -> Result<()> {
         }
         Command::TokenRevoke { id } => {
             let id = id.parse::<token::TokenId>()?;
-            remote.revoke_token(id).await?;
+            remote.call(token::Revoke { id }).await?;
             println!("token {id} revoked");
         }
         Command::Roles => {
-            for role in remote.roles().await? {
+            for role in remote.call(role::List {}).await?.iter() {
                 println!("{role}");
             }
         }
         Command::Accounts => print!("{}", accounts_table(&remote.accounts().await?)),
-        Command::Admins => print!("{}", admins_table(&remote.admins().await?)),
+        Command::Admins => print!("{}", admins_table(&remote.call(admin::List {}).await?)),
         Command::AdminRevoke { id } => {
-            remote.revoke_admin(parse_id(&id)?).await?;
+            remote.call(admin::Revoke { id: parse_id(&id)? }).await?;
             println!("admin revoked");
         }
         Command::Sessions { account, role } => {
@@ -481,7 +504,11 @@ async fn execute(remote: &Remote, command: Command) -> Result<()> {
             }
         }
         Command::SessionRevoke { id } => {
-            remote.revoke_session(parse_id(&id)?).await?;
+            remote
+                .call(session::Revoke {
+                    session_id: parse_id(&id)?,
+                })
+                .await?;
             println!("session revoked");
         }
     }
@@ -698,13 +725,15 @@ mod tests {
         let accounts = [
             account::Summary {
                 id: AccountId::from(7u128),
-                roles: vec![Role::from("ro"), Role::from("dev")],
-                providers: vec![Kind::Email, Kind::Slack],
+                roles: vec![Role::from("ro"), Role::from("dev")]
+                    .try_into()
+                    .unwrap(),
+                providers: vec![Kind::Email, Kind::Slack].try_into().unwrap(),
             },
             account::Summary {
                 id: AccountId::from(8u128),
-                roles: vec![],
-                providers: vec![],
+                roles: Default::default(),
+                providers: Default::default(),
             },
         ];
         let table = accounts_table(&accounts);

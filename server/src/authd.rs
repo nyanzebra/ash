@@ -2,7 +2,7 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use api::{AccountId, CorrelationId, Request, Response, session, session::SessionId};
+use api::{AccountId, rpc::Rpc as _, session, session::SessionId};
 use broto::{Decode as _, Encode as _};
 use futures_util::io::AsyncReadExt as _;
 use tokio::{net::UnixStream, time::timeout};
@@ -49,17 +49,15 @@ async fn sessions(
 ) -> anyhow::Result<Vec<session::Session>> {
     let stream = UnixStream::connect(socket).await?;
     let (mut reader, mut writer) = stream.compat().split();
-    let request = Request::Session(session::Request::Get(session::Get {
-        correlation_id: CorrelationId::generate(),
-        account_id,
-    }));
+    let request = session::Get { account_id }.request();
     api::wire::Request::from(request)
         .encode(&mut writer)
         .await?;
-    match Response::from(api::wire::Response::decode(&mut reader).await?) {
-        Response::Session(session::Response::GetAck(session::GetAck { result, .. })) => {
+    let (_, response) = api::wire::Response::decode(&mut reader).await?.into_parts();
+    match session::Get::reply(response) {
+        Some(result) => {
             result.map_err(|reason| anyhow::anyhow!("authd refused: {}", reason.as_ref() as &str))
         }
-        other => anyhow::bail!("unexpected answer from authd: {other:?}"),
+        None => anyhow::bail!("unexpected answer from authd"),
     }
 }

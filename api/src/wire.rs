@@ -1,5 +1,8 @@
-//! What goes over the wire between the CLI, `authd` and `ashd`: a request or a
-//! response, tagged with the version of the protocol it speaks.
+//! What goes over the wire between the CLI, `authd` and `ashd`: a request, or a
+//! response with the id of the request it answers, tagged with the version of
+//! the protocol it speaks.
+
+use crate::RequestId;
 
 #[derive(Clone, Debug, Eq, PartialEq, derive_more::From, broto::Encode, broto::Decode)]
 pub enum Request {
@@ -14,15 +17,29 @@ impl From<Request> for crate::Request {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, derive_more::From, broto::Encode, broto::Decode)]
+#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
 pub enum Response {
-    V1(crate::Response),
+    V1 {
+        /// Made up by the server for this request, see [`RequestId`].
+        request_id: RequestId,
+        response: crate::Response,
+    },
 }
 
-impl From<Response> for crate::Response {
-    fn from(response: Response) -> Self {
-        match response {
-            Response::V1(response) => response,
+impl Response {
+    pub fn new(request_id: RequestId, response: crate::Response) -> Self {
+        Response::V1 {
+            request_id,
+            response,
+        }
+    }
+
+    pub fn into_parts(self) -> (RequestId, crate::Response) {
+        match self {
+            Response::V1 {
+                request_id,
+                response,
+            } => (request_id, response),
         }
     }
 }

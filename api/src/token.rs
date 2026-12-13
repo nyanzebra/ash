@@ -1,9 +1,13 @@
 use std::str::FromStr;
 
-use super::{AccountId, CorrelationId, Role, Token, Ttl, provider::Kind};
+use broto::Bounded;
+
+use super::{AccountId, Reason, Role, Token, Ttl, provider::Kind, rpc::rpc};
 
 /// The most tokens one [`List`] answers with.
 pub const PAGE_SIZE: usize = 100;
+/// What a page may hold when it is decoded, with room above [`PAGE_SIZE`].
+const MAX_PAGE: usize = 128;
 
 /// Names a token without being it: the first 8 bytes of the SHA-256 that
 /// `authd` keeps of the token, as 16 hex digits. Enough to tell tokens apart
@@ -61,116 +65,37 @@ pub struct Entry {
     pub additional_device: bool,
 }
 
-/// One page of the tokens that have not been redeemed or expired, in the
-/// order of their ids.
+/// One page of the tokens that have not been redeemed or expired, in the order
+/// of their ids.
 #[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
 pub struct Page {
-    /// At most [`PAGE_SIZE`], the bound leaves room for it to grow.
-    #[bound(128)]
-    pub tokens: Vec<Entry>,
+    pub tokens: Bounded<Vec<Entry>, MAX_PAGE>,
     /// Where the next page starts (pass it as [`List::after`]), `None` on the
     /// last page.
     pub next: Option<TokenId>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct List {
-    pub correlation_id: CorrelationId,
-    /// `None` for the first page, then the `next` of the last one.
-    pub after: Option<TokenId>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct ListAck {
-    pub correlation_id: CorrelationId,
-    pub result: Result<Page, crate::Reason>,
-}
-
-/// Cancels an unredeemed token, for an invite that went to the wrong place.
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct Revoke {
-    pub correlation_id: CorrelationId,
-    pub id: TokenId,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct RevokeAck {
-    pub correlation_id: CorrelationId,
-    /// An error if there is no such token (it may have been used, or expired).
-    pub result: Result<(), crate::Reason>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct Generate {
-    pub correlation_id: CorrelationId,
-    pub account_id: AccountId,
-    pub role: Role,
-    pub ttl: Ttl,
-    pub additional_device: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct GenerateAck {
-    pub correlation_id: CorrelationId,
-    pub result: Result<Token, crate::Reason>,
-}
-
-/// Makes a token like [`Generate`] and sends it, as an invite, to the person
-/// through one of the account's providers. The admin never sees the token: the
-/// ack says only whether it was delivered. If it could not be, the token is
-/// revoked, nothing is left over.
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct Deliver {
-    pub correlation_id: CorrelationId,
-    pub account_id: AccountId,
-    pub role: Role,
-    pub ttl: Ttl,
-    pub additional_device: bool,
-    /// Which of the account's providers to use.
-    pub kind: Kind,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct DeliverAck {
-    pub correlation_id: CorrelationId,
-    pub result: Result<(), crate::Reason>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub enum Request {
-    Generate(Generate),
-    Deliver(Deliver),
-    List(List),
-    Revoke(Revoke),
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub enum Response {
-    GenerateAck(GenerateAck),
-    DeliverAck(DeliverAck),
-    ListAck(ListAck),
-    RevokeAck(RevokeAck),
-}
-
-impl Request {
-    pub fn correlation_id(&self) -> CorrelationId {
-        match self {
-            Request::Generate(req) => req.correlation_id,
-            Request::Deliver(req) => req.correlation_id,
-            Request::List(req) => req.correlation_id,
-            Request::Revoke(req) => req.correlation_id,
-        }
-    }
-}
-
-impl Response {
-    pub fn correlation_id(&self) -> CorrelationId {
-        match self {
-            Response::GenerateAck(resp) => resp.correlation_id,
-            Response::DeliverAck(resp) => resp.correlation_id,
-            Response::ListAck(resp) => resp.correlation_id,
-            Response::RevokeAck(resp) => resp.correlation_id,
-        }
+rpc! {
+    Token, Reason {
+        /// A token for an account to enrol a certificate for a role.
+        Generate {
+            account_id: AccountId,
+            role: Role,
+            ttl: Ttl,
+            additional_device: bool,
+        } -> Token, Admin, Admin;
+        /// The same, sent by the server through a provider of the account: the
+        /// administrator never sees the token.
+        Deliver {
+            account_id: AccountId,
+            role: Role,
+            ttl: Ttl,
+            additional_device: bool,
+            kind: Kind,
+        } -> (), Admin, Admin;
+        List { after: Option<TokenId> } -> Page, Read, Admin;
+        /// Cancels an unredeemed token by its id.
+        Revoke { id: TokenId } -> (), Admin, Admin;
     }
 }
 

@@ -5,9 +5,10 @@
 use std::{path::PathBuf, time::Duration};
 
 use api::{
-    CorrelationId, Secret,
+    RequestId, Secret,
     notify::{Deliver, Refusal, Request, Response},
     provider::Provider,
+    rpc::Rpc,
 };
 
 /// `ash-notify` gives a provider 10 seconds, this leaves room for it.
@@ -51,25 +52,25 @@ impl Notify {
     /// a second try could put the token in front of its reader twice.
     pub(crate) async fn deliver(
         &self,
+        request_id: RequestId,
         provider: Provider,
         invite: Secret,
         expires_at: u64,
         fingerprint: String,
     ) -> Result<(), NotifyError> {
-        let correlation_id = CorrelationId::generate();
-        let request = Request::Deliver(Deliver {
-            correlation_id,
+        let call = Deliver {
+            request_id,
             provider,
             invite,
             expires_at,
             fingerprint,
-        });
+        };
         let exchange = async {
             let mut channel = Calls::connect(&self.socket)
                 .await
                 .map_err(|_| NotifyError::Unreachable)?;
             channel
-                .send(&request, None)
+                .send(&call.request(), None)
                 .await
                 .map_err(|_| NotifyError::Unreachable)?;
             channel.recv().await.map_err(|_| NotifyError::Unexpected)
@@ -77,13 +78,9 @@ impl Notify {
         let (response, _) = tokio::time::timeout(self.timeout, exchange)
             .await
             .map_err(|_| NotifyError::Timeout)??;
-        match response {
-            Response::Delivered { correlation_id: id } if id == correlation_id => Ok(()),
-            Response::Refused {
-                correlation_id: id,
-                refusal,
-            } if id == correlation_id => Err(NotifyError::Refused(refusal)),
-            _ => Err(NotifyError::Unexpected),
+        match Deliver::reply(response) {
+            Some(answer) => answer.map_err(NotifyError::Refused),
+            None => Err(NotifyError::Unexpected),
         }
     }
 }
@@ -98,7 +95,7 @@ mod tests {
     use super::*;
 
     /// A fake `ash-notify` that answers once, with what `answer` makes of the
-    /// request (so it can echo the correlation id), and returns the request.
+    /// request, and returns the request.
     fn serve(
         dir: &Path,
         answer: impl FnOnce(&Request) -> Option<Response> + Send + 'static,
@@ -126,6 +123,7 @@ mod tests {
     async fn deliver(notify: &Notify) -> Result<(), NotifyError> {
         notify
             .deliver(
+                RequestId::from(9u128),
                 provider(),
                 Secret::from("ash-invite:v1:canary"),
                 1_700_000_600,
@@ -140,16 +138,13 @@ mod tests {
         #[tokio::test]
         async fn delivered() {
             let dir = tempfile::tempdir().unwrap();
-            let (socket, task) = serve(dir.path(), |request| {
-                Some(Response::Delivered {
-                    correlation_id: request.correlation_id(),
-                })
-            });
+            let (socket, task) = serve(dir.path(), |_| Some(Response::Deliver(Ok(()))));
             deliver(&Notify::new(socket)).await.unwrap();
 
             let Request::Deliver(sent) = task.await.unwrap() else {
                 panic!("a delivery was asked for");
             };
+            assert_eq!(sent.request_id, RequestId::from(9u128));
             assert_eq!(sent.provider, provider());
             assert_eq!(sent.invite.expose(), "ash-invite:v1:canary");
             assert_eq!(
@@ -161,11 +156,8 @@ mod tests {
         #[tokio::test]
         async fn refused_with_a_reason_that_is_safe_to_show() {
             let dir = tempfile::tempdir().unwrap();
-            let (socket, _task) = serve(dir.path(), |request| {
-                Some(Response::Refused {
-                    correlation_id: request.correlation_id(),
-                    refusal: Refusal::NotEnabled,
-                })
+            let (socket, _task) = serve(dir.path(), |_| {
+                Some(Response::Deliver(Err(Refusal::NotEnabled)))
             });
             let err = deliver(&Notify::new(socket)).await.unwrap_err();
             assert!(
@@ -184,25 +176,10 @@ mod tests {
         use super::*;
 
         #[tokio::test]
-        async fn an_answer_to_another_request() {
-            let dir = tempfile::tempdir().unwrap();
-            let (socket, _task) = serve(dir.path(), |_| {
-                Some(Response::Delivered {
-                    correlation_id: CorrelationId::from(1),
-                })
-            });
-            let err = deliver(&Notify::new(socket)).await.unwrap_err();
-            assert!(matches!(err, NotifyError::Unexpected), "{err}");
-        }
-
-        #[tokio::test]
         async fn the_wrong_kind_of_answer() {
             let dir = tempfile::tempdir().unwrap();
-            let (socket, _task) = serve(dir.path(), |request| {
-                Some(Response::Enabled {
-                    correlation_id: request.correlation_id(),
-                    kinds: vec![],
-                })
+            let (socket, _task) = serve(dir.path(), |_| {
+                Some(Response::Enabled(Ok(Default::default())))
             });
             let err = deliver(&Notify::new(socket)).await.unwrap_err();
             assert!(matches!(err, NotifyError::Unexpected), "{err}");

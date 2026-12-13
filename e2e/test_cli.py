@@ -434,6 +434,29 @@ class CliTests(unittest.TestCase):
         r = admin("invite", "--handle", "Not A Handle", "--deliver", f"ntfy={topic}", check=False)
         self.assertNotEqual(r.returncode, 0)
 
+    def test_21b_a_refusal_names_its_request_and_the_audit_log_has_it(self):
+        out = self.s.admin.admin("account-remove", "--id", "1", check=False)
+        self.assertNotEqual(out.returncode, 0)
+        m = re.search(r"\(request (\d+)\)", out.stderr)
+        self.assertTrue(m, out.stderr)
+        request = m.group(1)
+
+        # what was asked, and what came of it: both on the record, under the
+        # id the administrator was given
+        records = [
+            r
+            for r in harness.audit_events(self.s.authd_audit)
+            if r.get("correlation_id") == request
+        ]
+        self.assertEqual({r["method"] for r in records}, {"Account.Remove"})
+        self.assertEqual(
+            [r["result"] for r in records if r["event_type"] == "configuration_change"],
+            ["not_applicable", "failure"],
+        )
+        # two requests are two ids
+        again = self.s.admin.admin("account-remove", "--id", "1", check=False)
+        self.assertNotIn(request, re.findall(r"\(request (\d+)\)", again.stderr))
+
     def test_22_the_audit_logs_verify_and_detects_tampering(self):
         log = self.s.authd_audit
         self.assertTrue(log.exists(), log)

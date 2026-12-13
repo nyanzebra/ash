@@ -10,7 +10,7 @@ use redb::{
     TableDefinition, WriteTransaction,
 };
 
-use crate::Error;
+use crate::{Error, error::bounded};
 
 // What is stored, by the id of the account (a number: its order is the order
 // of the listing) or by the name of a role.
@@ -77,7 +77,7 @@ impl Accounts {
             tx.open_table(ACCOUNTS)?.insert(raw(id), ())?;
             Self::put_roles(tx, id, &roles)?;
             let mut table = tx.open_multimap_table(PROVIDERS)?;
-            for provider in &providers {
+            for provider in providers.iter() {
                 table.insert(raw(id), (provider.kind().name(), provider.value()))?;
             }
             Ok(())
@@ -106,8 +106,8 @@ impl Accounts {
             tx.open_multimap_table(PROVIDERS)?,
         );
         Ok(Account {
-            roles: roles_of(&roles, id)?,
-            providers: providers_of(&providers, id)?,
+            roles: bounded(roles_of(&roles, id)?)?,
+            providers: bounded(providers_of(&providers, id)?)?,
         })
     }
 
@@ -141,8 +141,8 @@ impl Accounts {
             kinds.sort();
             found.push(Summary {
                 id,
-                roles: roles_of(&roles, id)?,
-                providers: kinds,
+                roles: bounded(roles_of(&roles, id)?)?,
+                providers: bounded(kinds)?,
             });
         }
         Ok((found, None))
@@ -300,10 +300,7 @@ mod tests {
     }
 
     fn account(roles: &[&str]) -> Account {
-        Account {
-            roles: roles.iter().map(|r| Role::from(*r)).collect(),
-            providers: vec![],
-        }
+        Account::new(roles.iter().map(|r| Role::from(*r)).collect(), vec![]).unwrap()
     }
 
     fn provider(kind: Kind, value: &str) -> Provider {
@@ -405,7 +402,9 @@ mod tests {
                     providers: vec![
                         provider(Kind::Ntfy, "list-canary-topic"),
                         provider(Kind::Email, "list-canary@example.com"),
-                    ],
+                    ]
+                    .try_into()
+                    .unwrap(),
                     ..account(&["ro", "rw"])
                 })
                 .unwrap();
@@ -420,7 +419,7 @@ mod tests {
                     .collect::<BTreeSet<_>>(),
                 set(&["ro", "rw"])
             );
-            assert_eq!(page[0].providers, [Kind::Email, Kind::Ntfy]);
+            assert_eq!(*page[0].providers, [Kind::Email, Kind::Ntfy]);
             assert!(!format!("{page:?}").contains("canary"));
         }
 
@@ -484,12 +483,14 @@ mod tests {
                     providers: vec![
                         provider(Kind::Discord, "80351110224678912"),
                         provider(Kind::Email, "bob@example.com"),
-                    ],
+                    ]
+                    .try_into()
+                    .unwrap(),
                     ..account(&["ro"])
                 })
                 .unwrap();
             assert_eq!(
-                accounts.get(id).unwrap().providers,
+                *accounts.get(id).unwrap().providers,
                 [
                     provider(Kind::Email, "bob@example.com"),
                     provider(Kind::Discord, "80351110224678912"),
@@ -514,7 +515,7 @@ mod tests {
                 .add_providers(id, &[provider(Kind::Email, "new@example.com")])
                 .unwrap();
             assert_eq!(
-                accounts.get(id).unwrap().providers,
+                *accounts.get(id).unwrap().providers,
                 [
                     provider(Kind::Email, "new@example.com"),
                     provider(Kind::Ntfy, "topic-1"),
@@ -540,7 +541,7 @@ mod tests {
                 .remove_providers(id, &[Kind::Email, Kind::Discord])
                 .unwrap();
             assert_eq!(
-                accounts.get(id).unwrap().providers,
+                *accounts.get(id).unwrap().providers,
                 [provider(Kind::Slack, "U012ABCDEF")]
             );
         }
@@ -569,7 +570,9 @@ mod tests {
             let (_dir, mut accounts) = accounts();
             let id = accounts
                 .add(Account {
-                    providers: vec![provider(Kind::Email, "bob@example.com")],
+                    providers: vec![provider(Kind::Email, "bob@example.com")]
+                        .try_into()
+                        .unwrap(),
                     ..account(&["one", "two"])
                 })
                 .unwrap();

@@ -12,6 +12,8 @@ use tokio::net::TcpStream;
 use tokio_rustls::{TlsConnector, client::TlsStream};
 use tokio_util::compat::{Compat, TokioAsyncReadCompatExt as _};
 
+use api::{RequestId, rpc::Rpc};
+
 use crate::tls;
 
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -30,8 +32,9 @@ impl Connection {
         Ok(Self { reader, writer })
     }
 
-    /// Sends `request` and waits for the response.
-    pub async fn call(&mut self, request: api::Request) -> Result<api::Response> {
+    /// Sends `request` and waits for the response, with the id authd made up
+    /// for the request.
+    pub async fn send(&mut self, request: api::Request) -> Result<(RequestId, api::Response)> {
         api::wire::Request::from(request)
             .encode(&mut self.writer)
             .await
@@ -44,13 +47,28 @@ impl Connection {
         .await
         .map_err(|_| anyhow!("authd did not answer in time"))?
         .map_err(|e| anyhow!("cannot read the response: {e:?}"))?;
-        Ok(api::Response::from(response))
+        Ok(response.into_parts())
+    }
+
+    /// Makes one call. A refusal is an error that carries the request id.
+    pub async fn call<T>(&mut self, call: T) -> Result<T::Reply>
+    where
+        T: Rpc<Request = api::Request, Response = api::Response, Error = api::Reason>,
+    {
+        let (request_id, response) = self.send(call.request()).await?;
+        match T::reply(response).ok_or_else(unexpected)? {
+            Ok(reply) => Ok(reply),
+            Err(reason) => Err(refused(reason, request_id)),
+        }
     }
 }
 
-/// Turns an authd refusal into an error.
-pub fn accepted<T>(result: std::result::Result<T, api::Reason>) -> Result<T> {
-    result.map_err(|reason| anyhow!("authd refused the request: {}", String::from(reason)))
+/// An authd refusal as an error.
+pub fn refused(reason: api::Reason, request_id: RequestId) -> anyhow::Error {
+    anyhow!(
+        "authd refused the request: {} (request {request_id})",
+        String::from(reason)
+    )
 }
 
 /// The response was not the kind that goes with the request. The content is

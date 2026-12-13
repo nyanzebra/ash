@@ -13,8 +13,10 @@
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
 use api::{
-    notify::{Deliver, Refusal, Request, Response},
+    RequestId,
+    notify::{Deliver, Enabled, Refusal, Request, Response},
     provider::{Kind, Provider},
+    rpc::Rpc as _,
 };
 use aws_lc_rs::digest::{SHA256, digest};
 use log::{error, warn};
@@ -123,8 +125,13 @@ impl Couriers {
         Ok(Self::new(couriers))
     }
 
-    fn kinds(&self) -> Vec<Kind> {
-        self.couriers.keys().copied().collect()
+    fn kinds(&self) -> api::notify::Kinds {
+        self.couriers
+            .keys()
+            .copied()
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("there are fewer kinds of provider than the bound")
     }
 
     fn get(&self, kind: Kind) -> Option<Arc<dyn Courier>> {
@@ -189,26 +196,20 @@ impl Server {
     /// Answers one request.
     pub async fn handle(&self, request: Request) -> Response {
         match request {
-            Request::Enabled { correlation_id } => Response::Enabled {
-                correlation_id,
-                kinds: self.couriers.kinds(),
-            },
-            Request::Deliver(deliver) => self.deliver(deliver).await,
+            Request::Enabled(_) => Enabled::respond(Ok(self.couriers.kinds())),
+            Request::Deliver(deliver) => Deliver::respond(self.deliver(deliver).await),
         }
     }
 
-    async fn deliver(&self, deliver: Deliver) -> Response {
+    async fn deliver(&self, deliver: Deliver) -> std::result::Result<(), Refusal> {
         let Deliver {
-            correlation_id,
+            request_id,
             provider,
             invite,
             expires_at,
             fingerprint,
         } = deliver;
-        let refuse = |refusal| Response::Refused {
-            correlation_id,
-            refusal,
-        };
+        let refuse = Err;
 
         // Whatever the peer is, what it sent is checked again.
         if provider.validate().is_err() {
@@ -221,7 +222,7 @@ impl Server {
 
         let recipient = recipient_hash(provider.value());
         // On record before anything is sent, and nothing is sent if it cannot be.
-        if audit(kind, &recipient, AttemptResult::Attempt).is_err() {
+        if audit(request_id, kind, &recipient, AttemptResult::Attempt).is_err() {
             return refuse(Refusal::Failed);
         }
 
@@ -242,12 +243,9 @@ impl Server {
             AttemptResult::Failed
         };
         // The record of the outcome is best effort: the message is out.
-        let _ = audit(kind, &recipient, result);
+        let _ = audit(request_id, kind, &recipient, result);
 
-        match sent {
-            Ok(()) => Response::Delivered { correlation_id },
-            Err(refusal) => refuse(refusal),
-        }
+        sent
     }
 }
 
@@ -272,12 +270,19 @@ enum AttemptResult {
     Failed,
 }
 
-fn audit(kind: Kind, recipient: &str, result: AttemptResult) -> audit_log::Result<()> {
+fn audit(
+    request_id: RequestId,
+    kind: Kind,
+    recipient: &str,
+    result: AttemptResult,
+) -> audit_log::Result<()> {
     let kind = kind.name();
+    let correlation_id = request_id.to_string();
     match result {
         AttemptResult::Attempt => audit_log::audit!(
             MethodInvocation,
             NotApplicable,
+            correlation_id = correlation_id.as_str(),
             principal = "authd",
             method = "notify.send";
             kind = kind,
@@ -286,6 +291,7 @@ fn audit(kind: Kind, recipient: &str, result: AttemptResult) -> audit_log::Resul
         AttemptResult::Delivered => audit_log::audit!(
             MethodInvocation,
             Success,
+            correlation_id = correlation_id.as_str(),
             principal = "authd",
             method = "notify.send";
             kind = kind,
@@ -294,6 +300,7 @@ fn audit(kind: Kind, recipient: &str, result: AttemptResult) -> audit_log::Resul
         AttemptResult::Failed => audit_log::audit!(
             MethodInvocation,
             Failure,
+            correlation_id = correlation_id.as_str(),
             principal = "authd",
             method = "notify.send";
             kind = kind,
@@ -306,7 +313,7 @@ fn audit(kind: Kind, recipient: &str, result: AttemptResult) -> audit_log::Resul
 mod tests {
     use std::sync::Mutex;
 
-    use api::{CorrelationId, Secret};
+    use api::Secret;
 
     use super::*;
 
@@ -352,7 +359,7 @@ mod tests {
 
     fn deliver(provider: Provider, invite: &str) -> Request {
         Request::Deliver(Deliver {
-            correlation_id: CorrelationId::from(7),
+            request_id: RequestId::from(7u128),
             provider,
             invite: Secret::from(invite),
             expires_at: 1_700_000_000,
@@ -374,12 +381,7 @@ mod tests {
             let server = server(vec![fake.clone(), other.clone()]);
 
             let response = server.handle(deliver(ntfy("topic-1"), "invite-1")).await;
-            assert_eq!(
-                response,
-                Response::Delivered {
-                    correlation_id: CorrelationId::from(7)
-                }
-            );
+            assert_eq!(response, Response::Deliver(Ok(())));
             assert_eq!(
                 *fake.sent.lock().unwrap(),
                 [("topic-1".to_owned(), "invite-1".to_owned())]
@@ -392,13 +394,7 @@ mod tests {
             for refusal in [Refusal::TooLong, Refusal::Failed] {
                 let server = server(vec![Fake::new(Kind::Ntfy, Err(refusal))]);
                 let response = server.handle(deliver(ntfy("topic-1"), "invite-1")).await;
-                assert_eq!(
-                    response,
-                    Response::Refused {
-                        correlation_id: CorrelationId::from(7),
-                        refusal
-                    }
-                );
+                assert_eq!(response, Response::Deliver(Err(refusal)));
             }
         }
     }
@@ -411,13 +407,7 @@ mod tests {
             let fake = Fake::new(Kind::Email, Ok(()));
             let server = server(vec![fake.clone()]);
             let response = server.handle(deliver(ntfy("topic-1"), "invite-1")).await;
-            assert_eq!(
-                response,
-                Response::Refused {
-                    correlation_id: CorrelationId::from(7),
-                    refusal: Refusal::NotEnabled
-                }
-            );
+            assert_eq!(response, Response::Deliver(Err(Refusal::NotEnabled)));
             assert!(fake.sent.lock().unwrap().is_empty());
         }
 
@@ -429,13 +419,7 @@ mod tests {
                 topic: "../admin".into(),
             };
             let response = server.handle(deliver(sneaky, "invite-1")).await;
-            assert_eq!(
-                response,
-                Response::Refused {
-                    correlation_id: CorrelationId::from(7),
-                    refusal: Refusal::InvalidProvider
-                }
-            );
+            assert_eq!(response, Response::Deliver(Err(Refusal::InvalidProvider)));
             assert!(fake.sent.lock().unwrap().is_empty());
         }
 
@@ -458,16 +442,13 @@ mod tests {
                 Fake::new(Kind::Email, Ok(())),
             ]);
             let response = server
-                .handle(Request::Enabled {
-                    correlation_id: CorrelationId::from(3),
-                })
+                .handle(Request::Enabled(Enabled {
+                    request_id: RequestId::from(3u128),
+                }))
                 .await;
             assert_eq!(
                 response,
-                Response::Enabled {
-                    correlation_id: CorrelationId::from(3),
-                    kinds: vec![Kind::Email, Kind::Ntfy],
-                }
+                Response::Enabled(Ok(vec![Kind::Email, Kind::Ntfy].try_into().unwrap()))
             );
         }
 
@@ -475,11 +456,11 @@ mod tests {
         async fn nothing_when_nothing_is_configured() {
             let server = server(vec![]);
             let response = server
-                .handle(Request::Enabled {
-                    correlation_id: CorrelationId::from(3),
-                })
+                .handle(Request::Enabled(Enabled {
+                    request_id: RequestId::from(3u128),
+                }))
                 .await;
-            assert!(matches!(response, Response::Enabled { kinds, .. } if kinds.is_empty()));
+            assert!(matches!(response, Response::Enabled(Ok(kinds)) if kinds.is_empty()));
         }
     }
 
@@ -507,6 +488,23 @@ mod tests {
                 !log.contains("audit-canary"),
                 "the invite or the address reached the audit log"
             );
+        }
+
+        #[tokio::test]
+        async fn the_request_id_is_on_every_record_of_the_delivery() {
+            let server = server(vec![Fake::new(Kind::Ntfy, Ok(()))]);
+            server
+                .handle(deliver(ntfy("rid-topic-4e2f"), "invite"))
+                .await;
+            let hash = recipient_hash("rid-topic-4e2f");
+            let id = format!(r#""correlation_id":"{}""#, RequestId::from(7u128));
+            let log = audit_log::read_for_tests();
+            let lines = log
+                .lines()
+                .filter(|l| l.contains(&hash))
+                .collect::<Vec<_>>();
+            assert_eq!(lines.len(), 2, "{lines:?}");
+            assert!(lines.iter().all(|l| l.contains(&id)), "{lines:?}");
         }
 
         #[tokio::test]

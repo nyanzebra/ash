@@ -42,7 +42,7 @@ aws-lc-rs = "1.17"
 aya = "0.14"
 aya-ebpf = "0.2"
 aya-log-ebpf = "0.2"
-broto = { git = "https://github.com/nyanzebra/broto.git", rev = "58d1a20fbc8110cab9080d4049b528d9fe59996d", default-features = false, features = ["async"] }
+broto = { git = "https://github.com/nyanzebra/broto.git", rev = "08fd42a30cb71652516fc313fa6b31cb27228b8c", default-features = false, features = ["async"] }
 cgroups = {
   git = "https://github.com/nyanzebra/cgroups.git",
   rev = "3367cfca8c8b52df1f022e4ec283c141f3b4fad8",

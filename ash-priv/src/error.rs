@@ -96,6 +96,9 @@ pub enum Error {
     #[error("refusing to kill root's processes")]
     KillRoot,
 
+    #[error("the role file is too large to be sent")]
+    RoleTooLarge,
+
     #[error("processes of uid {0} survived")]
     Survivors(u32),
 
@@ -134,6 +137,7 @@ impl Error {
             | Error::RoleMismatch { .. }
             | Error::RoleKey { .. }
             | Error::RoleNotUtf8
+            | Error::RoleTooLarge
             | Error::Sandbox(_)
             | Error::ShellNotAbsolute
             | Error::NetworkPolicy(_)

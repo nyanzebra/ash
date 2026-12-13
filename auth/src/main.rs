@@ -16,6 +16,7 @@ mod accounts;
 mod admins;
 mod bootstrap;
 mod ca;
+mod calls;
 
 mod error;
 use error::{Error, Result};

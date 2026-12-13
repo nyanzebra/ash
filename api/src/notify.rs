@@ -10,55 +10,27 @@
 //! The invite is a bearer secret ([`Secret`]), and so is the address it goes
 //! to: neither is ever part of an error.
 
-use crate::{
-    CorrelationId, Secret,
-    provider::{Kind, Provider},
-};
+use crate::{RequestId, Secret, provider::Provider, rpc::rpc};
 
-/// The tags are the wire format: do not move them.
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub enum Request {
-    /// Send an invite to a person through one of their providers.
-    #[tag(1)]
-    Deliver(Deliver),
-    /// Which kinds of provider are configured.
-    #[tag(2)]
-    Enabled { correlation_id: CorrelationId },
+/// At most one provider of each kind is enabled.
+pub type Kinds = broto::Bounded<Vec<crate::provider::Kind>, 16>;
+
+rpc! {
+    only Notify, Refusal {
+        /// Sends an invite to the person a provider reaches. The invite and the
+        /// address are secrets: neither is ever part of an error.
+        Deliver {
+            request_id: RequestId,
+            provider: Provider,
+            invite: Secret,
+            expires_at: u64,
+            fingerprint: String,
+        } -> (), Admin, Server;
+        /// Which kinds of provider are set up.
+        Enabled { request_id: RequestId } -> Kinds, Read, Server;
+    }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub struct Deliver {
-    pub correlation_id: CorrelationId,
-    /// Where it goes, as `authd` has it on the account.
-    pub provider: Provider,
-    /// The invite, in its single-string form.
-    pub invite: Secret,
-    /// Unix seconds, when the token stops working. For the wording only.
-    pub expires_at: u64,
-    /// SHA-256 of the root CA, the message tells the person so they can compare
-    /// it with what the admin read out.
-    pub fingerprint: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, broto::Encode, broto::Decode)]
-pub enum Response {
-    #[tag(1)]
-    Delivered { correlation_id: CorrelationId },
-    #[tag(2)]
-    Enabled {
-        correlation_id: CorrelationId,
-        /// At most one per kind, so at most one of each [`Kind`].
-        #[bound(16)]
-        kinds: Vec<Kind>,
-    },
-    #[tag(3)]
-    Refused {
-        correlation_id: CorrelationId,
-        refusal: Refusal,
-    },
-}
-
-/// Why `ash-notify` did not deliver.
 #[derive(
     Copy, Clone, Debug, Eq, Hash, PartialEq, thiserror::Error, broto::Encode, broto::Decode,
 )]
@@ -85,31 +57,13 @@ pub enum Refusal {
     Failed,
 }
 
-impl Request {
-    pub fn correlation_id(&self) -> CorrelationId {
-        match self {
-            Request::Deliver(deliver) => deliver.correlation_id,
-            Request::Enabled { correlation_id } => *correlation_id,
-        }
-    }
-}
-
-impl Response {
-    pub fn correlation_id(&self) -> CorrelationId {
-        match self {
-            Response::Delivered { correlation_id }
-            | Response::Enabled { correlation_id, .. }
-            | Response::Refused { correlation_id, .. } => *correlation_id,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use broto::Encode as _;
     use futures::{executor::block_on, io::Cursor};
 
     use super::*;
+    use crate::provider::Kind;
 
     fn round_trip<T>(value: &T) -> T
     where
@@ -122,7 +76,7 @@ mod tests {
 
     fn deliver() -> Deliver {
         Deliver {
-            correlation_id: CorrelationId::from(5),
+            request_id: RequestId::from(5u128),
             provider: Provider::new(Kind::Ntfy, "bob-topic-1").unwrap(),
             invite: Secret::from("ash-invite:v1:canary"),
             expires_at: 1_700_000_600,
@@ -137,51 +91,30 @@ mod tests {
         fn requests_round_trip() {
             for request in [
                 Request::Deliver(deliver()),
-                Request::Enabled {
-                    correlation_id: CorrelationId::from(6),
-                },
+                Request::Enabled(Enabled {
+                    request_id: RequestId::from(6u128),
+                }),
             ] {
                 assert_eq!(round_trip(&request), request);
-                assert_eq!(
-                    round_trip(&request).correlation_id(),
-                    request.correlation_id()
-                );
             }
         }
 
         #[test]
         fn responses_round_trip() {
             for response in [
-                Response::Delivered {
-                    correlation_id: CorrelationId::from(5),
-                },
-                Response::Enabled {
-                    correlation_id: CorrelationId::from(6),
-                    kinds: vec![Kind::Email, Kind::Ntfy],
-                },
-                Response::Refused {
-                    correlation_id: CorrelationId::from(7),
-                    refusal: Refusal::NotEnabled,
-                },
+                Response::Deliver(Ok(())),
+                Response::Enabled(Ok(vec![Kind::Email, Kind::Ntfy].try_into().unwrap())),
+                Response::Deliver(Err(Refusal::NotEnabled)),
             ] {
                 assert_eq!(round_trip(&response), response);
             }
         }
 
         #[test]
-        fn the_tags_are_the_wire_format() {
+        fn the_refusals_are_the_wire_format() {
             let mut bytes = Vec::new();
             block_on(Refusal::Failed.encode(&mut bytes)).unwrap();
             assert_eq!(bytes, [5]);
-            let mut bytes = Vec::new();
-            block_on(
-                Request::Enabled {
-                    correlation_id: CorrelationId::from(1),
-                }
-                .encode(&mut bytes),
-            )
-            .unwrap();
-            assert_eq!(bytes[0], 2);
         }
     }
 

@@ -9,6 +9,7 @@ pub mod notify;
 pub mod privileged;
 pub mod provider;
 pub mod role;
+pub mod rpc;
 pub mod session;
 pub mod term;
 pub mod token;
@@ -16,6 +17,13 @@ pub mod wire;
 
 mod error;
 pub use error::{Error, Result};
+
+/// The most roles an account has, or one request names.
+pub const MAX_ROLES: usize = 256;
+
+/// Roles, as many as [`MAX_ROLES`]: more is refused when it is decoded,
+/// before anything is allocated for it.
+pub type RoleList = broto::Bounded<Vec<Role>, MAX_ROLES>;
 
 #[derive(
     Copy,
@@ -71,6 +79,11 @@ impl From<[u8; size_of::<Id>()]> for Id {
     }
 }
 
+/// Names one request across everything that takes part in it. The server that
+/// answers a request makes it up, writes it on the audit records of the
+/// request (and of what that asks of other daemons) and sends it back with
+/// the response, so what was asked, what happened and what was answered can be
+/// put together, and an administrator can quote it.
 #[derive(
     Copy,
     Clone,
@@ -89,23 +102,11 @@ impl From<[u8; size_of::<Id>()]> for Id {
     broto::Decode,
 )]
 #[from(Id, u128)]
-pub struct CorrelationId(Id);
+pub struct RequestId(Id);
 
-impl CorrelationId {
+impl RequestId {
     pub fn generate() -> Self {
         Self(Id::generate())
-    }
-}
-
-impl From<[u8; size_of::<CorrelationId>()]> for CorrelationId {
-    fn from(bytes: [u8; size_of::<CorrelationId>()]) -> Self {
-        Self(Id::from(bytes))
-    }
-}
-
-impl From<CorrelationId> for [u8; size_of::<CorrelationId>()] {
-    fn from(id: CorrelationId) -> Self {
-        id.0.into()
     }
 }
 
@@ -273,25 +274,22 @@ pub enum Response {
 }
 
 impl Request {
-    pub fn correlation_id(&self) -> CorrelationId {
+    /// Hands the request to `handler`, and wraps its answer.
+    pub async fn dispatch<H>(self, handler: &H) -> Response
+    where
+        H: account::Handlers
+            + admin::Handlers
+            + role::Handlers
+            + session::Handlers
+            + token::Handlers
+            + Sync,
+    {
         match self {
-            Request::Account(req) => req.correlation_id(),
-            Request::Admin(req) => req.correlation_id(),
-            Request::Role(req) => req.correlation_id(),
-            Request::Session(req) => req.correlation_id(),
-            Request::Token(req) => req.correlation_id(),
-        }
-    }
-}
-
-impl Response {
-    pub fn correlation_id(&self) -> CorrelationId {
-        match self {
-            Response::Account(resp) => resp.correlation_id(),
-            Response::Admin(resp) => resp.correlation_id(),
-            Response::Role(resp) => resp.correlation_id(),
-            Response::Session(resp) => resp.correlation_id(),
-            Response::Token(resp) => resp.correlation_id(),
+            Request::Account(request) => Response::Account(request.dispatch(handler).await),
+            Request::Admin(request) => Response::Admin(request.dispatch(handler).await),
+            Request::Role(request) => Response::Role(request.dispatch(handler).await),
+            Request::Session(request) => Response::Session(request.dispatch(handler).await),
+            Request::Token(request) => Response::Token(request.dispatch(handler).await),
         }
     }
 }

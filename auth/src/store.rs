@@ -103,12 +103,12 @@ impl Store {
     pub(crate) async fn add_account(&mut self, account: Account) -> crate::Result<AccountId> {
         account.validate()?;
         let roles = account.roles.clone();
-        for role in &roles {
+        for role in roles.iter() {
             ca::validate_role(role)?;
         }
         let account_id = self.accounts.add(account)?;
 
-        for role in roles {
+        for role in roles.into_inner() {
             if self.cas.get(&role).is_none() {
                 self.cas.add(role).await?;
             }
@@ -136,7 +136,10 @@ impl Store {
 
     pub(crate) fn list_accounts(&self, after: Option<AccountId>) -> crate::Result<Page> {
         let (accounts, next) = self.accounts.list(after, PAGE_SIZE)?;
-        Ok(Page { accounts, next })
+        Ok(Page {
+            accounts: crate::error::bounded(accounts)?,
+            next,
+        })
     }
 
     pub(crate) fn get_account(&self, id: AccountId) -> crate::Result<Account> {
@@ -223,6 +226,7 @@ impl Store {
             .accounts
             .get(account_id)?
             .providers
+            .into_inner()
             .into_iter()
             .find(|provider| provider.kind() == kind)
             .ok_or(Error::NoProvider(kind))?;
@@ -266,9 +270,12 @@ impl Store {
         self.tokens.consume(token);
     }
 
-    pub(crate) fn list_tokens(&self, after: Option<TokenId>) -> api::token::Page {
+    pub(crate) fn list_tokens(&self, after: Option<TokenId>) -> crate::Result<api::token::Page> {
         let (tokens, next) = self.tokens.list(after, api::token::PAGE_SIZE);
-        api::token::Page { tokens, next }
+        Ok(api::token::Page {
+            tokens: crate::error::bounded(tokens)?,
+            next,
+        })
     }
 
     /// Cancels an unredeemed token by its id.
@@ -447,9 +454,12 @@ impl Store {
         &self,
         filter: &crate::sessions::Filter,
         after: Option<SessionId>,
-    ) -> api::session::Page {
+    ) -> crate::Result<api::session::Page> {
         let (sessions, next) = self.sessions.list(filter, after, api::session::PAGE_SIZE);
-        api::session::Page { sessions, next }
+        Ok(api::session::Page {
+            sessions: crate::error::bounded(sessions)?,
+            next,
+        })
     }
 
     pub(crate) fn revoke_session(&mut self, session_id: SessionId) -> crate::Result<()> {
@@ -489,10 +499,10 @@ impl Store {
         self.cas.add(role).await
     }
 
-    pub(crate) fn list_roles(&self) -> api::role::Roles {
-        api::role::Roles {
-            roles: self.cas.names(),
-        }
+    pub(crate) fn list_roles(
+        &self,
+    ) -> crate::Result<broto::Bounded<Vec<Role>, { api::role::MAX_ROLES_ON_HOST }>> {
+        crate::error::bounded(self.cas.names())
     }
 
     #[cfg(test)]
@@ -541,10 +551,9 @@ mod tests {
 
     async fn account(store: &mut Store, roles: &[&str]) -> AccountId {
         store
-            .add_account(Account {
-                roles: roles.iter().map(|r| Role::from(*r)).collect(),
-                providers: vec![],
-            })
+            .add_account(
+                Account::new(roles.iter().map(|r| Role::from(*r)).collect(), vec![]).unwrap(),
+            )
             .await
             .unwrap()
     }
@@ -585,10 +594,7 @@ mod tests {
         let (_dir, mut store) = store().await;
         assert!(matches!(
             store
-                .add_account(Account {
-                    roles: vec![Role::from("../../etc/passwd")],
-                    providers: vec![],
-                })
+                .add_account(Account::new(vec![Role::from("../../etc/passwd")], vec![]).unwrap())
                 .await,
             Err(Error::InvalidRole(_))
         ));
@@ -815,10 +821,7 @@ mod persistence_tests {
         let (account, session) = {
             let mut store = Store::new(dir.path().join("db"), dir.path()).await.unwrap();
             let account = store
-                .add_account(Account {
-                    roles: vec![Role::from("ro")],
-                    providers: vec![],
-                })
+                .add_account(Account::new(vec![Role::from("ro")], vec![]).unwrap())
                 .await
                 .unwrap();
             let token = store

@@ -164,6 +164,8 @@ pub(crate) enum Stored {
     RootCertificate,
     #[display("admin record")]
     Admin,
+    #[display("account record")]
+    Account,
 }
 
 /// A file of authd's TLS identity.
@@ -178,3 +180,12 @@ pub(crate) enum TlsFile {
 }
 
 pub(crate) type Result<T> = std::result::Result<T, Error>;
+
+/// `items` as a bounded collection. What is stored or counted here is within
+/// its limits by construction, so an error is a damaged database.
+pub(crate) fn bounded<C, const N: usize>(items: C) -> Result<broto::Bounded<C, N>>
+where
+    broto::Bounded<C, N>: TryFrom<C, Error = broto::BoundExceeded>,
+{
+    broto::Bounded::try_from(items).map_err(|_| Error::Corrupt(Stored::Account))
+}

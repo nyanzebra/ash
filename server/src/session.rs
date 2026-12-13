@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use api::{privileged::Open, term::Size};
+use api::{RequestId, privileged::Open, term::Size};
 use log::{error, info, warn};
 use pty_process::OwnedWritePty;
 use tokio::{
@@ -369,7 +369,14 @@ where
 
         // Nothing happens before this is on record, and nothing happens if it
         // can not be.
-        audit_session!(id, ConnectionEstablished, NotApplicable, "session.open")?;
+        let request_id = RequestId::generate();
+        audit_session!(
+            id,
+            ConnectionEstablished,
+            NotApplicable,
+            "session.open",
+            correlation_id = request_id.to_string().as_str()
+        )?;
 
         if let Err(denial) = connection.check().await {
             let _ = audit_session!(
@@ -377,12 +384,14 @@ where
                 AuthenticationAttempt,
                 Denied,
                 "session.open",
-                reason = denial.to_string()
+                reason = denial.to_string(),
+                correlation_id = request_id.to_string().as_str()
             );
             return Err(connection.refuse(denial.to_string(), denial.into()).await);
         }
 
         let open = Open {
+            request_id,
             account_id: id.account_id,
             role: id.role.clone(),
             session_id: id.session_id,
@@ -396,7 +405,8 @@ where
                     ConnectionEstablished,
                     Failure,
                     "session.open",
-                    reason = err.to_string()
+                    reason = err.to_string(),
+                    correlation_id = request_id.to_string().as_str()
                 );
                 let shown = match &err {
                     OpenError::Refused(refusal) => refusal.to_string(),
@@ -412,10 +422,11 @@ where
             ConnectionEstablished,
             Success,
             "session.open",
-            pid = lease.pid().to_string()
+            pid = lease.pid().to_string(),
+            correlation_id = request_id.to_string().as_str()
         )?;
         info!(
-            "account '{}' in role '{}': session '{}' open",
+            "account '{}' in role '{}': session '{}' open (request {request_id})",
             id.account_id, id.role, id.session_id
         );
         if !send(&mut connection.writer, &api::term::Server::Ready).await {
@@ -538,8 +549,9 @@ mod tests {
     };
 
     use api::{
-        AccountId, Cert, Id, Request, Response, Role, Ttl,
+        AccountId, Cert, Id, Request, Role, Ttl,
         privileged::{Pid, Request as PrivRequest, Response as PrivResponse},
+        rpc::Rpc as _,
         session as api_session,
         session::SessionId,
     };
@@ -594,7 +606,8 @@ mod tests {
                     let Ok(request) = api::wire::Request::decode(&mut reader).await else {
                         return;
                     };
-                    let Request::Session(api_session::Request::Get(get)) = Request::from(request)
+                    let Request::Session(api_session::Request::Get(api_session::Get { .. })) =
+                        Request::from(request)
                     else {
                         return;
                     };
@@ -608,14 +621,11 @@ mod tests {
                     } else {
                         vec![]
                     };
-                    let response =
-                        Response::Session(api_session::Response::GetAck(api_session::GetAck {
-                            correlation_id: get.correlation_id,
-                            result: Ok(sessions),
-                        }));
-                    let _ = api::wire::Response::from(response)
-                        .encode(&mut writer)
-                        .await;
+                    let response = api::wire::Response::new(
+                        RequestId::generate(),
+                        api_session::Get::respond(Ok(sessions)),
+                    );
+                    let _ = response.encode(&mut writer).await;
                 });
             }
         });
