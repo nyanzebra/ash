@@ -5,6 +5,12 @@ group: Account
 error:
   module: crate
   name: Reason
+protocol:
+  derive: &common
+    - Clone
+    - Debug
+    - Eq
+    - PartialEq
 
 types:
   definitions:
@@ -15,8 +21,11 @@ types:
         An account: the roles it may hold certificates for, and how an invite
         reaches the person.
       derive:
+        - Clone
+        - Debug
         - Eq
         - Hash
+        - PartialEq
       fields:
         - name: roles
           type:
@@ -26,14 +35,14 @@ types:
           type:
             name: Providers
             module: crate::account
+
     - kind: Struct
       name:
         name: Summary
       doc: |-
         What a listing shows of an account: which providers it has, never where
         they lead.
-      derive:
-        - Eq
+      derive: *common
       fields:
         - name: id
           type:
@@ -47,12 +56,12 @@ types:
           type:
             name: Kinds
             module: crate::account
+
     - kind: Struct
       name:
         name: Page
       doc: One page of accounts, in the order of their ids.
-      derive:
-        - Eq
+      derive: *common
       fields:
         - name: accounts
           doc: At most `PAGE_SIZE`.
@@ -83,6 +92,7 @@ calls:
     reply:
       name: AccountId
       module: crate
+    derive: *common
 
   - name: AddRoles
     fields:
@@ -96,6 +106,7 @@ calls:
           module: crate
     reply:
       kind: Unit
+    derive: *common
 
   - name: Get
     fields:
@@ -105,6 +116,7 @@ calls:
           module: crate
     reply:
       name: Account
+    derive: *common
 
   - name: Remove
     doc: Removes an account. Answers with the sessions that were revoked.
@@ -118,6 +130,7 @@ calls:
       of:
         name: SessionId
         module: crate::session
+    derive: *common
 
   - name: RemoveRoles
     fields:
@@ -134,6 +147,7 @@ calls:
       of:
         name: SessionId
         module: crate::session
+    derive: *common
 
   - name: AddProviders
     doc: 'Sets providers: one of the same kind is replaced.'
@@ -148,6 +162,7 @@ calls:
           module: crate::account
     reply:
       kind: Unit
+    derive: *common
 
   - name: RemoveProviders
     fields:
@@ -161,6 +176,7 @@ calls:
           module: crate::account
     reply:
       kind: Unit
+    derive: *common
 
   - name: List
     fields:
@@ -172,3 +188,4 @@ calls:
             module: crate
     reply:
       name: Page
+    derive: *common

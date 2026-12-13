@@ -5,6 +5,12 @@ group: Session
 error:
   module: crate
   name: Reason
+protocol:
+  derive: &common
+    - Clone
+    - Debug
+    - Eq
+    - PartialEq
 
 types:
   definitions:
@@ -12,8 +18,7 @@ types:
       name:
         name: Session
       doc: A certificate that was issued.
-      derive:
-        - Eq
+      derive: *common
       fields:
         - name: id
           type:
@@ -32,12 +37,12 @@ types:
           type:
             name: Ttl
             module: crate
+
     - kind: Struct
       name:
         name: Entry
       doc: What a listing shows of a session.
-      derive:
-        - Eq
+      derive: *common
       fields:
         - name: id
           type:
@@ -55,12 +60,12 @@ types:
           doc: Unix seconds.
           type:
             name: u64
+
     - kind: Struct
       name:
         name: Page
       doc: One page of sessions, in the order of their ids.
-      derive:
-        - Eq
+      derive: *common
       fields:
         - name: sessions
           type:
@@ -92,6 +97,7 @@ calls:
           module: crate
     reply:
       name: Session
+    derive: *common
 
   - name: Get
     doc: 'The sessions of an account that are still good: `ashd` asks it.'
@@ -104,6 +110,7 @@ calls:
       kind: Vec
       of:
         name: Session
+    derive: *common
 
   - name: Revoke
     fields:
@@ -113,6 +120,7 @@ calls:
           module: crate::session
     reply:
       kind: Unit
+    derive: *common
 
   - name: List
     fields:
@@ -136,3 +144,4 @@ calls:
             module: crate::session
     reply:
       name: Page
+    derive: *common

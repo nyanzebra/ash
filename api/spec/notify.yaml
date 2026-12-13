@@ -7,6 +7,12 @@ group: Notify
 error:
   module: crate::notify
   name: Refusal
+protocol:
+  derive: &common
+    - Clone
+    - Debug
+    - Eq
+    - PartialEq
 
 types:
   definitions:
@@ -14,9 +20,12 @@ types:
       name:
         name: Refusal
       derive:
+        - Clone
         - Copy
+        - Debug
         - Eq
         - Hash
+        - PartialEq
         - thiserror::Error
       variants:
         - kind: Unit
@@ -28,7 +37,7 @@ types:
         - kind: Unit
           name:
             name: NotEnabled
-          doc: "No provider of this kind is configured: the admin did not enable it."
+          doc: 'No provider of this kind is configured: the admin did not enable it.'
           tag: 2
           attrs:
             - '#[error("that kind of provider is not enabled")]'
@@ -61,8 +70,7 @@ calls:
     doc: |-
       Sends an invite to the person a provider reaches. The invite and the
       address are secrets: neither is ever part of an error.
-    derive:
-      - Eq
+    derive: *common
     fields:
       - name: request_id
         type:
@@ -87,8 +95,7 @@ calls:
 
   - name: Enabled
     doc: Which kinds of provider are set up.
-    derive:
-      - Eq
+    derive: *common
     fields:
       - name: request_id
         type:

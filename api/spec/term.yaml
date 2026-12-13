@@ -10,9 +10,12 @@ types:
         name: Size
       doc: The size of a terminal, in characters.
       derive:
+        - Clone
         - Copy
+        - Debug
         - Eq
         - Hash
+        - PartialEq
       fields:
         - name: rows
           type:
@@ -25,9 +28,13 @@ requests:
   name:
     name: Client
   doc: Frames from the client.
-  derive:
+  derive: &common
+    - Clone
+    - Debug
     - Eq
+    - PartialEq
   variants:
+
     - kind: Struct
       name:
         name: Hello
@@ -39,6 +46,7 @@ requests:
         - name: size
           type:
             name: Size
+
     - kind: Tuple
       name:
         name: Data
@@ -46,6 +54,7 @@ requests:
       types:
         - name: Bytes
           module: crate::term
+
     - kind: Tuple
       name:
         name: Resize
@@ -57,13 +66,14 @@ responses:
   name:
     name: Server
   doc: Frames from the server.
-  derive:
-    - Eq
+  derive: *common
   variants:
+
     - kind: Unit
       name:
         name: Ready
       tag: 1
+
     - kind: Tuple
       name:
         name: Data
@@ -71,6 +81,7 @@ responses:
       types:
         - name: Bytes
           module: crate::term
+
     - kind: Struct
       name:
         name: Exit
@@ -79,6 +90,7 @@ responses:
         - name: status
           type:
             name: i32
+
     - kind: Tuple
       name:
         name: Error

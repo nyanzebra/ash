@@ -11,6 +11,12 @@ error:
   name: Refusal
 parent:
   module: crate::privileged
+protocol:
+  derive: &common
+    - Clone
+    - Debug
+    - Eq
+    - PartialEq
 
 calls:
   - name: RemoveAccount
@@ -31,6 +37,7 @@ calls:
       of:
         name: UnixUser
         module: crate::privileged
+    derive: *common
 
   - name: RemoveRole
     doc: The role no longer exists, same for all its users.
@@ -48,6 +55,7 @@ calls:
       of:
         name: UnixUser
         module: crate::privileged
+    derive: *common
 
   - name: RemoveAccountRole
     doc: The account lost one role, same for the user of that role.
@@ -69,6 +77,7 @@ calls:
       of:
         name: UnixUser
         module: crate::privileged
+    derive: *common
 
   - name: DefineRole
     doc: Checks a definition and installs it as the file of the role.
@@ -87,6 +96,7 @@ calls:
           module: crate::role
     reply:
       kind: Unit
+    derive: *common
 
   - name: ReadRole
     doc: The text of the file of a role, if it is a trusted one.
@@ -102,6 +112,7 @@ calls:
     reply:
       name: Template
       module: crate::role
+    derive: *common
 
   - name: CheckRole
     doc: 'What is wrong with a definition: nothing is stored.'
@@ -121,3 +132,4 @@ calls:
     reply:
       name: Diagnostics
       module: crate::role
+    derive: *common

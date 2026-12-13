@@ -5,6 +5,12 @@ group: Role
 error:
   module: crate
   name: Reason
+protocol:
+  derive: &common
+    - Clone
+    - Debug
+    - Eq
+    - PartialEq
 
 types:
   definitions:
@@ -12,8 +18,11 @@ types:
       name:
         name: Severity
       derive:
+        - Clone
         - Copy
+        - Debug
         - Eq
+        - PartialEq
       variants:
         - kind: Unit
           name:
@@ -23,14 +32,14 @@ types:
           name:
             name: Warning
           doc: It would be accepted, and something is probably not meant.
+
     - kind: Struct
       name:
         name: Diagnostic
       doc: |-
         What is wrong with a definition, and where: a byte range of the text
         (UTF-8 offsets, `start <= end <= len`).
-      derive:
-        - Eq
+      derive: *common
       fields:
         - name: severity
           type:
@@ -44,13 +53,17 @@ types:
         - name: message
           type:
             kind: String
+
     - kind: Struct
       name:
         name: Diagnostics
       doc: Every problem of a definition, in the order of the text.
       derive:
+        - Clone
+        - Debug
         - Default
         - Eq
+        - PartialEq
       fields:
         - name: items
           type:
@@ -75,6 +88,7 @@ calls:
           module: crate::role
     reply:
       kind: Unit
+    derive: *common
 
   - name: Remove
     doc: Removes a role. Answers with the sessions that were revoked.
@@ -88,6 +102,7 @@ calls:
       of:
         name: SessionId
         module: crate::session
+    derive: *common
 
   - name: List
     reply:
@@ -96,6 +111,7 @@ calls:
       of:
         name: Role
         module: crate
+    derive: *common
 
   - name: Get
     doc: The definition the server has for a role.
@@ -107,6 +123,7 @@ calls:
     reply:
       name: Template
       module: crate::role
+    derive: *common
 
   - name: Validate
     doc: What the server would say about a definition, changing nothing.
@@ -121,3 +138,4 @@ calls:
           module: crate::role
     reply:
       name: Diagnostics
+    derive: *common

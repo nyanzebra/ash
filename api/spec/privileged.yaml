@@ -9,8 +9,11 @@ types:
       name:
         name: Open
       doc: 'What `ashd` asks for: a shell for an account in a role.'
-      derive:
+      derive: &common
+        - Clone
+        - Debug
         - Eq
+        - PartialEq
       fields:
         - name: request_id
           doc: |-
@@ -35,19 +38,24 @@ types:
           type:
             name: Size
             module: crate::term
+
     - kind: Tuple
       name:
         name: Pid
       derive:
+        - Clone
         - Copy
+        - Debug
         - Eq
         - Hash
-        - derive_more::Display
+        - PartialEq
         - derive_more::Constructor
+        - derive_more::Display
         - derive_more::From
         - derive_more::Into
       types:
         - name: i32
+
     - kind: Enum
       name:
         name: Refusal
@@ -56,9 +64,12 @@ types:
         and their text is safe to show: anything else is [`Refusal::Internal`] and
         stays in `ash-priv`'s log.
       derive:
+        - Clone
         - Copy
+        - Debug
         - Eq
         - Hash
+        - PartialEq
         - thiserror::Error
       variants:
         - kind: Unit
@@ -111,6 +122,7 @@ requests:
     What `ashd` asks, and what `authd` asks about the Unix users and the role
     files, are told apart by who is asking: see `ash-priv`'s sockets.
   variants:
+
     - kind: Tuple
       name:
         name: Open
@@ -118,6 +130,7 @@ requests:
       tag: 1
       types:
         - name: Open
+
     - kind: Tuple
       name:
         name: Manage
@@ -126,11 +139,13 @@ requests:
       types:
         - name: Request
           module: crate::privileged::manage
+  derive: *common
 
 responses:
   name:
     name: Response
   variants:
+
     - kind: Struct
       name:
         name: Opened
@@ -140,6 +155,7 @@ responses:
         - name: pid
           type:
             name: Pid
+
     - kind: Struct
       name:
         name: Exited
@@ -149,6 +165,7 @@ responses:
         - name: status
           type:
             name: i32
+
     - kind: Tuple
       name:
         name: Refused
@@ -156,6 +173,7 @@ responses:
       tag: 3
       types:
         - name: Refusal
+
     - kind: Tuple
       name:
         name: Manage
@@ -164,3 +182,4 @@ responses:
       types:
         - name: Response
           module: crate::privileged::manage
+  derive: *common

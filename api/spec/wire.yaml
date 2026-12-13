@@ -8,8 +8,13 @@ requests:
   name:
     name: Request
   derive:
+    - Clone
+    - Debug
+    - Eq
+    - PartialEq
     - derive_more::From
   variants:
+
     - kind: Tuple
       name:
         name: V1
@@ -21,6 +26,7 @@ responses:
   name:
     name: Response
   variants:
+
     - kind: Struct
       name:
         name: V1
@@ -34,3 +40,8 @@ responses:
           type:
             name: Response
             module: crate
+  derive:
+    - Clone
+    - Debug
+    - Eq
+    - PartialEq

@@ -5,6 +5,12 @@ group: Token
 error:
   module: crate
   name: Reason
+protocol:
+  derive: &common
+    - Clone
+    - Debug
+    - Eq
+    - PartialEq
 
 types:
   definitions:
@@ -12,8 +18,7 @@ types:
       name:
         name: Target
       doc: What an unredeemed token is good for.
-      derive:
-        - Eq
+      derive: *common
       variants:
         - kind: Struct
           name:
@@ -36,12 +41,12 @@ types:
             - name: handle
               type:
                 kind: String
+
     - kind: Struct
       name:
         name: Entry
       doc: What a list shows of a token. Never the token.
-      derive:
-        - Eq
+      derive: *common
       fields:
         - name: id
           type:
@@ -57,14 +62,14 @@ types:
         - name: additional_device
           type:
             name: bool
+
     - kind: Struct
       name:
         name: Page
       doc: |-
         One page of the tokens that have not been redeemed or expired, in the
         order of their ids.
-      derive:
-        - Eq
+      derive: *common
       fields:
         - name: tokens
           type:
@@ -104,6 +109,7 @@ calls:
     reply:
       name: Token
       module: crate
+    derive: *common
 
   - name: Deliver
     doc: |-
@@ -131,6 +137,7 @@ calls:
           module: crate::provider
     reply:
       kind: Unit
+    derive: *common
 
   - name: List
     fields:
@@ -142,6 +149,7 @@ calls:
             module: crate::token
     reply:
       name: Page
+    derive: *common
 
   - name: Revoke
     doc: Cancels an unredeemed token by its id.
@@ -152,3 +160,4 @@ calls:
           module: crate::token
     reply:
       kind: Unit
+    derive: *common

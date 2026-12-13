@@ -5,6 +5,12 @@ group: Admin
 error:
   module: crate
   name: Reason
+protocol:
+  derive: &common
+    - Clone
+    - Debug
+    - Eq
+    - PartialEq
 
 types:
   definitions:
@@ -12,8 +18,7 @@ types:
       name:
         name: AdminInfo
       doc: What a listing shows of an administrator.
-      derive:
-        - Eq
+      derive: *common
       fields:
         - name: id
           type:
@@ -40,6 +45,7 @@ calls:
     reply:
       name: Token
       module: crate
+    derive: *common
 
   - name: Deliver
     doc: |-
@@ -55,12 +61,14 @@ calls:
           module: crate::provider
     reply:
       kind: Unit
+    derive: *common
 
   - name: List
     reply:
       kind: Vec
       of:
         name: AdminInfo
+    derive: *common
 
   - name: Revoke
     fields:
@@ -70,3 +78,4 @@ calls:
           module: crate
     reply:
       kind: Unit
+    derive: *common
