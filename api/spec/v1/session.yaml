@@ -2,95 +2,137 @@
 
 # The first half of each call's name: "Session.Auth".
 group: Session
-error: { module: crate, name: Reason }
+error:
+  module: crate
+  name: Reason
 
 types:
   definitions:
     - kind: Struct
-      name: { name: Session }
+      name:
+        name: Session
       doc: A certificate that was issued.
-      derive: [Eq]
+      derive:
+        - Eq
       fields:
         - name: id
-          type: { name: SessionId, module: crate::session }
+          type:
+            name: SessionId
+            module: crate::session
         - name: role
-          type: { name: Role, module: crate }
+          type:
+            name: Role
+            module: crate
         - name: cert
           doc: The certificate, PEM.
-          type: { name: Cert, module: crate }
+          type:
+            name: Cert
+            module: crate
         - name: ttl
-          type: { name: Ttl, module: crate }
-
+          type:
+            name: Ttl
+            module: crate
     - kind: Struct
-      name: { name: Entry }
+      name:
+        name: Entry
       doc: What a listing shows of a session.
-      derive: [Eq]
+      derive:
+        - Eq
       fields:
         - name: id
-          type: { name: SessionId, module: crate::session }
+          type:
+            name: SessionId
+            module: crate::session
         - name: account_id
-          type: { name: AccountId, module: crate }
+          type:
+            name: AccountId
+            module: crate
         - name: role
-          type: { name: Role, module: crate }
+          type:
+            name: Role
+            module: crate
         - name: expires_at
           doc: Unix seconds.
-          type: { name: u64 }
-
+          type:
+            name: u64
     - kind: Struct
-      name: { name: Page }
+      name:
+        name: Page
       doc: One page of sessions, in the order of their ids.
-      derive: [Eq]
+      derive:
+        - Eq
       fields:
         - name: sessions
           type:
             kind: Vec
             bound: crate::session::MAX_PAGE
-            of: { name: Entry }
+            of:
+              name: Entry
         - name: next
           doc: |-
             Where the next page starts (pass it as `List::after`), `None` on the
             last page.
           type:
             kind: Option
-            of: { name: SessionId, module: crate::session }
+            of:
+              name: SessionId
+              module: crate::session
 
 calls:
   - name: Auth
     doc: Redeems a token for a certificate for the key in `public_key`.
     fields:
       - name: token
-        type: { name: Token, module: crate }
+        type:
+          name: Token
+          module: crate
       - name: public_key
-        type: { name: PublicKey, module: crate }
-    reply: { name: Session }
+        type:
+          name: PublicKey
+          module: crate
+    reply:
+      name: Session
 
   - name: Get
-    doc: "The sessions of an account that are still good: `ashd` asks it."
+    doc: 'The sessions of an account that are still good: `ashd` asks it.'
     fields:
       - name: account_id
-        type: { name: AccountId, module: crate }
+        type:
+          name: AccountId
+          module: crate
     reply:
       kind: Vec
-      of: { name: Session }
+      of:
+        name: Session
 
   - name: Revoke
     fields:
       - name: session_id
-        type: { name: SessionId, module: crate::session }
-    reply: { kind: Unit }
+        type:
+          name: SessionId
+          module: crate::session
+    reply:
+      kind: Unit
 
   - name: List
     fields:
       - name: account_id
         type:
           kind: Option
-          of: { name: AccountId, module: crate }
+          of:
+            name: AccountId
+            module: crate
       - name: role
         type:
           kind: Option
-          of: { name: Role, module: crate }
+          of:
+            name: Role
+            module: crate
       - name: after
         type:
           kind: Option
-          of: { name: SessionId, module: crate::session }
-    reply: { name: Page }
+          of:
+            name: SessionId
+            module: crate::session
+    reply:
+      name: Page

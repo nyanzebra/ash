@@ -2,47 +2,62 @@
 
 # The first half of each call's name: "Role.Add".
 group: Role
-error: { module: crate, name: Reason }
+error:
+  module: crate
+  name: Reason
 
 types:
   definitions:
     - kind: Enum
-      name: { name: Severity }
-      derive: [Copy, Eq]
+      name:
+        name: Severity
+      derive:
+        - Copy
+        - Eq
       variants:
         - kind: Unit
-          name: { name: Error }
+          name:
+            name: Error
           doc: The server would refuse the definition.
         - kind: Unit
-          name: { name: Warning }
+          name:
+            name: Warning
           doc: It would be accepted, and something is probably not meant.
-
     - kind: Struct
-      name: { name: Diagnostic }
+      name:
+        name: Diagnostic
       doc: |-
         What is wrong with a definition, and where: a byte range of the text
         (UTF-8 offsets, `start <= end <= len`).
-      derive: [Eq]
+      derive:
+        - Eq
       fields:
         - name: severity
-          type: { name: Severity }
+          type:
+            name: Severity
         - name: start
-          type: { name: u32 }
+          type:
+            name: u32
         - name: end
-          type: { name: u32 }
+          type:
+            name: u32
         - name: message
-          type: { kind: String }
-
+          type:
+            kind: String
     - kind: Struct
-      name: { name: Diagnostics }
+      name:
+        name: Diagnostics
       doc: Every problem of a definition, in the order of the text.
-      derive: [Default, Eq]
+      derive:
+        - Default
+        - Eq
       fields:
         - name: items
           type:
             kind: Vec
             bound: crate::role::MAX_DIAGNOSTICS
-            of: { name: Diagnostic }
+            of:
+              name: Diagnostic
 
 calls:
   - name: Add
@@ -51,38 +66,58 @@ calls:
       the role's file is already on the server.
     fields:
       - name: role
-        type: { name: Role, module: crate }
+        type:
+          name: Role
+          module: crate
       - name: template
-        type: { name: Template, module: crate::role }
-    reply: { kind: Unit }
+        type:
+          name: Template
+          module: crate::role
+    reply:
+      kind: Unit
 
   - name: Remove
     doc: Removes a role. Answers with the sessions that were revoked.
     fields:
       - name: role
-        type: { name: Role, module: crate }
+        type:
+          name: Role
+          module: crate
     reply:
       kind: Vec
-      of: { name: SessionId, module: crate::session }
+      of:
+        name: SessionId
+        module: crate::session
 
   - name: List
     reply:
       kind: Vec
       bound: crate::role::MAX_ROLES_ON_HOST
-      of: { name: Role, module: crate }
+      of:
+        name: Role
+        module: crate
 
   - name: Get
     doc: The definition the server has for a role.
     fields:
       - name: role
-        type: { name: Role, module: crate }
-    reply: { name: Template, module: crate::role }
+        type:
+          name: Role
+          module: crate
+    reply:
+      name: Template
+      module: crate::role
 
   - name: Validate
     doc: What the server would say about a definition, changing nothing.
     fields:
       - name: role
-        type: { name: Role, module: crate }
+        type:
+          name: Role
+          module: crate
       - name: template
-        type: { name: Template, module: crate::role }
-    reply: { name: Diagnostics }
+        type:
+          name: Template
+          module: crate::role
+    reply:
+      name: Diagnostics

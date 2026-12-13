@@ -4,9 +4,11 @@
 # id of the request that `authd` is answering, for the records of `ash-priv`.
 # On the wire these are `privileged::Request::Manage`: see `src/privileged.rs`.
 
-# The first half of each call's name: "Manage.RemoveRole".
+# The first half of each call's name: "Manage.RemoveAccount".
 group: Manage
-error: { module: crate::privileged, name: Refusal }
+error:
+  module: crate::privileged
+  name: Refusal
 
 calls:
   - name: RemoveAccount
@@ -15,64 +17,105 @@ calls:
       processes, homes are purged later.
     fields:
       - name: request_id
-        type: { name: RequestId, module: crate }
+        type:
+          name: RequestId
+          module: crate
       - name: account_id
-        type: { name: AccountId, module: crate }
+        type:
+          name: AccountId
+          module: crate
     reply:
       kind: Vec
-      of: { name: UnixUser, module: crate::privileged }
+      of:
+        name: UnixUser
+        module: crate::privileged
 
   - name: RemoveRole
     doc: The role no longer exists, same for all its users.
     fields:
       - name: request_id
-        type: { name: RequestId, module: crate }
+        type:
+          name: RequestId
+          module: crate
       - name: role
-        type: { name: Role, module: crate }
+        type:
+          name: Role
+          module: crate
     reply:
       kind: Vec
-      of: { name: UnixUser, module: crate::privileged }
+      of:
+        name: UnixUser
+        module: crate::privileged
 
   - name: RemoveAccountRole
     doc: The account lost one role, same for the user of that role.
     fields:
       - name: request_id
-        type: { name: RequestId, module: crate }
+        type:
+          name: RequestId
+          module: crate
       - name: account_id
-        type: { name: AccountId, module: crate }
+        type:
+          name: AccountId
+          module: crate
       - name: role
-        type: { name: Role, module: crate }
+        type:
+          name: Role
+          module: crate
     reply:
       kind: Vec
-      of: { name: UnixUser, module: crate::privileged }
+      of:
+        name: UnixUser
+        module: crate::privileged
 
   - name: DefineRole
     doc: Checks a definition and installs it as the file of the role.
     fields:
       - name: request_id
-        type: { name: RequestId, module: crate }
+        type:
+          name: RequestId
+          module: crate
       - name: role
-        type: { name: Role, module: crate }
+        type:
+          name: Role
+          module: crate
       - name: template
-        type: { name: Template, module: crate::role }
-    reply: { kind: Unit }
+        type:
+          name: Template
+          module: crate::role
+    reply:
+      kind: Unit
 
   - name: ReadRole
     doc: The text of the file of a role, if it is a trusted one.
     fields:
       - name: request_id
-        type: { name: RequestId, module: crate }
+        type:
+          name: RequestId
+          module: crate
       - name: role
-        type: { name: Role, module: crate }
-    reply: { name: Template, module: crate::role }
+        type:
+          name: Role
+          module: crate
+    reply:
+      name: Template
+      module: crate::role
 
   - name: CheckRole
-    doc: "What is wrong with a definition: nothing is stored."
+    doc: 'What is wrong with a definition: nothing is stored.'
     fields:
       - name: request_id
-        type: { name: RequestId, module: crate }
+        type:
+          name: RequestId
+          module: crate
       - name: role
-        type: { name: Role, module: crate }
+        type:
+          name: Role
+          module: crate
       - name: template
-        type: { name: Template, module: crate::role }
-    reply: { name: Diagnostics, module: crate::role }
+        type:
+          name: Template
+          module: crate::role
+    reply:
+      name: Diagnostics
+      module: crate::role

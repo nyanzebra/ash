@@ -2,54 +2,74 @@
 
 # The first half of each call's name: "Account.Add".
 group: Account
-error: { module: crate, name: Reason }
+error:
+  module: crate
+  name: Reason
 
 types:
   definitions:
     - kind: Struct
-      name: { name: Account }
+      name:
+        name: Account
       doc: |-
         An account: the roles it may hold certificates for, and how an invite
         reaches the person.
-      derive: [Eq, Hash]
+      derive:
+        - Eq
+        - Hash
       fields:
         - name: roles
-          type: { name: RoleList, module: crate }
+          type:
+            name: RoleList
+            module: crate
         - name: providers
-          type: { name: Providers, module: crate::account }
-
+          type:
+            name: Providers
+            module: crate::account
     - kind: Struct
-      name: { name: Summary }
+      name:
+        name: Summary
       doc: |-
         What a listing shows of an account: which providers it has, never where
         they lead.
-      derive: [Eq]
+      derive:
+        - Eq
       fields:
         - name: id
-          type: { name: AccountId, module: crate }
+          type:
+            name: AccountId
+            module: crate
         - name: roles
-          type: { name: RoleList, module: crate }
+          type:
+            name: RoleList
+            module: crate
         - name: providers
-          type: { name: Kinds, module: crate::account }
-
+          type:
+            name: Kinds
+            module: crate::account
     - kind: Struct
-      name: { name: Page }
+      name:
+        name: Page
       doc: One page of accounts, in the order of their ids.
-      derive: [Eq]
+      derive:
+        - Eq
       fields:
         - name: accounts
           doc: At most `PAGE_SIZE`.
           type:
             kind: Vec
             bound: crate::account::MAX_PAGE
-            of: { name: Summary }
+            of:
+              name: Summary
         - name: next
           doc: |-
             Where the next page starts (pass it as `List::after`), `None` on the
             last page.
           type:
             kind: Option
-            of: { name: AccountId, module: crate }
+            of:
+              name: AccountId
+              module: crate
 
 calls:
   - name: Add
@@ -58,63 +78,97 @@ calls:
       none yet.
     fields:
       - name: account
-        type: { name: Account }
-    reply: { name: AccountId, module: crate }
+        type:
+          name: Account
+    reply:
+      name: AccountId
+      module: crate
 
   - name: AddRoles
     fields:
       - name: account_id
-        type: { name: AccountId, module: crate }
+        type:
+          name: AccountId
+          module: crate
       - name: roles
-        type: { name: RoleList, module: crate }
-    reply: { kind: Unit }
+        type:
+          name: RoleList
+          module: crate
+    reply:
+      kind: Unit
 
   - name: Get
     fields:
       - name: id
-        type: { name: AccountId, module: crate }
-    reply: { name: Account }
+        type:
+          name: AccountId
+          module: crate
+    reply:
+      name: Account
 
   - name: Remove
     doc: Removes an account. Answers with the sessions that were revoked.
     fields:
       - name: id
-        type: { name: AccountId, module: crate }
+        type:
+          name: AccountId
+          module: crate
     reply:
       kind: Vec
-      of: { name: SessionId, module: crate::session }
+      of:
+        name: SessionId
+        module: crate::session
 
   - name: RemoveRoles
     fields:
       - name: account_id
-        type: { name: AccountId, module: crate }
+        type:
+          name: AccountId
+          module: crate
       - name: roles
-        type: { name: RoleList, module: crate }
+        type:
+          name: RoleList
+          module: crate
     reply:
       kind: Vec
-      of: { name: SessionId, module: crate::session }
+      of:
+        name: SessionId
+        module: crate::session
 
   - name: AddProviders
-    doc: "Sets providers: one of the same kind is replaced."
+    doc: 'Sets providers: one of the same kind is replaced.'
     fields:
       - name: account_id
-        type: { name: AccountId, module: crate }
+        type:
+          name: AccountId
+          module: crate
       - name: providers
-        type: { name: Providers, module: crate::account }
-    reply: { kind: Unit }
+        type:
+          name: Providers
+          module: crate::account
+    reply:
+      kind: Unit
 
   - name: RemoveProviders
     fields:
       - name: account_id
-        type: { name: AccountId, module: crate }
+        type:
+          name: AccountId
+          module: crate
       - name: kinds
-        type: { name: Kinds, module: crate::account }
-    reply: { kind: Unit }
+        type:
+          name: Kinds
+          module: crate::account
+    reply:
+      kind: Unit
 
   - name: List
     fields:
       - name: after
         type:
           kind: Option
-          of: { name: AccountId, module: crate }
-    reply: { name: Page }
+          of:
+            name: AccountId
+            module: crate
+    reply:
+      name: Page

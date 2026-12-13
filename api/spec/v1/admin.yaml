@@ -2,32 +2,44 @@
 
 # The first half of each call's name: "Admin.Invite".
 group: Admin
-error: { module: crate, name: Reason }
+error:
+  module: crate
+  name: Reason
 
 types:
   definitions:
     - kind: Struct
-      name: { name: AdminInfo }
+      name:
+        name: AdminInfo
       doc: What a listing shows of an administrator.
-      derive: [Eq]
+      derive:
+        - Eq
       fields:
         - name: id
-          type: { name: AdminId, module: crate }
+          type:
+            name: AdminId
+            module: crate
         - name: handle
-          type: { kind: String }
+          type:
+            kind: String
         - name: not_after
           doc: When the administrator certificate expires (unix seconds).
-          type: { name: u64 }
+          type:
+            name: u64
         - name: revoked
-          type: { name: bool }
+          type:
+            name: bool
 
 calls:
   - name: Invite
     doc: A token that enrols a new administrator.
     fields:
       - name: handle
-        type: { kind: String }
-    reply: { name: Token, module: crate }
+        type:
+          kind: String
+    reply:
+      name: Token
+      module: crate
 
   - name: Deliver
     doc: |-
@@ -35,18 +47,26 @@ calls:
       administrator who asks never sees the token.
     fields:
       - name: handle
-        type: { kind: String }
+        type:
+          kind: String
       - name: provider
-        type: { name: Provider, module: crate::provider }
-    reply: { kind: Unit }
+        type:
+          name: Provider
+          module: crate::provider
+    reply:
+      kind: Unit
 
   - name: List
     reply:
       kind: Vec
-      of: { name: AdminInfo }
+      of:
+        name: AdminInfo
 
   - name: Revoke
     fields:
       - name: id
-        type: { name: AdminId, module: crate }
-    reply: { kind: Unit }
+        type:
+          name: AdminId
+          module: crate
+    reply:
+      kind: Unit
