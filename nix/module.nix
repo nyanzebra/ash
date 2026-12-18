@@ -246,6 +246,11 @@ in
         "ash-notify/config.toml".source = notifyConfig;
       };
 
+      systemd.tmpfiles.rules = [
+        # where ash-priv keeps role definitions (`ash admin role-add` writes here)
+        "d /etc/ash/roles 0755 root root -"
+      ];
+
       systemd.services = {
         # The audit logs are hash chains keyed per daemon. The key is root's,
         # the daemon gets a copy (`LoadCredential`), and an existing key is
