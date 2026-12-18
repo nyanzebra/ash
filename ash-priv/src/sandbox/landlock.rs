@@ -88,8 +88,18 @@ fn baseline(home: &Path) -> Vec<Rule> {
         optional,
     };
     let mut rules = vec![];
+    // `/nix/store` (and `/run/current-system`, whose links point into it) is
+    // where NixOS keeps what `/bin/sh` and `/usr/bin/env` resolve to; it is
+    // read-only, and skipped on a host that has no such directory.
     for dir in [
-        "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32",
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/lib",
+        "/lib32",
+        "/lib64",
+        "/libx32",
+        "/nix/store",
     ] {
         rules.push(rule(dir, Rights::Exec, true));
     }
@@ -235,7 +245,7 @@ mod tests {
         #[test]
         fn is_the_baseline_alone_for_a_role_that_adds_nothing() {
             let plan = Plan::for_role(&Landlock::default(), &home());
-            for dir in ["/usr", "/bin", "/lib", "/lib64"] {
+            for dir in ["/usr", "/bin", "/lib", "/lib64", "/nix/store"] {
                 assert_eq!(rule_for(&plan, dir).unwrap().rights, Rights::Exec, "{dir}");
             }
             assert_eq!(rule_for(&plan, "/etc").unwrap().rights, Rights::Read);
