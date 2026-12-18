@@ -151,7 +151,9 @@ LockPersonality=true
 MemoryDenyWriteExecute=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 SystemCallFilter=@system-service
-SystemCallFilter=~@privileged @resources
+# not ~@privileged: ash-notify chowns its socket to authd's group (chown(2)
+# is in @privileged). It has no capabilities, so nothing else gets through.
+SystemCallFilter=~@resources
 SystemCallErrorNumber=EPERM
 CapabilityBoundingSet=
 UMask=0077

@@ -441,6 +441,12 @@ in
           wants = [ "network-online.target" ];
           requires = [ "ash-audit-keys.service" ];
           serviceConfig = hardening // {
+            # It chowns its socket to authd's group, and `~@privileged` would
+            # block chown(2). With no capabilities the rest is refused anyway.
+            SystemCallFilter = [
+              "@system-service"
+              "~@resources"
+            ];
             ExecStart = "${bin}/ash-notify start";
             User = "ash-notify";
             Group = "ash-notify";
