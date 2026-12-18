@@ -4,20 +4,21 @@
 //! period and `clientAuth` against the root CA. This checks the ASH specific
 //! claims, which both `authd` and `ashd` must interpret identically.
 
-use std::time::{Duration, SystemTime};
+use std::{
+    str::FromStr,
+    time::{Duration, SystemTime},
+};
 
+use ash_types::{AccountId, AdminId, Role, SessionId};
 use x509_parser::{
     extensions::GeneralName,
     prelude::{FromDer as _, X509Certificate},
 };
 
-mod error;
-pub use error::{Claim, Error};
-
 use super::{
     ADMIN_CA_COMMON_NAME, URN_ACCOUNT, URN_ADMIN, URN_ROLE, URN_SESSION, intermediate_common_name,
 };
-use ash_types::{AccountId, AdminId, Role, SessionId};
+use crate::{Claim, Error, Result};
 
 /// What a certificate says its holder is.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -39,12 +40,6 @@ pub struct Claims {
     pub not_after: SystemTime,
 }
 
-fn parse(der: &[u8]) -> Result<X509Certificate<'_>, Error> {
-    X509Certificate::from_der(der)
-        .map(|(_, cert)| cert)
-        .map_err(Error::Malformed)
-}
-
 /// Validates the claims of the leaf (`chain[0]`), which must be followed by
 /// its issuing intermediate (`chain[1]`).
 ///
@@ -54,7 +49,7 @@ fn parse(der: &[u8]) -> Result<X509Certificate<'_>, Error> {
 ///   URIs
 /// - a session role is well formed and is the role of the issuing intermediate,
 ///   an admin leaf was issued by the Admin CA
-pub fn claims<C>(chain: &[C]) -> Result<Claims, Error>
+pub fn claims<C>(chain: &[C]) -> Result<Claims>
 where
     C: AsRef<[u8]>,
 {
@@ -75,9 +70,11 @@ where
     }
 
     let (mut role, mut account, mut session, mut admin) = (None, None, None, None);
+
     let san = leaf
         .subject_alternative_name()?
         .ok_or(Error::NoAlternativeNames)?;
+
     for name in &san.value.general_names {
         let GeneralName::URI(uri) = name else {
             continue;
@@ -106,12 +103,6 @@ where
         .next()
         .and_then(|cn| cn.as_str().ok())
         .map(str::to_owned);
-    fn id<T: std::str::FromStr>(value: &Option<String>, claim: Claim) -> Result<T, Error> {
-        value
-            .as_deref()
-            .and_then(|text| text.parse().ok())
-            .ok_or(Error::InvalidId(claim))
-    }
 
     let subject = match (&role, &account, &session, &admin) {
         (None, None, None, Some(_)) => {
@@ -147,6 +138,22 @@ where
         subject,
         not_after: SystemTime::UNIX_EPOCH + Duration::from_secs(not_after),
     })
+}
+
+fn id<T>(value: &Option<String>, claim: Claim) -> Result<T>
+where
+    T: FromStr,
+{
+    value
+        .as_deref()
+        .and_then(|text| text.parse().ok())
+        .ok_or(Error::InvalidId(claim))
+}
+
+fn parse(der: &[u8]) -> Result<X509Certificate<'_>> {
+    X509Certificate::from_der(der)
+        .map(|(_, cert)| cert)
+        .map_err(Error::Malformed)
 }
 
 #[cfg(test)]

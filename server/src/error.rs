@@ -1,5 +1,4 @@
 use api_priv::{Refusal, Response};
-use ash_identity::x509;
 use tokio_rustls::rustls;
 
 #[derive(Debug, thiserror::Error)]
@@ -26,7 +25,7 @@ pub(crate) enum Error {
     NoClientCertificate,
 
     #[error("invalid client certificate: {0}")]
-    Certificate(#[from] x509::Error),
+    Certificate(#[from] ash_identity::Error),
 
     #[error("administrator certificates can not open sessions")]
     AdminCertificate,

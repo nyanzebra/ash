@@ -15,6 +15,18 @@ pub const ADMIN_CA_COMMON_NAME: &str = "ASH Admin CA";
 
 pub mod x509;
 
+mod error;
+pub use error::{Error, Result};
+
+/// An id a certificate claims.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, derive_more::Display)]
+#[display(rename_all = "lowercase")]
+pub enum Claim {
+    Admin,
+    Account,
+    Session,
+}
+
 /// Common name of the intermediate CA that signs leaves for `role`. `ashd`
 /// checks that the role in the leaf is the role of its issuer, so a leaf can
 /// not claim a role its intermediate does not own.

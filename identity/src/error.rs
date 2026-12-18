@@ -1,5 +1,7 @@
 use x509_parser::{error::X509Error, nom};
 
+use crate::Claim;
+
 /// Why a certificate was refused.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -46,11 +48,4 @@ pub enum Error {
     ExpiresBeforeEpoch,
 }
 
-/// An id a certificate claims.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, derive_more::Display)]
-#[display(rename_all = "lowercase")]
-pub enum Claim {
-    Admin,
-    Account,
-    Session,
-}
+pub type Result<T> = std::result::Result<T, Error>;
