@@ -62,6 +62,12 @@ server)
     # shellcheck disable=SC2086
     build $packages
 
+    bins="authd ashd ash-priv"
+    [ "$notify" -eq 1 ] && bins="$bins ash-notify"
+    for bin in $bins; do
+        [ -x "target/release/$bin" ] || die "target/release/$bin is missing: build first (cargo build --release --locked), or drop NO_BUILD=1"
+    done
+
     # Each `install` copies target/release/<bin> (we are in the repo root),
     # writes the unit, the users and the audit key.
     # shellcheck disable=SC2086
