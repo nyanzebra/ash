@@ -348,12 +348,15 @@ in
           # The one unit that runs as root; see `auth/daemon.toml`'s siblings
           # (`ash-priv/daemon.toml`) for why it has no seccomp filter.
           serviceConfig = {
-            ExecStart = "${bin}/ash-priv start";
+            # The shells' homes live apart from ashd's state: /var/lib/ash is
+            # ashd's, mode 0750, and a session user could not reach its home.
+            ExecStart = "${bin}/ash-priv start --home-base /var/lib/ash-homes";
             User = "root";
             LoadCredential = "audit-key:${auditKey "ash-priv"}";
             RuntimeDirectory = "ash-priv";
             RuntimeDirectoryMode = "0755";
-            StateDirectory = "ash/home";
+            StateDirectory = "ash-homes";
+            StateDirectoryMode = "0755";
             LogsDirectory = "ash-priv";
             LogsDirectoryMode = "0750";
             Restart = "on-failure";
