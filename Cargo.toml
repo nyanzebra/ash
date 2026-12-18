@@ -58,16 +58,10 @@ aya-ebpf = "0.2"
 aya-log-ebpf = "0.2"
 broto = { git = "https://github.com/nyanzebra/broto.git", rev = "08fd42a30cb71652516fc313fa6b31cb27228b8c", default-features = false, features = ["async"] }
 broto-buff = { git = "https://github.com/nyanzebra/broto-buff.git", rev = "dfb44ba4431b14ac9e2b39c9f44a1f663c4fcfb1" }
-cgroups = {
-  git = "https://github.com/nyanzebra/cgroups.git",
-  rev = "3367cfca8c8b52df1f022e4ec283c141f3b4fad8",
-}
+cgroups = { git = "https://github.com/nyanzebra/cgroups.git", rev = "3367cfca8c8b52df1f022e4ec283c141f3b4fad8" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 clap = { version = "4", features = ["derive"] }
-daemon = {
-  git = "https://github.com/nyanzebra/daemon.git",
-  rev = "ab3b84c9145107cd7b333b1f392b6da2dcf3b8cc",
-}
+daemon = { git = "https://github.com/nyanzebra/daemon.git", rev = "ab3b84c9145107cd7b333b1f392b6da2dcf3b8cc" }
 dashmap = "6"
 derive_more = "2"
 strum = { version = "0.27", features = ["derive"] }

@@ -10,10 +10,7 @@ name = "ash_types"
 
 [dependencies]
 broto = { workspace = true, features = ["async"] }
-derive_more = {
-  workspace = true,
-  features = ["as_ref", "constructor", "display", "from", "from_str", "into"]
-}
+derive_more = { workspace = true, features = ["as_ref", "constructor", "display", "from", "from_str", "into"] }
 strum = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }

@@ -30,11 +30,7 @@ nix = { workspace = true, features = ["user", "fs"] }
 rustls-pki-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-rcgen = {
-  workspace = true,
-  default-features = false,
-  features = ["aws_lc_rs", "pem", "x509-parser"]
-}
+rcgen = { workspace = true, default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
 thiserror = { workspace = true }
 time = { workspace = true }
 x509-parser = { workspace = true }

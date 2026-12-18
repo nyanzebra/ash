@@ -1,14 +1,34 @@
-use std::env;
-use std::path::Path;
+use std::{env, fs, path::Path};
 
 use anyhow::{Context as _, Result};
 use aya_build::{Toolchain, build_ebpf};
 
+/// The kernel programs the library embeds, one object file each.
+const PROGRAMS: [&str; 3] = ["cgroup-skb-egress", "cgroup-skb-ingress", "xdp"];
+
+/// Uses objects that were built before, from the directory `ASH_EBPF_OBJECTS`
+/// names, instead of building the programs. A build that has no network and no
+/// nightly toolchain (Nix, a distribution's) builds them once, on their own,
+/// and points here.
+fn use_prebuilt(objects: &Path, out_dir: &Path) -> Result<()> {
+    for program in PROGRAMS {
+        let from = objects.join(program);
+        fs::copy(&from, out_dir.join(program))
+            .with_context(|| format!("no prebuilt eBPF object {}", from.display()))?;
+    }
+    println!("cargo:rerun-if-changed={}", objects.display());
+    Ok(())
+}
+
 fn main() -> Result<()> {
+    println!("cargo:rerun-if-env-changed=ASH_EBPF_OBJECTS");
     println!("cargo:rerun-if-changed=programs");
 
     // Build eBPF programs using aya_build
     let out_dir = env::var("OUT_DIR").context("OUT_DIR not set")?;
+    if let Some(objects) = env::var_os("ASH_EBPF_OBJECTS") {
+        return use_prebuilt(objects.as_ref(), out_dir.as_ref());
+    }
     println!("cargo:warning=Building eBPF programs in {}", out_dir);
 
     // Get the current directory for absolute paths
